@@ -477,6 +477,16 @@ namespace xlionrender
         bool            m_bHit      = false;
         float           m_Height    = 0;
         xmath::fvec3    m_Normal    {0, 1, 0};
+        bool            m_bPlan     = false;        // (R213: a planned landing for this leg's swing - where its foot is pinned when it lands, world)
+        xmath::fvec3    m_Pin       {0, 0, 0};
+    };
+
+    // R213: a character's planned landings, one per leg (the system's PlanFootSteps; runtime, never saved)
+    struct step_planner
+    {
+        std::array<bool, 4>         m_bValid{}, m_bPlanned{};
+        std::array<xmath::fvec3, 4> m_Pin{};
+        std::array<float, 4>        m_GroundLift{}, m_GroundLand{}, m_GroundPath{}, m_Elapsed{}, m_Duration{};    // (model heights; swing seconds)
     };
 
     struct animation
@@ -597,6 +607,9 @@ namespace xlionrender
         xmath::fvec3        m_MoveAhead {0, 0, 0};  // (FollowParent: where its velocity is heading - now + acceleration x 0.5 s, world - for matching's wish; not saved)
         float               m_PlayerSpeed = 1.4f, m_PlayerRunSpeed = 2.0f;     // units/s: the stick's full walk, and with Run held    // K3: the feet stand on the physics ground under them (a ray down at each foot); off by default: existing levels keep the clip's flat floor
         std::array<animation_ground, 4> m_Ground{}; // (this frame's casts, per leg, smoothed; not saved)
+        step_planner        m_Steps;                // (R213: the IK-only character's planned landings; not saved)
+        std::array<bool, 4> m_FlDown{};             // (R213: the frame loop's feet down last frame, written by the pose stack; not saved)
+        std::uint32_t       m_FlStamp = 0, m_FlSeen = 0;    // (R213: bumped by the pose stack each loop; the system plans only while it moves - a ragdoll'd character's pose stack does not run)
         std::uint8_t        m_nGround   = 0;
         std::uint32_t       m_nEvents   = 0;        // the clip's events fired so far while the game runs (T5; not saved)
         std::uint32_t       m_LastEvent = 0;        // the name hash of the last one

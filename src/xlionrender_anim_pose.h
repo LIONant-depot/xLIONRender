@@ -135,8 +135,14 @@ namespace xlionrender
                                 const float Dt = Tr.m_FullT.time_since_epoch().count() ? Elapsed(Tr.m_FullT, Now) : 0.0f;
                                 Tr.m_FullT = Now;
                                 static const float s_Muscle = [] { const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); return e && *e ? float(std::atof(e)) : 720.0f; }();
-                                xanimation::frame_loop_params Pm; Pm.m_MuscleDegS = s_Muscle; { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
-                                const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm);
+                                xanimation::frame_loop_params Pm; Pm.m_MuscleDegS = s_Muscle;
+                                static const bool s_Pelvis = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); return e && *e == '1'; }();
+                                Pm.m_bPelvisPlan = s_Pelvis;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's) { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
+                                std::array<xanimation::step_plan, 4> Plans{};      // (R213: the animation system's planned landings)
+                                for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }
+                                const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm, {}, {}, {}, Plans);
+                                for (std::size_t i = 0; i < 4; ++i) const_cast<animation*>(m_pSpringAnim)->m_FlDown[i] = Tr.m_Full.m_bDown[i];
+                                ++const_cast<animation*>(m_pSpringAnim)->m_FlStamp;     // ponytail: the pose stack writes the Animation's down flags (read by its system next frame), as m_SyncRate
                                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                                 if (bLog) { thread_local int n = 0, nP = 0, nL = 0, nU = 0; nP += Rep.m_nPinned; nL += Rep.m_nLetGo; nU += Rep.m_nLifted;
                                     if (++n % 120 == 0) { std::printf("[AnimFullBody] last 120 solves: %d feet pinned, %d let go, %d lifted over the ground%c", nP, nL, nU, 10); std::fflush(stdout); nP = nL = nU = 0; } }
