@@ -66,7 +66,7 @@ namespace xlionrender
             xanimation::warp_params Wp;          // K2: the Animation system's warping this frame
             if (bClip) { Wp.m_Stride = pAnim->m_WarpStride; Wp.m_Angle = pAnim->m_WarpAngle; Wp.m_Dir = pAnim->m_WarpDir; }
             std::array<xanimation::ground_contact, 4> Ground; std::size_t nGround = 0;        // K3: the Animation system's casts this frame
-            if (bClip && pAnim->m_bFootIK) for (; nGround < pAnim->m_nGround && nGround < Ground.size(); ++nGround)
+            if (bClip && (pAnim->m_bFootIK || pAnim->m_bFullBodyIK)) for (; nGround < pAnim->m_nGround && nGround < Ground.size(); ++nGround)
                 Ground[nGround] = { pAnim->m_Ground[nGround].m_bHit, pAnim->m_Ground[nGround].m_Height, pAnim->m_Ground[nGround].m_Normal };
             m_pOverlayAnim = bClip ? pAnim : nullptr; m_pSpringAnim = pAnim;
             m_Stack.clear();
@@ -78,7 +78,7 @@ namespace xlionrender
             }
             PoseWithLibrary(Skel, bClip ? pPkg : nullptr, bClip ? pAnim->m_Clip : 0, bClip ? pAnim->m_Time : 0.0f, bClip && pAnim->m_bMirror, Out
                            , pAnim ? Entity : 0, pAnim ? pAnim->m_BlendTime : 0.0f, &Wp, std::span<const xanimation::ground_contact>(Ground.data(), nGround)
-                           , pAnim ? pAnim->m_MatchJumps : 0u, bClip && pAnim->m_bFootLock ? &L2W : nullptr
+                           , pAnim ? pAnim->m_MatchJumps : 0u, bClip && (pAnim->m_bFootLock || pAnim->m_bFullBodyIK) ? &L2W : nullptr
                            , &L2W, pAnim ? pAnim->m_LookAt : xmath::fvec3(0, 0, 0), pAnim ? pAnim->m_LookAtWeight : 0.0f);
         }
         float Elapsed(std::chrono::steady_clock::time_point Last, std::chrono::steady_clock::time_point Now) const noexcept
@@ -124,10 +124,24 @@ namespace xlionrender
                             if (bClip && pWarp && pWarp->active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, *pWarp);     // (after the blend: the blend's poses stay the clip's own)
                     break;
                 case fixup::GROUND:
+                            if (bClip && m_pSpringAnim && m_pSpringAnim->m_bFullBodyIK) break;      // (the frame loop does the ground itself, at FOOT_LOCK's place)
                             if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights);
                     break;
                 case fixup::FOOT_LOCK:
-                            if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
+                            if (bClip && pLockL2W && m_pSpringAnim && m_pSpringAnim->m_bFullBodyIK)
+                            {   // R206-R209: the frame loop - the pose so far is the intention; one full-body solve on the real ground, the muscles' cap
+                                auto& Tr = m_Tracks[Entity];
+                                const auto Now = std::chrono::steady_clock::now();
+                                const float Dt = Tr.m_FullT.time_since_epoch().count() ? Elapsed(Tr.m_FullT, Now) : 0.0f;
+                                Tr.m_FullT = Now;
+                                static const float s_Muscle = [] { const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); return e && *e ? float(std::atof(e)) : 720.0f; }();
+                                xanimation::frame_loop_params Pm; Pm.m_MuscleDegS = s_Muscle; { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
+                                const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm);
+                                static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+                                if (bLog) { thread_local int n = 0, nP = 0, nL = 0, nU = 0; nP += Rep.m_nPinned; nL += Rep.m_nLetGo; nU += Rep.m_nLifted;
+                                    if (++n % 120 == 0) { std::printf("[AnimFullBody] last 120 solves: %d feet pinned, %d let go, %d lifted over the ground%c", nP, nL, nU, 10); std::fflush(stdout); nP = nL = nU = 0; } }
+                            }
+                            else if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
                             {
                                 auto& Tr = m_Tracks[Entity];
                                 const auto Now = std::chrono::steady_clock::now();
@@ -554,6 +568,8 @@ namespace xlionrender
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
+            xanimation::frame_loop_state            m_Full;         // (FullBodyIK: the frame loop's last frame and pins)
+            std::chrono::steady_clock::time_point   m_FullT{};
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};

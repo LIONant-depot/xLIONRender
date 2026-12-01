@@ -520,6 +520,7 @@ namespace xlionrender
         bool                m_bFootLock = false;    // a foot that is down and nearly still stays where it landed until it lifts (no slide from warps, blends, matching jumps)
         bool                m_bFootSteps = false;   // KS5: with FootLock, a planted foot pulled or twisted too far steps (turning on the spot) instead of sliding
         bool                m_bFootIK   = false;
+        bool                m_bFullBodyIK = false;  // R206-R209: the frame loop - one full-body IK solve on the real ground (pins, swing clearance, muscle speed) instead of FootIK + FootLock
         xmath::fvec3        m_LookAt    {0, 0, 0};  // K3: a world point the head turns toward (spine, neck, head share it; limits 70 deg either side, 35 up, 45 down)
         float               m_LookAtWeight = 0;     //   0: off (eases out), 1: full
         bool                m_bPlayer   = false;    // K4: the player drives it (the game's input: Move in the world, FaceMove) - ponytail: game logic in the animation component, until a controller component exists
@@ -661,6 +662,7 @@ namespace xlionrender
         , obj_member<"PlayerSpeed", &animation::m_PlayerSpeed, member_help<"Player: the walking speed at full stick (units per second)">>
         , obj_member<"PlayerRunSpeed", &animation::m_PlayerRunSpeed, member_help<"Player: the speed with Run held (Shift, or the pad's stick pushed fully)">>
         , obj_member<"LookAtWeight", &animation::m_LookAtWeight, member_help<"How much the head turns toward LookAt: 0 off (eases back to the clip's own head), 1 full">>
+        , obj_member<"FullBodyIK", &animation::m_bFullBodyIK, member_help<"While the game runs, one full-body IK solve per frame replaces FootIK and FootLock: a foot that lands is pinned on the physics ground under it until it lifts (let go when the leg can no longer reach), a swinging foot is kept above the ground, only the legs and hips change, and no joint turns faster than its muscles allow from the last frame (R206-R209)">>
         , obj_member<"FootIK",    &animation::m_bFootIK, member_help<"While the game runs the feet stand on the physics ground under them (stairs, slopes, kerbs): a ray down at each foot, each foot up or down by its ground, the hips follow the lowest, planted feet tilt to the slope. Off: the clip's flat floor">>
         , obj_scope<"Springs"
             , obj_member<"From", &animation::m_SpringFrom, member_help<"The first bone of a chain that lags behind the body's motion and swings back (it and its first-child descendants: a ponytail, a tail). Empty: off">>
