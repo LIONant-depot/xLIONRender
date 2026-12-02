@@ -139,12 +139,15 @@ namespace xlionrender
                                 static const bool s_Pelvis = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); return e && *e == '1'; }();
                                 Pm.m_bPelvisPlan = s_Pelvis;
                                 static const bool s_Hold = [] { const char* e = xlionrender::Env("XLION_ANIM_HOLD_PLANTED"); return e && *e == '1'; }(); Pm.m_bHoldPlanted = s_Hold;
-                                static const bool s_Stand = [] { const char* e = xlionrender::Env("XLION_ANIM_STAND_ON_FEET"); return e && *e == '1'; }(); Pm.m_bStandOnFeet = s_Stand;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's)
+                                static const bool s_Stand = [] { const char* e = xlionrender::Env("XLION_ANIM_STAND_ON_FEET"); return e && *e == '1'; }(); Pm.m_bStandOnFeet = s_Stand;
+                                static const bool s_Pivot = [] { const char* e = xlionrender::Env("XLION_ANIM_PIVOT"); return e && *e == '1'; }(); Pm.m_bPivot = s_Pivot;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's)
                                 { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
                                 std::array<xanimation::step_plan, 4> Plans{};      // (R213: the animation system's planned landings)
                                 for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_bMoved = m_pSpringAnim->m_Ground[i].m_bPlanMoved; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }
                                 static const bool s_RootFeet = [] { const char* e = xlionrender::Env("XLION_ANIM_ROOT_FROM_FEET"); return e && *e == '1'; }();
                                 thread_local xanimation::pose Intended; if (s_RootFeet) Intended = m_AnimPose;
+                                { static const bool s_Sensor = [] { const char* e = xlionrender::Env("XLION_ANIM_SOLE_SENSOR"); return e && *e == '1'; }();
+                                  if (s_Sensor) { Tr.m_Intent.resize(std::size_t(S.view().count())); xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Tr.m_Intent); } }
                                 const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm, {}, {}, {}, Plans);
                                 if (s_RootFeet)
                                 {   // R214 (Tomas 2026-12-02: "her root transform should be affected by the placement of her feet"): where a planted foot is
@@ -155,7 +158,7 @@ namespace xlionrender
                                     for (std::size_t l = 0; l < S.m_Warp.m_Legs.size() && l < 4; ++l)
                                         if (Tr.m_Full.m_bDown[l] && !Tr.m_Full.m_bLetGo[l])
                                         { const auto Fw = pLockL2W->TransformPosition(Wc.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)]); Sum = Sum + (Tr.m_Full.m_Pin[l] - Fw); ++n; }
-                                    if (n) { Sum = Sum * (1.0f / float(n)); Sum.m_Y = 0; const_cast<animation*>(m_pSpringAnim)->m_RootFix = Sum; }
+                                    if (n && Dt > 0) { Sum = Sum * ((1.0f - std::exp(-Dt / 0.1f)) / float(n)); Sum.m_Y = 0; const_cast<animation*>(m_pSpringAnim)->m_RootFix = Sum; }     // (eased, ~0.1 s: the whole error at once jumped the root at every landing and every change of the planted feet - 75 pops/1000 frames)
                                 }
                                 for (std::size_t i = 0; i < 4; ++i) const_cast<animation*>(m_pSpringAnim)->m_FlDown[i] = Tr.m_Full.m_bDown[i];
                                 ++const_cast<animation*>(m_pSpringAnim)->m_FlStamp;
@@ -606,6 +609,7 @@ namespace xlionrender
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::frame_loop_state            m_Full;         // (FullBodyIK: the frame loop's last frame and pins)
             std::chrono::steady_clock::time_point   m_FullT{};
+            std::vector<xmath::fmat4>               m_Intent;       // (the sole sensor's reference: the stack's pose just before the frame loop - the clip warped and overlaid, what the IK aims at)
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};

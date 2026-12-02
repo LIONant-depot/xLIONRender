@@ -594,7 +594,14 @@ namespace xlionrender
             {   // (Tomas 2026-12-02 03:52Z: "how much the character feet moves away from the animation... discontinuities... pops, slides"): the
                 // clip's own pose at this time, skinned the same way - the sensor compares the drawn soles with it
                 m_RawSkin.clear();
-                if (bClip) { xgpu::tools::editors::ComputeAnimatedBoneWorlds(*pSkel, *pPkg, pAnim->m_Clip, pAnim->m_Time, m_RawWorlds);
+                // the reference: the stack's pose before the frame loop (the clip as warped and overlaid: what the IK aims at) when the IK ran;
+                // XLION_ANIM_SENSOR_REF=clip: the raw clip (ComputeAnimatedBoneWorlds)
+                static const bool s_RefClip = [] { const char* e = xlionrender::Env("XLION_ANIM_SENSOR_REF"); return e && std::strcmp(e, "clip") == 0; }();
+                const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);
+                const auto TI = Src.m_Tracks.find(Entity);
+                if (!s_RefClip && TI != Src.m_Tracks.end() && int(TI->second.m_Intent.size()) == nBones)
+                {   m_RawWorlds = TI->second.m_Intent; m_RawSkin.resize(std::size_t(nBones)); for (int i = 0; i < nBones; ++i) m_RawSkin[std::size_t(i)] = m_RawWorlds[std::size_t(i)] * Bones[std::size_t(i)].m_InvBindPose; }
+                else if (bClip) { xgpu::tools::editors::ComputeAnimatedBoneWorlds(*pSkel, *pPkg, pAnim->m_Clip, pAnim->m_Time, m_RawWorlds);
                              if (int(m_RawWorlds.size()) == nBones) { m_RawSkin.resize(std::size_t(nBones)); for (int i = 0; i < nBones; ++i) m_RawSkin[std::size_t(i)] = m_RawWorlds[std::size_t(i)] * Bones[std::size_t(i)].m_InvBindPose; } }
                 SoleSensor(Entity, *pGeom, *pSkel, L2W);
             }
@@ -756,6 +763,7 @@ namespace xlionrender
                     if (F.size() > 48) F.resize(48);
                 }
                 Set.m_Feet = std::move(All);
+                std::printf("[SoleSensor] bones (index:parent:role):"); for (int b = 0; b < nB; ++b) std::printf(" %d:%d:%d", b, int(Skel.getBones()[std::size_t(b)].m_iParent), int(Roles[std::size_t(b)])); std::printf("%c", 10);
                 std::printf("[SoleSensor] geometry: %zu feet, %zu/%zu sole vertices%c", Set.m_Feet.size(), Set.m_Feet.empty() ? 0 : Set.m_Feet[0].size(), Set.m_Feet.size() > 1 ? Set.m_Feet[1].size() : 0, 10);
             }
             if (Set.m_Feet.empty()) return;
