@@ -559,6 +559,19 @@ namespace xlionrender
                 {
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
+                    if (A.m_bCollide && A.m_bFullBodyIK && pParent == nullptr)
+                    {   // R211 (Tomas 2026-12-02 "why are they not falling when they walk off the floor?"): the capsule has gravity - the ground under
+                        // it within a step below: it goes down onto it (off a kerb); none: it falls at 9.8 m/s/s until something is under it. Up a
+                        // step is the IK's and the mover's (the entity stays; the feet and hips climb). ponytail: one ray at the capsule's centre
+                        const float Dt = pGame->m_Time.m_DeltaTime, Step = 0.35f * pT->m_Scale.m_Y;
+                        A.m_FallSpeed += 9.81f * Dt;
+                        const float Down = std::max(Step, A.m_FallSpeed * Dt) + 0.02f;
+                        const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), pT->m_Position + xmath::fvec3(0, 0.05f, 0), xmath::fvec3(0, -(Down + 0.05f), 0));
+                        if (H.m_bHit && H.m_Point.m_Y <= pT->m_Position.m_Y + 0.001f && pT->m_Position.m_Y - H.m_Point.m_Y <= Step) { pT->m_Position.m_Y = H.m_Point.m_Y; A.m_FallSpeed = 0; }
+                        else if (H.m_bHit && H.m_Point.m_Y <= pT->m_Position.m_Y) { pT->m_Position.m_Y = std::max(H.m_Point.m_Y, pT->m_Position.m_Y - A.m_FallSpeed * Dt); if (pT->m_Position.m_Y <= H.m_Point.m_Y + 1e-4f) A.m_FallSpeed = 0; }
+                        else if (!H.m_bHit) pT->m_Position.m_Y -= A.m_FallSpeed * Dt;
+                        else A.m_FallSpeed = 0;
+                    }
                 }
                 if (Turn != 0) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (after the move: the move is in the facing it had)
             }
