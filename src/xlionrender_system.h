@@ -557,6 +557,8 @@ namespace xlionrender
                 if (A.m_bRootToVelocity && pLoco) pLoco->m_FeetVelocity = A.m_RootVelocity;
                 else
                 {
+                    { static const bool s_RootFeet = [] { const char* e = xlionrender::Env("XLION_ANIM_ROOT_FROM_FEET"); return e && *e == '1'; }();
+                      if (s_RootFeet && A.m_bFullBodyIK) { WD = WD + A.m_RootFix; A.m_RootFix = xmath::fvec3(0, 0, 0); } }     // (R214: the root from the planted feet)
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
                     static const bool s_NoFall = [] { const char* e = xlionrender::Env("XLION_ANIM_NO_FALL"); return e && *e == '1'; }();

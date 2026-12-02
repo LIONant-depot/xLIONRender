@@ -611,7 +611,8 @@ namespace xlionrender
         step_planner        m_Steps;                // (R213: the IK-only character's planned landings; not saved)
         std::array<bool, 4> m_FlDown{};             // (R213: the frame loop's feet down last frame, written by the pose stack; not saved)
         std::uint32_t       m_FlStamp = 0, m_FlSeen = 0;
-        float               m_FallSpeed = 0;        // (R211: the capsule's fall, m/s down; 0 on the ground; not saved)    // (R213: bumped by the pose stack each loop; the system plans only while it moves - a ragdoll'd character's pose stack does not run)
+        float               m_FallSpeed = 0;
+        xmath::fvec3        m_RootFix{0, 0, 0};     // (R214: world, how far the root must move so the planted feet stay under the clip's - written by the pose stack, spent by the system's next move; not saved)        // (R211: the capsule's fall, m/s down; 0 on the ground; not saved)    // (R213: bumped by the pose stack each loop; the system plans only while it moves - a ragdoll'd character's pose stack does not run)
         std::uint8_t        m_nGround   = 0;
         std::uint32_t       m_nEvents   = 0;        // the clip's events fired so far while the game runs (T5; not saved)
         std::uint32_t       m_LastEvent = 0;        // the name hash of the last one

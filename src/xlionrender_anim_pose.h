@@ -141,7 +141,20 @@ namespace xlionrender
                                 { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
                                 std::array<xanimation::step_plan, 4> Plans{};      // (R213: the animation system's planned landings)
                                 for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_bMoved = m_pSpringAnim->m_Ground[i].m_bPlanMoved; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }
+                                static const bool s_RootFeet = [] { const char* e = xlionrender::Env("XLION_ANIM_ROOT_FROM_FEET"); return e && *e == '1'; }();
+                                thread_local xanimation::pose Intended; if (s_RootFeet) Intended = m_AnimPose;
                                 const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm, {}, {}, {}, Plans);
+                                if (s_RootFeet)
+                                {   // R214 (Tomas 2026-12-02: "her root transform should be affected by the placement of her feet"): where a planted foot is
+                                    // pinned against where the clip puts it now - the root moves by that (the average over the planted feet, flat), so the body
+                                    // walks from its planted feet and the clip's foot comes back under the pin (no stretch, no let-go); the capsule validates it
+                                    xanimation::details::rigid_worlds Wc; xanimation::details::Worlds(S.view(), Intended, Wc);
+                                    xmath::fvec3 Sum(0, 0, 0); int n = 0;
+                                    for (std::size_t l = 0; l < S.m_Warp.m_Legs.size() && l < 4; ++l)
+                                        if (Tr.m_Full.m_bDown[l] && !Tr.m_Full.m_bLetGo[l])
+                                        { const auto Fw = pLockL2W->TransformPosition(Wc.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)]); Sum = Sum + (Tr.m_Full.m_Pin[l] - Fw); ++n; }
+                                    if (n) { Sum = Sum * (1.0f / float(n)); Sum.m_Y = 0; const_cast<animation*>(m_pSpringAnim)->m_RootFix = Sum; }
+                                }
                                 for (std::size_t i = 0; i < 4; ++i) const_cast<animation*>(m_pSpringAnim)->m_FlDown[i] = Tr.m_Full.m_bDown[i];
                                 ++const_cast<animation*>(m_pSpringAnim)->m_FlStamp;
                                 static const bool s_Height = [] { const char* e = xlionrender::Env("XLION_ANIM_FL_HEIGHT"); return e && *e == '1'; }();
