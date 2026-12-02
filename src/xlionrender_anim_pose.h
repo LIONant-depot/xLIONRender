@@ -137,7 +137,8 @@ namespace xlionrender
                                 static const float s_Muscle = [] { const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); return e && *e ? float(std::atof(e)) : 720.0f; }();
                                 xanimation::frame_loop_params Pm; Pm.m_MuscleDegS = s_Muscle;
                                 static const bool s_Pelvis = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); return e && *e == '1'; }();
-                                Pm.m_bPelvisPlan = s_Pelvis;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's)
+                                Pm.m_bPelvisPlan = s_Pelvis;
+                                static const bool s_Hold = [] { const char* e = xlionrender::Env("XLION_ANIM_HOLD_PLANTED"); return e && *e == '1'; }(); Pm.m_bHoldPlanted = s_Hold;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's)
                                 { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
                                 std::array<xanimation::step_plan, 4> Plans{};      // (R213: the animation system's planned landings)
                                 for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_bMoved = m_pSpringAnim->m_Ground[i].m_bPlanMoved; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }

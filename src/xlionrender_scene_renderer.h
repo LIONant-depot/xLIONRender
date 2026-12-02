@@ -765,7 +765,7 @@ namespace xlionrender
                 }
                 float Slide = 0; int n = 0;
                 if (Prev.size() >= k)
-                    for (std::size_t i = k0; i < k; ++i) if (Now[i].m_Y < Lo + 0.01f) { Slide += std::hypot(Now[i].m_X - Prev[i].m_X, Now[i].m_Z - Prev[i].m_Z); ++n; }
+                    for (std::size_t i = k0; i < k; ++i) if (Now[i].m_Y < Lo + 0.003f) { Slide += std::hypot(Now[i].m_X - Prev[i].m_X, Now[i].m_Z - Prev[i].m_Z); ++n; }
                 std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f", f, Lo, n, n ? Slide / float(n) : 0.0f);
             }
             std::printf("%c", 10);

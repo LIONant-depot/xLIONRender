@@ -1932,7 +1932,7 @@ namespace xlionrender
 
         static const xanimation::frame_loop_params& FlParams(void) noexcept     // (R211: the frame loop's knobs, as the Animation's FullBodyIK reads them - XLION_ANIM_MUSCLE_DEGS)
         {
-            static const xanimation::frame_loop_params P = [] { xanimation::frame_loop_params p; if (const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); e && *e) p.m_MuscleDegS = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FLAT_STANCE"); e && *e) p.m_FlatStance = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FL_TRACE"); e && *e == '1') p.m_bTrace = true; if (const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); e && *e == '1') p.m_bPelvisPlan = true; return p; }();
+            static const xanimation::frame_loop_params P = [] { xanimation::frame_loop_params p; if (const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); e && *e) p.m_MuscleDegS = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FLAT_STANCE"); e && *e) p.m_FlatStance = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FL_TRACE"); e && *e == '1') p.m_bTrace = true; if (const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); e && *e == '1') p.m_bPelvisPlan = true; if (const char* e = xlionrender::Env("XLION_ANIM_HOLD_PLANTED"); e && *e == '1') p.m_bHoldPlanted = true; return p; }();
             return P;
         }
         bool AnimatedWorlds( const skinned_mesh& Skin, const animation* pAnim, const xanimation::rigid& E, float Scale, float Dtb
