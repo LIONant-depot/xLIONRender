@@ -992,6 +992,7 @@ namespace xlionrender
             xanimation::frame_loop_state  m_Fl;                     // R211: FullBodyIK - the frame loop whose answer the ragdoll follows
             step_planner                  m_Steps;                  // R213: the swinging feet's planned landings
             float                         m_FlLog = 0;              // (the next [RagdollIK] line, by age)
+            bool                          m_bFellLimp = false;      // (R211: the capsule fell: the body went limp, it no longer follows the IK)
             std::vector<float>            m_LegTone;                // (R211 experiment: XLION_RAGDOLL_LEG_TONE per graph joint)
             std::vector<float>            m_FlFeet;                 // R211: per leg, the foot bone's height over the lowest point of its body's shapes (rest pose)
             std::vector<std::array<xmath::fvec3, 8>> m_FlSoles;     // R211: per leg, the foot body's box corners in the foot bone's frame (empty: not a box)
@@ -1450,7 +1451,13 @@ namespace xlionrender
                     // poses put them through each other (a hand past the thigh, a foot past the other leg): free-air walk 7.6 deg off with it, 2.8 without
                     if (pAnim && pAnim->m_bFullBodyIK && R.m_bSupported) P.m_bNoSelf = true;
                     static const std::array<float, 3> s_PelvisPull = [] { std::array<float, 3> v{ 0, 0, 0 }; if (const char* e = xlionrender::Env("XLION_RAGDOLL_PELVIS_PULL"); e && *e) std::sscanf(e, "%f,%f,%f", &v[0], &v[1], &v[2]); return v; }();
-                    if (s_PelvisPull[0] > 0 && pAnim && pAnim->m_bFullBodyIK && R.m_bSupported) { P.m_bSupported = false; P.m_GravityFF = 0; }     // (R211 slice 2: the pelvis is PULLED to the animation, capped, not held - a wall or a step can push it back)      // (R211 experiment: the joints as capped muscles)
+                    if (s_PelvisPull[0] > 0 && pAnim && pAnim->m_bFullBodyIK && R.m_bSupported) { P.m_bSupported = false; P.m_GravityFF = 0; }
+                    if (pAnim && pAnim->m_bFullBodyIK && R.m_bSupported && (St.m_bFellLimp || pAnim->m_FallSpeed > 2.5f))
+                    {   // R211 (Tomas 2026-12-02: they must fall): falling faster than 2.5 m/s (about 30 cm dropped) the body is let go - no support, the
+                        // muscles at 3% (a limp fall, its joints keep a little shape); it stays limp after the fall (getting up: next)
+                        if (!St.m_bFellLimp) { St.m_bFellLimp = true; std::printf("[RagdollIK] entity 0x%llX: falling - the body is let go%c", (unsigned long long)Ent.m_Value, 10); std::fflush(stdout); }
+                        P.m_bSupported = false; P.m_GravityFF = 0; P.m_Gain *= 0.03f; P.m_FeedForward = 0;
+                    }     // (R211 slice 2: the pelvis is PULLED to the animation, capped, not held - a wall or a step can push it back)      // (R211 experiment: the joints as capped muscles)
                     static const float s_LegTone = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_LEG_TONE"); return e && *e ? float(std::atof(e)) : 1.0f; }();
                     if (s_LegTone != 1.0f && pAnim && pAnim->m_bFullBodyIK && St.m_pGraph && St.m_pSD && St.m_pSD->m_Warp.valid())
                     {   // (R211 experiment, Tomas 15:30Z "the springs to work harder": the legs' joints this many times stiffer, the rest as Tracking says)
@@ -1778,7 +1785,7 @@ namespace xlionrender
             }
             // the entity follows the hips across the ground
             const auto Hips = xlioncore::physics::RagdollRootBody(*R.m_pRuntime, 1.0f);
-            if (pParent == nullptr && St.m_Lead.empty() && !(pAnim && pAnim->m_bFullBodyIK && R.m_bSupported)) { T.m_Position.m_X = Hips.m_P.m_X + St.m_Offset.m_X; T.m_Position.m_Z = Hips.m_P.m_Z + St.m_Offset.m_Z; }
+            if (pParent == nullptr && St.m_Lead.empty() && !(pAnim && pAnim->m_bFullBodyIK && R.m_bSupported && !St.m_bFellLimp)) { T.m_Position.m_X = Hips.m_P.m_X + St.m_Offset.m_X; T.m_Position.m_Z = Hips.m_P.m_Z + St.m_Offset.m_Z; }
 
             // the gate's numbers over the first 4 s
             if (St.m_bReported) return;
