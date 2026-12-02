@@ -171,7 +171,7 @@ namespace xlionrender
             Pl.m_Elapsed[i] += Dt;
             const float p = Pl.m_Duration[i] > 0 ? std::clamp(Pl.m_Elapsed[i] / Pl.m_Duration[i], 0.0f, 1.0f) : 1.0f;
             const float a = Pl.m_GroundLift[i], b = Pl.m_GroundLand[i];
-            const float Lerp = a + (b - a) * p, Over = std::max({ a, b, Pl.m_GroundPath[i] }) + 0.03f;      // (3 cm over the highest thing on the way)
+            const float Top = std::max(a, b), Lerp = a + (b - a) * p, Over = Pl.m_GroundPath[i] > Top + 0.01f ? Pl.m_GroundPath[i] + 0.03f : Top;      // (3 cm over something higher than both ends on the way; on flat ground no hump - it lifted the swing 3 cm off the clip, the sole sensor)
             G[i].m_bHit = true; G[i].m_Height = Lerp + std::max(0.0f, Over - Lerp) * std::sqrt(std::max(0.0f, std::sin(3.1415927f * p)));     // (a broad hump: high early, down late)
         }
     }
