@@ -143,7 +143,7 @@ namespace xlionrender
                                 if (Try(O, Top)) { bOk = true; Off = O; }
                             }
                         if (!bOk) Try(Off, Top);        // (nowhere flat near: the highest point under it, never into the step)
-                        Pl.m_bValid[i] = true;
+                        Pl.m_bValid[i] = true; Pl.m_bMoved[i] = Off.m_X != 0 || Off.m_Z != 0;
                         Pl.m_Pin[i] = xmath::fvec3(FootW.m_X + Off.m_X, Top + FH * Scale, FootW.m_Z + Off.m_Z);
                         Pl.m_GroundLand[i] = (Top - E.m_P.m_Y) / Scale;
                         {   // (the highest ground along the way, toe included: a step's front face between lift and landing)
@@ -180,7 +180,7 @@ namespace xlionrender
     inline const std::array<xanimation::step_plan, 4>& PlansOf(const step_planner& Pl) noexcept     // (R213: FrameLoop's view of a planner)
     {
         thread_local std::array<xanimation::step_plan, 4> P;
-        for (std::size_t i = 0; i < 4; ++i) { P[i].m_bValid = Pl.m_bValid[i]; P[i].m_Pin = Pl.m_Pin[i]; }
+        for (std::size_t i = 0; i < 4; ++i) { P[i].m_bValid = Pl.m_bValid[i]; P[i].m_bMoved = Pl.m_bMoved[i]; P[i].m_Pin = Pl.m_Pin[i]; }
         return P;
     }
 
@@ -559,7 +559,8 @@ namespace xlionrender
                 {
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
-                    if (A.m_bCollide && A.m_bFullBodyIK && pParent == nullptr)
+                    static const bool s_NoFall = [] { const char* e = xlionrender::Env("XLION_ANIM_NO_FALL"); return e && *e == '1'; }();
+                    if (A.m_bCollide && A.m_bFullBodyIK && pParent == nullptr && !s_NoFall)
                     {   // R211 (Tomas 2026-12-02 "why are they not falling when they walk off the floor?"): the capsule has gravity - the ground under
                         // it within a step below: it goes down onto it (off a kerb); none: it falls at 9.8 m/s/s until something is under it. Up a
                         // step is the IK's and the mover's (the entity stays; the feet and hips climb). ponytail: one ray at the capsule's centre
@@ -885,7 +886,7 @@ namespace xlionrender
                 xmath::fmat4 L2W; L2W.setupSRT(T.m_Scale, T.m_Rotation, T.m_Position);
                 PlanFootSteps(A.m_Steps, A.m_FlDown, SD, A, Pkg, xanimation::rigid{ T.m_Position, T.m_Rotation }, T.m_Scale.m_Y, L2W, Gc, Rig.m_Legs.size(), std::span<const float>(SD.m_FootHeights), {}, P, Dt
                     , [&](const xmath::fvec3& O, const xmath::fvec3& Dv, float& Y) { const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), O, Dv); if (H.m_bHit) Y = H.m_Point.m_Y; return H.m_bHit; });
-                for (std::size_t i = 0; i < Rig.m_Legs.size(); ++i) { A.m_Ground[i].m_bHit = Gc[i].m_bHit; A.m_Ground[i].m_Height = Gc[i].m_Height; A.m_Ground[i].m_bPlan = A.m_Steps.m_bValid[i]; A.m_Ground[i].m_Pin = A.m_Steps.m_Pin[i]; }
+                for (std::size_t i = 0; i < Rig.m_Legs.size(); ++i) { A.m_Ground[i].m_bHit = Gc[i].m_bHit; A.m_Ground[i].m_Height = Gc[i].m_Height; A.m_Ground[i].m_bPlan = A.m_Steps.m_bValid[i]; A.m_Ground[i].m_bPlanMoved = A.m_Steps.m_bMoved[i]; A.m_Ground[i].m_Pin = A.m_Steps.m_Pin[i]; }
             }
             static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
             if (thread_local int n = 0; bLog && (n++ % 30) == 0)

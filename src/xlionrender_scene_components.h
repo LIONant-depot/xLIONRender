@@ -478,13 +478,14 @@ namespace xlionrender
         float           m_Height    = 0;
         xmath::fvec3    m_Normal    {0, 1, 0};
         bool            m_bPlan     = false;        // (R213: a planned landing for this leg's swing - where its foot is pinned when it lands, world)
+        bool            m_bPlanMoved = false;       // (R213: the landing was moved off an edge)
         xmath::fvec3    m_Pin       {0, 0, 0};
     };
 
     // R213: a character's planned landings, one per leg (the system's PlanFootSteps; runtime, never saved)
     struct step_planner
     {
-        std::array<bool, 4>         m_bValid{}, m_bPlanned{};
+        std::array<bool, 4>         m_bValid{}, m_bPlanned{}, m_bMoved{};
         std::array<xmath::fvec3, 4> m_Pin{};
         std::array<float, 4>        m_GroundLift{}, m_GroundLand{}, m_GroundPath{}, m_Elapsed{}, m_Duration{};    // (model heights; swing seconds)
     };

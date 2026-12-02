@@ -140,12 +140,12 @@ namespace xlionrender
                                 Pm.m_bPelvisPlan = s_Pelvis;        // (R213: the hips follow the footholds - the same switch as the ragdoll path's)
                                 { static const std::uint64_t s_Trace = [] { const char* e = xlionrender::Env("XLION_ANIM_FRAMELOOP_TRACE"); return e && *e ? std::strtoull(e, nullptr, 10) : 0ull; }(); Pm.m_bTrace = s_Trace && s_Trace == Entity; }
                                 std::array<xanimation::step_plan, 4> Plans{};      // (R213: the animation system's planned landings)
-                                for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }
+                                for (std::size_t i = 0; i < Plans.size() && i < m_pSpringAnim->m_Ground.size(); ++i) { Plans[i].m_bValid = m_pSpringAnim->m_Ground[i].m_bPlan; Plans[i].m_bMoved = m_pSpringAnim->m_Ground[i].m_bPlanMoved; Plans[i].m_Pin = m_pSpringAnim->m_Ground[i].m_Pin; }
                                 const auto Rep = xanimation::FrameLoop(S.view(), S.m_Warp, S.m_FootHeights, S.m_Rest, m_AnimPose, *pLockL2W, Ground, Dt, Tr.m_Full, Pm, {}, {}, {}, Plans);
                                 for (std::size_t i = 0; i < 4; ++i) const_cast<animation*>(m_pSpringAnim)->m_FlDown[i] = Tr.m_Full.m_bDown[i];
                                 ++const_cast<animation*>(m_pSpringAnim)->m_FlStamp;
                                 static const bool s_Height = [] { const char* e = xlionrender::Env("XLION_ANIM_FL_HEIGHT"); return e && *e == '1'; }();
-                                if (thread_local int nH = 0; s_Height && (nH++ % 15) == 0)
+                                if (s_Height)
                                 {   // (R213 diagnosis: an IK-only character's feet over the ground under them after the solve, model units - floating shows as > 0 while down)
                                     xanimation::details::rigid_worlds Wf; xanimation::details::Worlds(S.view(), m_AnimPose, Wf);
                                     std::printf("[FLHeight] entity %llu hips %.3f", (unsigned long long)Entity, Wf.m_P[std::size_t(S.m_Warp.m_Hips)].m_Y);
@@ -153,7 +153,8 @@ namespace xlionrender
                                     {
                                         const float FH = l < S.m_FootHeights.size() ? S.m_FootHeights[l] : 0.0f;
                                         float Gy = 0; if (l < Ground.size() && Ground[l].m_bHit) Gy = Ground[l].m_Height;
-                                        std::printf(" | leg %zu: over ground %.3f%s", l, Wf.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)].m_Y - FH - Gy, Tr.m_Full.m_bDown[l] ? " down" : "");
+                                        const auto Fw = pLockL2W->TransformPosition(Wf.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)]);
+                                        std::printf(" | leg %zu: over ground %.3f%s xz %.3f %.3f", l, Wf.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)].m_Y - FH - Gy, Tr.m_Full.m_bDown[l] ? " down" : "", Fw.m_X, Fw.m_Z);
                                     }
                                     std::printf("%c", 10);
                                 }     // ponytail: the pose stack writes the Animation's down flags (read by its system next frame), as m_SyncRate
