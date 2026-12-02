@@ -122,7 +122,7 @@ namespace xlionrender
         struct sole_set { std::vector<std::vector<sole_vertex>> m_Feet; bool m_bInit = false; };
         std::unordered_map<const void*, sole_set>                       m_SoleSets;
         std::unordered_map<std::uint64_t, std::vector<xmath::fvec3>>    m_SolePrev;
-        struct sole_hist { std::vector<xmath::fvec3> m_D1, m_D2, m_R1, m_R2; };      // (the drawn and the clip's sole points, 1 and 2 frames back)
+        struct sole_hist { std::vector<xmath::fvec3> m_D1, m_D2, m_D3, m_R1, m_R2, m_R3, m_B1, m_B2, m_B3, m_Q1, m_Q2, m_Q3; };      // (the drawn and the clip's sole points and bones, 1-3 frames back)
         std::unordered_map<std::uint64_t, sole_hist>                    m_SoleHist;
         std::vector<xmath::fmat4>                                       m_RawWorlds, m_RawSkin;
         xanimation::pose                                m_RdPose;                       // (scratch: a ragdoll's local pose)
@@ -813,9 +813,40 @@ namespace xlionrender
                         }
                     }
                 }
-                std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f, off clip %.4f, jump %.4f", f, Lo, n, n ? Slide / float(n) : 0.0f, Dev, Jump);
+                float Jerk = -1;
+                if (Raw.size() == Now.size() && Hs.m_D3.size() >= k && Hs.m_R3.size() >= k)
+                {   // (Tomas 2026-12-02 04:00Z "detect high frequency noise as well"): the third difference, ours minus the clip's, mean over the foot's points
+                    Jerk = 0;
+                    for (std::size_t i = k0; i < k; ++i)
+                    {
+                        const auto Jd = Now[i] - Hs.m_D1[i] * 3.0f + Hs.m_D2[i] * 3.0f - Hs.m_D3[i], Jr = Raw[i] - Hs.m_R1[i] * 3.0f + Hs.m_R2[i] * 3.0f - Hs.m_R3[i];
+                        Jerk += (Jd - Jr).Length();
+                    }
+                    Jerk /= float(std::max<std::size_t>(1, k - k0));
+                }
+                std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f, off clip %.4f, jump %.4f, jerk %.5f", f, Lo, n, n ? Slide / float(n) : 0.0f, Dev, Jump, Jerk);
+            }
+            {
+                std::vector<xmath::fvec3> Bn, Qn; const std::size_t nB = m_SkinMatrices.size();
+                if (m_PoseWorlds.size() >= nB && m_RawWorlds.size() >= nB && !m_RawSkin.empty())
+                    for (std::size_t b = 0; b < nB; ++b) { Bn.push_back(L2W.TransformPosition(m_PoseWorlds[b].ExtractPosition())); Qn.push_back(L2W.TransformPosition(m_RawWorlds[b].ExtractPosition())); }
+                float BJ = -1, BJmax = -1; int BJb = -1;
+                if (!Bn.empty() && Hs.m_B3.size() == Bn.size() && Hs.m_Q3.size() == Qn.size())
+                {
+                    BJ = 0; BJmax = 0;
+                    for (std::size_t b = 0; b < Bn.size(); ++b)
+                    {
+                        const auto Jd = Bn[b] - Hs.m_B1[b] * 3.0f + Hs.m_B2[b] * 3.0f - Hs.m_B3[b], Jr = Qn[b] - Hs.m_Q1[b] * 3.0f + Hs.m_Q2[b] * 3.0f - Hs.m_Q3[b];
+                        const float j = (Jd - Jr).Length(); BJ += j; if (j > BJmax) { BJmax = j; BJb = int(b); }
+                    }
+                    BJ /= float(Bn.size());
+                }
+                std::printf(" | body jerk %.5f max %.5f bone %d", BJ, BJmax, BJb);
+                Hs.m_B3 = std::move(Hs.m_B2); Hs.m_B2 = std::move(Hs.m_B1); Hs.m_B1 = std::move(Bn);
+                Hs.m_Q3 = std::move(Hs.m_Q2); Hs.m_Q2 = std::move(Hs.m_Q1); Hs.m_Q1 = std::move(Qn);
             }
             std::printf("%c", 10);
+            Hs.m_D3 = std::move(Hs.m_D2); Hs.m_R3 = std::move(Hs.m_R2);
             Hs.m_D2 = std::move(Hs.m_D1); Hs.m_D1 = Now; Hs.m_R2 = std::move(Hs.m_R1); Hs.m_R1 = Raw;
             Prev = std::move(Now);
         }
