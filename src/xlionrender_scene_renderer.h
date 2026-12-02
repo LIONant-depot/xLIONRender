@@ -122,6 +122,9 @@ namespace xlionrender
         struct sole_set { std::vector<std::vector<sole_vertex>> m_Feet; bool m_bInit = false; };
         std::unordered_map<const void*, sole_set>                       m_SoleSets;
         std::unordered_map<std::uint64_t, std::vector<xmath::fvec3>>    m_SolePrev;
+        struct sole_hist { std::vector<xmath::fvec3> m_D1, m_D2, m_R1, m_R2; };      // (the drawn and the clip's sole points, 1 and 2 frames back)
+        std::unordered_map<std::uint64_t, sole_hist>                    m_SoleHist;
+        std::vector<xmath::fmat4>                                       m_RawWorlds, m_RawSkin;
         xanimation::pose                                m_RdPose;                       // (scratch: a ragdoll's local pose)
         std::vector<xanimation::rigid>                  m_RdAnim, m_RdOut;
         std::vector<float>                              m_RdScale;
@@ -587,7 +590,14 @@ namespace xlionrender
             m_SkinMatrices.resize(std::size_t(nBones));
             for (int i = 0; i < nBones; ++i) m_SkinMatrices[std::size_t(i)] = m_PoseWorlds[std::size_t(i)] * Bones[std::size_t(i)].m_InvBindPose;
             static const bool s_SoleSensor = [] { const char* e = xlionrender::Env("XLION_ANIM_SOLE_SENSOR"); return e && *e == '1'; }();
-            if (s_SoleSensor && pAnim) SoleSensor(Entity, *pGeom, *pSkel, L2W);
+            if (s_SoleSensor && pAnim)
+            {   // (Tomas 2026-12-02 03:52Z: "how much the character feet moves away from the animation... discontinuities... pops, slides"): the
+                // clip's own pose at this time, skinned the same way - the sensor compares the drawn soles with it
+                m_RawSkin.clear();
+                if (bClip) { xgpu::tools::editors::ComputeAnimatedBoneWorlds(*pSkel, *pPkg, pAnim->m_Clip, pAnim->m_Time, m_RawWorlds);
+                             if (int(m_RawWorlds.size()) == nBones) { m_RawSkin.resize(std::size_t(nBones)); for (int i = 0; i < nBones; ++i) m_RawSkin[std::size_t(i)] = m_RawWorlds[std::size_t(i)] * Bones[std::size_t(i)].m_InvBindPose; } }
+                SoleSensor(Entity, *pGeom, *pSkel, L2W);
+            }
             if (E.m_Last.size() != m_SkinMatrices.size()) E.m_Last = m_SkinMatrices;     // (its first frame: no motion of its own)
             (void)E.m_Bones[k].MemoryMapFrameRegion(0, 2 * nBones, [&](void* p)        // (this frame's buffer: the frames in flight read the others)
             {
@@ -752,6 +762,21 @@ namespace xlionrender
             // skinned as the shader does, then to the world; per foot: the lowest point, and how fast the points on the floor (within 1 cm of the
             // foot's lowest) move sideways - a planted sole's points must not move
             auto& Prev = m_SolePrev[Entity]; std::vector<xmath::fvec3> Now; Now.reserve(96);
+            std::vector<xmath::fvec3> Raw; Raw.reserve(96);
+            auto& Hs = m_SoleHist[Entity];
+            {   // (a render whose pose did not change - the editor draws more often than the game steps - is not a frame: skipped)
+                bool bSame = !Prev.empty();
+                std::size_t kk = 0;
+                for (std::size_t f = 0; f < Set.m_Feet.size() && bSame; ++f)
+                    for (const auto& Sv : Set.m_Feet[f])
+                    {
+                        if (kk >= Prev.size()) { bSame = false; break; }
+                        xmath::fvec3 P(0, 0, 0);
+                        for (int j = 0; j < 4; ++j) if (Sv.m_W[std::size_t(j)] > 0 && Sv.m_Bone[std::size_t(j)] < m_SkinMatrices.size()) P = P + m_SkinMatrices[Sv.m_Bone[std::size_t(j)]].TransformPosition(Sv.m_Bind) * Sv.m_W[std::size_t(j)];
+                        if ((L2W.TransformPosition(P) - Prev[kk++]).Length() > 1e-6f) { bSame = false; break; }
+                    }
+                if (bSame) return;
+            }
             std::printf("[SoleSensor] entity %llu", (unsigned long long)Entity);
             std::size_t k = 0;
             for (std::size_t f = 0; f < Set.m_Feet.size(); ++f)
@@ -762,13 +787,36 @@ namespace xlionrender
                     xmath::fvec3 P(0, 0, 0);
                     for (int j = 0; j < 4; ++j) if (Sv.m_W[std::size_t(j)] > 0 && Sv.m_Bone[std::size_t(j)] < m_SkinMatrices.size()) P = P + m_SkinMatrices[Sv.m_Bone[std::size_t(j)]].TransformPosition(Sv.m_Bind) * Sv.m_W[std::size_t(j)];
                     P = L2W.TransformPosition(P); Now.push_back(P); Lo = std::min(Lo, P.m_Y); ++k;
+                    if (!m_RawSkin.empty())
+                    {
+                        xmath::fvec3 Q(0, 0, 0);
+                        for (int j = 0; j < 4; ++j) if (Sv.m_W[std::size_t(j)] > 0 && Sv.m_Bone[std::size_t(j)] < m_RawSkin.size()) Q = Q + m_RawSkin[Sv.m_Bone[std::size_t(j)]].TransformPosition(Sv.m_Bind) * Sv.m_W[std::size_t(j)];
+                        Raw.push_back(L2W.TransformPosition(Q));
+                    }
                 }
                 float Slide = 0; int n = 0;
                 if (Prev.size() >= k)
                     for (std::size_t i = k0; i < k; ++i) if (Now[i].m_Y < Lo + 0.003f) { Slide += std::hypot(Now[i].m_X - Prev[i].m_X, Now[i].m_Z - Prev[i].m_Z); ++n; }
-                std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f", f, Lo, n, n ? Slide / float(n) : 0.0f);
+                // from the clip: the mean distance of the drawn sole points from the clip's; the jump: |second difference| of the drawn points minus
+                // the clip's own (a pop is a jump the clip does not have), the largest point's
+                float Dev = -1, Jump = -1;
+                if (Raw.size() == Now.size())
+                {
+                    Dev = 0; for (std::size_t i = k0; i < k; ++i) Dev += (Now[i] - Raw[i]).Length(); Dev /= float(std::max<std::size_t>(1, k - k0));
+                    if (Hs.m_D2.size() >= k && Hs.m_R2.size() >= k && Hs.m_D1.size() >= k && Hs.m_R1.size() >= k)
+                    {
+                        Jump = 0;
+                        for (std::size_t i = k0; i < k; ++i)
+                        {
+                            const auto Ad = Now[i] - Hs.m_D1[i] * 2.0f + Hs.m_D2[i], Ar = Raw[i] - Hs.m_R1[i] * 2.0f + Hs.m_R2[i];
+                            Jump = std::max(Jump, (Ad - Ar).Length());
+                        }
+                    }
+                }
+                std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f, off clip %.4f, jump %.4f", f, Lo, n, n ? Slide / float(n) : 0.0f, Dev, Jump);
             }
             std::printf("%c", 10);
+            Hs.m_D2 = std::move(Hs.m_D1); Hs.m_D1 = Now; Hs.m_R2 = std::move(Hs.m_R1); Hs.m_R1 = Raw;
             Prev = std::move(Now);
         }
 
