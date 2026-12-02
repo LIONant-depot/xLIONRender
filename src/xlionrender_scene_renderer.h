@@ -115,6 +115,13 @@ namespace xlionrender
         };
         std::unordered_map<std::uint64_t, skinned_entity> m_Skinned;
         std::vector<xmath::fmat4>                       m_PoseWorlds, m_SkinMatrices, m_CheckWorlds;
+        // The sole sensor (Tomas 2026-12-02 "you need to be able to have very sharp sensor to make sure you see the issues"): what is DRAWN -
+        // per foot (a FOOT-role bone and its TOE children), the 48 lowest skin vertices of the bind pose (the sole and toes), skinned each frame
+        // exactly as the vertex shader does, in the world; printed as [SoleSensor] (XLION_ANIM_SOLE_SENSOR=1)
+        struct sole_vertex { xmath::fvec3 m_Bind; std::array<std::uint16_t, 4> m_Bone{}; std::array<float, 4> m_W{}; };
+        struct sole_set { std::vector<std::vector<sole_vertex>> m_Feet; bool m_bInit = false; };
+        std::unordered_map<const void*, sole_set>                       m_SoleSets;
+        std::unordered_map<std::uint64_t, std::vector<xmath::fvec3>>    m_SolePrev;
         xanimation::pose                                m_RdPose;                       // (scratch: a ragdoll's local pose)
         std::vector<xanimation::rigid>                  m_RdAnim, m_RdOut;
         std::vector<float>                              m_RdScale;
@@ -579,6 +586,8 @@ namespace xlionrender
             const int k = int(m_Frame % skin_frames_v);
             m_SkinMatrices.resize(std::size_t(nBones));
             for (int i = 0; i < nBones; ++i) m_SkinMatrices[std::size_t(i)] = m_PoseWorlds[std::size_t(i)] * Bones[std::size_t(i)].m_InvBindPose;
+            static const bool s_SoleSensor = [] { const char* e = xlionrender::Env("XLION_ANIM_SOLE_SENSOR"); return e && *e == '1'; }();
+            if (s_SoleSensor && pAnim) SoleSensor(Entity, *pGeom, *pSkel, L2W);
             if (E.m_Last.size() != m_SkinMatrices.size()) E.m_Last = m_SkinMatrices;     // (its first frame: no motion of its own)
             (void)E.m_Bones[k].MemoryMapFrameRegion(0, 2 * nBones, [&](void* p)        // (this frame's buffer: the frames in flight read the others)
             {
@@ -702,6 +711,67 @@ namespace xlionrender
 
         // The skeleton posed by an active ragdoll's bodies (blended between the last two fixed steps by Alpha), right after PoseWithLibrary
         // (its animated pose: the bones the ragdoll does not own keep it): world rigid frames -> the local pose under this entity -> model space
+        void SoleSensor(std::uint64_t Entity, const xgeom_skin::xgpu::geom& Geom, const xskeleton::skeleton& Skel, const xmath::fmat4& L2W) noexcept
+        {
+            auto& Set = m_SoleSets[&Geom];
+            const auto Roles = Skel.getRoles(); const int nB = int(Skel.getBones().size());
+            if (!Set.m_bInit)
+            {
+                Set.m_bInit = true;
+                if (int(Roles.size()) != nB) return;
+                // the feet: each FOOT bone; a vertex belongs to the foot whose FOOT bone, or a TOE child of it, holds its largest weight
+                std::vector<int> FootOf(std::size_t(nB), -1); std::vector<int> Feet;
+                for (int b = 0; b < nB; ++b) if (Roles[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::FOOT)) { FootOf[std::size_t(b)] = int(Feet.size()); Feet.push_back(b); }
+                for (int b = 0; b < nB; ++b) if (Roles[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::TOE))
+                    for (int a = Skel.getBones()[std::size_t(b)].m_iParent; a >= 0; a = Skel.getBones()[std::size_t(a)].m_iParent) if (FootOf[std::size_t(a)] >= 0) { FootOf[std::size_t(b)] = FootOf[std::size_t(a)]; break; }
+                std::vector<std::vector<sole_vertex>> All(Feet.size());
+                const auto V = Geom.getVertices(); const auto CDs = Geom.getClusterData();
+                for (std::size_t c = 0; c < Geom.getClusters().size(); ++c)
+                {
+                    const auto& Cl = Geom.getClusters()[c]; const auto& CD = CDs[c];
+                    for (std::uint32_t i = 0; i < Cl.m_nVertices; ++i)
+                    {
+                        const auto& Vx = V[Cl.m_iVertex + i]; const auto W = Vx.getWeights();
+                        const int b0 = int(Geom.getVertexBone(c, Vx, 0)); if (b0 < 0 || b0 >= nB || FootOf[std::size_t(b0)] < 0) continue;
+                        sole_vertex Sv;
+                        const xmath::fvec3 N((float(Vx.m_XPos) + 32768.0f) / 32767.5f - 1.0f, (float(Vx.m_YPos) + 32768.0f) / 32767.5f - 1.0f, (float(Vx.m_ZPos) + 32768.0f) / 32767.5f - 1.0f);
+                        Sv.m_Bind = xmath::fvec3(N.m_X * CD.m_PosScaleAndBaseBoneIndex.m_X + CD.m_PosTrasnlationAndWPADDING.m_X, N.m_Y * CD.m_PosScaleAndBaseBoneIndex.m_Y + CD.m_PosTrasnlationAndWPADDING.m_Y, N.m_Z * CD.m_PosScaleAndBaseBoneIndex.m_Z + CD.m_PosTrasnlationAndWPADDING.m_Z);
+                        for (int j = 0; j < 4; ++j) { Sv.m_W[std::size_t(j)] = W[std::size_t(j)]; Sv.m_Bone[std::size_t(j)] = std::uint16_t(W[std::size_t(j)] > 0.0005f ? Geom.getVertexBone(c, Vx, j) : std::uint32_t(b0)); }
+                        All[std::size_t(FootOf[std::size_t(b0)])].push_back(Sv);
+                    }
+                }
+                for (auto& F : All)
+                {
+                    std::sort(F.begin(), F.end(), [](const sole_vertex& a, const sole_vertex& b) { return a.m_Bind.m_Y < b.m_Bind.m_Y; });
+                    if (F.size() > 48) F.resize(48);
+                }
+                Set.m_Feet = std::move(All);
+                std::printf("[SoleSensor] geometry: %zu feet, %zu/%zu sole vertices%c", Set.m_Feet.size(), Set.m_Feet.empty() ? 0 : Set.m_Feet[0].size(), Set.m_Feet.size() > 1 ? Set.m_Feet[1].size() : 0, 10);
+            }
+            if (Set.m_Feet.empty()) return;
+            // skinned as the shader does, then to the world; per foot: the lowest point, and how fast the points on the floor (within 1 cm of the
+            // foot's lowest) move sideways - a planted sole's points must not move
+            auto& Prev = m_SolePrev[Entity]; std::vector<xmath::fvec3> Now; Now.reserve(96);
+            std::printf("[SoleSensor] entity %llu", (unsigned long long)Entity);
+            std::size_t k = 0;
+            for (std::size_t f = 0; f < Set.m_Feet.size(); ++f)
+            {
+                float Lo = 1e30f; const std::size_t k0 = k;
+                for (const auto& Sv : Set.m_Feet[f])
+                {
+                    xmath::fvec3 P(0, 0, 0);
+                    for (int j = 0; j < 4; ++j) if (Sv.m_W[std::size_t(j)] > 0 && Sv.m_Bone[std::size_t(j)] < m_SkinMatrices.size()) P = P + m_SkinMatrices[Sv.m_Bone[std::size_t(j)]].TransformPosition(Sv.m_Bind) * Sv.m_W[std::size_t(j)];
+                    P = L2W.TransformPosition(P); Now.push_back(P); Lo = std::min(Lo, P.m_Y); ++k;
+                }
+                float Slide = 0; int n = 0;
+                if (Prev.size() >= k)
+                    for (std::size_t i = k0; i < k; ++i) if (Now[i].m_Y < Lo + 0.01f) { Slide += std::hypot(Now[i].m_X - Prev[i].m_X, Now[i].m_Z - Prev[i].m_Z); ++n; }
+                std::printf(" | foot %zu: low %.4f, floor points %d moved %.4f", f, Lo, n, n ? Slide / float(n) : 0.0f);
+            }
+            std::printf("%c", 10);
+            Prev = std::move(Now);
+        }
+
         void PoseFromRagdoll(const xskeleton::skeleton& Skel, const xlioncore::physics::ragdoll& Rd, float Alpha, const xmath::fmat4& L2W, std::vector<xmath::fmat4>& Out)
         {
             const auto& S = m_AnimSkeleton[&Skel];
