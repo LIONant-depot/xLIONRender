@@ -2866,7 +2866,7 @@ namespace xlionrender
                             {   const float u = std::clamp(Fe.m_Step, 0.0f, 1.0f), s = u * u * (3.0f - 2.0f * u);
                                 GlueShift = Fe.m_FromOff * (1.0f - s); GlueYaw = Fe.m_FromYaw * (1.0f - s);
                                 const float Df = std::clamp(Fe.m_FromOff.Length() / (0.6f * LegLen), 0.05f, 1.0f);
-                                Raise += (0.02f + 0.06f * Df) * Scale * std::sin(3.14159265f * std::min(1.0f, u / 0.91f));     // (the arc: down at 91 %, Legs Animator's raise curve)
+                                Raise += (0.02f + 0.06f * Df) * Scale * std::sin(3.14159265f * std::min(1.0f, u / 0.91f));     // (the arc: down at 91 %, Legs Animator's raise curve; v3's 5-10 cm arc did not help, item 177)
                             }
                             else if (Fe.m_bGlued)     // (v2: held in proportion to how far the body has turned over it - 0 at 0 deg, all from 10 deg: on a straight walk the glue fought the planner's
                             {   //  own foot moves - hip error on steps 2.8 -> 7.6 cm, crates 1.6 -> 9.9, item 173)
