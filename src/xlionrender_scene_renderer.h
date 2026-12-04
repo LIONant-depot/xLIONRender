@@ -438,13 +438,13 @@ namespace xlionrender
                 {
                     const auto* pSlot = i < Mesh.m_Slots.size() ? &Mesh.m_Slots[i] : nullptr;
                     const std::uint64_t MI = pSlot && pSlot->m_Material.m_Instance.m_Value ? pSlot->m_Material.m_Instance.m_Value : Defaults[i].m_Instance.m_Value;
-                    D.m_Materials[i] = pSlot ? OverrideOf(Entity, i, MI, pSlot->m_Params) : MaterialOf(MI);
+                    D.m_Materials[i] = GridMaterial(MI) ? material_id{} : pSlot ? OverrideOf(Entity, i, MI, pSlot->m_Params) : MaterialOf(MI);
                     m_Stats.m_ConstantSlots += !D.m_Materials[i].isValid();
                     continue;
                 }
                 const auto Swap = [i](const std::vector<material_instance_ref>& V) -> std::uint64_t { return i < V.size() ? V[i].m_Instance.m_Value : 0; };
                 const std::uint64_t Override = pMaterial && Swap(pMaterial->m_Slots) ? Swap(pMaterial->m_Slots) : Swap(Mesh.m_Materials);
-                D.m_Materials[i] = MaterialOf(Override ? Override : Defaults[i].m_Instance.m_Value);
+                D.m_Materials[i] = GridMaterial(Override ? Override : Defaults[i].m_Instance.m_Value) ? material_id{} : MaterialOf(Override ? Override : Defaults[i].m_Instance.m_Value);
                 m_Stats.m_ConstantSlots += !D.m_Materials[i].isValid();
             }
             ++m_Stats.m_Drawn;
@@ -836,6 +836,33 @@ namespace xlionrender
 
         // The snapshot into this world's view (W x H), then the host's overlay over the tone-mapped image with the scene's depth. Records render
         // passes: call while the frame is built, before the UI is rendered; then Blit inside the UI.
+        // XLION_GRID_DEFAULT_MATERIAL=1: these material instances drawn as no material (the renderer's constant material, its albedo the
+        // world-space editor grid: xlionrender_geom_standard_frag.glsl) - the engine's default grey SliceCube instance, or XLION_GRID_MATERIALS=
+        // <hex guid>,<hex guid>... (ponytail: an env list; a per-material flag if this outlives the gym)
+        static bool GridMaterial(std::uint64_t Instance) noexcept
+        {
+            static const std::vector<std::uint64_t> s_List = []
+            {
+                std::vector<std::uint64_t> L;
+                const char* pOn = xlionrender::Env("XLION_GRID_DEFAULT_MATERIAL");
+                if (pOn && pOn[0] == '0') return L;     // (on by default, Tomas 2026-12-04 15:27Z; =0 turns it off)
+                const char* p = xlionrender::Env("XLION_GRID_MATERIALS");
+                for (const char* q = p ? p : "A434C8D6203172CB"; *q; )
+                {
+                    char* pEnd = nullptr;
+                    const std::uint64_t G = std::strtoull(q, &pEnd, 16);
+                    if (pEnd == q) break;
+                    L.push_back(G);
+                    q = *pEnd == ',' ? pEnd + 1 : pEnd;
+                }
+                return L;
+            }();
+            // (a loaded reference holds a pointer: its guid through the core)
+            using namespace xlioncore::resources;
+            const std::uint64_t G = Instance ? GuidOf(material_instance_type_guid_v.m_Value, Instance) : 0;
+            return G && std::find(s_List.begin(), s_List.end(), G) != s_List.end();
+        }
+
         void Render(xgpu::window& Window, xgpu::tools::view& Camera, int W, int H, overlay_fn pOverlay, void* pUser) noexcept
         {
             if (!m_bReady || W <= 1 || H <= 1) return;
@@ -847,7 +874,20 @@ namespace xlionrender
             // re-captured on change as any probe. (It followed the camera: each re-anchor's capture was followed by a 0.3-0.6 s GPU spike)
             if (m_Scene.m_Probes.empty() && !m_Scene.m_Draws.empty() && m_FrameLo.m_X <= m_FrameHi.m_X)
             {
-                if (!m_bGlobalProbe) { m_GlobalProbe = (m_FrameLo + m_FrameHi) * 0.5f; m_GlobalLo = m_FrameLo; m_GlobalHi = m_FrameHi; m_bGlobalProbe = true; }
+                if (!m_bGlobalProbe)
+                {
+                    m_GlobalProbe = (m_FrameLo + m_FrameHi) * 0.5f; m_GlobalLo = m_FrameLo; m_GlobalHi = m_FrameHi; m_bGlobalProbe = true;
+                    // (XLION_GLOBAL_PROBE_PAD=1: the box grown by max(4 m, a quarter of the bounds' largest extent) each side. The bounds' top is the
+                    // highest block's top: a surface on it (the gym's 3.2 m platform) or a character above it was outside the box - lit by the dim sky
+                    // alone, not the probe's capture: the platform blue-grey, Lilly dark above a sharp line, item 150)
+                    static const bool s_bPad = [] { const char* p = xlionrender::Env("XLION_GLOBAL_PROBE_PAD"); return !(p && p[0] == '0'); }();     // (on by default, Tomas 2026-12-04 15:27Z; =0 turns it off)
+                    if (s_bPad)
+                    {
+                        const xmath::fvec3 E = m_FrameHi - m_FrameLo;
+                        const float Pad = std::max(4.0f, 0.25f * std::max(E.m_X, std::max(E.m_Y, E.m_Z)));
+                        m_GlobalLo = m_FrameLo - xmath::fvec3(Pad); m_GlobalHi = m_FrameHi + xmath::fvec3(Pad);
+                    }
+                }
                 m_Scene.m_Probes.push_back({ .m_Position = m_GlobalProbe, .m_BoxMin = m_GlobalLo, .m_BoxMax = m_GlobalHi, .m_Blend = 0 });
             }
             // The post chain: the Environment's RenderGraph (the core's resource: a recompile gives a new one at once), else the built-in one.

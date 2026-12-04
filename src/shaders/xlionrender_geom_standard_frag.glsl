@@ -3,6 +3,7 @@
 // draw's instance record (features/instances; written when they change), not from a per-draw uniform entry, so draws of the
 // same mesh need no binding between them. Writes scene-linear HDR.
 #include "mb_standard_pbr.frag"
+#include "xlionrender_editor_grid.glsl"
 
 struct InstanceData
 {
@@ -23,7 +24,12 @@ void main()
     const InstanceData I = instances.Instances[InInstance];
     const vec3 C = PBRLighting
     ( vec3(0.0, 0.0, 1.0)           // tangent-space normal (no normal map)
+#ifdef XLION_GBUFFER_OUTPUT
     , I.Material[0].rgb
+#else
+    , UBOLight.ShadowLevels[2].x > 0.5 ? GridTriplanarAlbedo(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, normalize(In.Normal.xyz), In.wSpacePosition.xyz)     // (XLION_GRID_DEFAULT_MATERIAL=1: a mesh with no material shows the editor grid, world space, triplanar)
+                                         : I.Material[0].rgb
+#endif
     , I.Material[2].x
     , I.Material[2].y
     , I.Material[1].w
