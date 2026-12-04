@@ -1139,10 +1139,12 @@ namespace xlionrender
         float                                                       m_TimeShift = 0;     // (R135: AnimatedWorlds samples this far from the clock)
         struct reflex_now { xmath::fvec3 m_Threat; float m_Weight = 0, m_WeightPrev = 0; xanimation::reflex_pose_params m_Params; };
         const reflex_now*                                           m_pReflex = nullptr;
-        struct foot_ease { bool m_bGlued = false; float m_Step = -1, m_StepDur = 0.3f, m_GlueYawE = 0, m_FromYaw = 0, m_RelW = 0, m_RelYaw = 0; xmath::fvec3 m_GlueP{ 0, 0, 0 }, m_FromOff{ 0, 0, 0 }, m_RelOff{ 0, 0, 0 };     /* (TURN GLUE, item 173) */
+        struct foot_ease { xmath::fvec3 m_LastShift{ 0, 0, 0 };     /* (item 183: the held foot's offset from the clip's, last frame - the hips' centre of mass) */ bool m_bGlued = false; float m_Step = -1, m_StepDur = 0.3f, m_GlueYawE = 0, m_FromYaw = 0, m_RelW = 0, m_RelYaw = 0; xmath::fvec3 m_GlueP{ 0, 0, 0 }, m_FromOff{ 0, 0, 0 }, m_RelOff{ 0, 0, 0 };     /* (TURN GLUE, item 173) */
                            bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
                            float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
         std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
+        struct com_state { xmath::fvec3 m_Off{ 0, 0, 0 }, m_V{ 0, 0, 0 }; };     // (HIPS OVER THE FEET, item 183)
+        std::unordered_map<const animation*, com_state> m_Com;
         struct lean_state { xmath::fvec3 m_V{ 0, 0, 0 }, m_A{ 0, 0, 0 }; float m_P = 0, m_R = 0, m_Pv = 0, m_Rv = 0; bool m_bInit = false; };     // (LEAN, item 174)
         std::unordered_map<const animation*, lean_state> m_Lean;
         xmath::fvec3 m_Eye{ 0, 0, 0 }; bool m_bEye = false;     // (the last rendered camera's position: the animation LOD's distance)
@@ -2526,6 +2528,29 @@ namespace xlionrender
             // the foot keeps the clip's turn. Nothing else moves: no pins, no pelvis, no root.
             static const int s_LegMode = [] { const char* e = xlionrender::Env("XLION_ANIM_LEG_SOLVE"); return e && *e ? std::atoi(e) : 3; }();
             static const bool s_LegSolve = s_LegMode == 1 || s_LegMode == 2;     // (the old lift: 1, 2 debug - it lifted the foot box and the feet floated)
+            {   // HIPS OVER THE FEET (Legs Animator study item 7, its 'StabilizeCenterOfMass 0.45'; record item 183): the hips move by the mean offset of the
+                // held feet from the clip's feet (x 0.45; x 0.5 while moving), smoothed by a critically damped spring (0.25 s) - the body stands over
+                // where its feet really are, not where the clip put them. XLION_ANIM_HIPS_COM = share (0: off)
+                static const float s_Com = [] { const char* e = xlionrender::Env("XLION_ANIM_HIPS_COM"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                if (s_Com > 0 && pAnim && S.m_Warp.valid() && m_P1.count() == nB && m_P0.count() == nB)
+                {   auto& C = m_Com[pAnim];
+                    if (m_bPelvisMeasure)
+                    {   const float dt = std::clamp(m_FlDt, 1e-4f, 0.05f); xmath::fvec3 Sum(0, 0, 0); int n = 0;
+                        if (auto It = m_FootEase.find(pAnim); It != m_FootEase.end()) for (const auto& Fq : It->second) if (Fq.m_LastShift.LengthSq() > 0) { Sum = Sum + Fq.m_LastShift; ++n; }
+                        const float Mv = pAnim->m_Move.Length() > 0.1f ? 0.5f : 1.0f;
+                        const xmath::fvec3 Want = n ? Sum * (s_Com * Mv / float(n)) : xmath::fvec3(0, 0, 0);
+                        const float w = 2.0f / 0.25f; C.m_V = C.m_V + ((Want - C.m_Off) * (w * w) - C.m_V * (2 * w)) * dt; C.m_Off = C.m_Off + C.m_V * dt;
+                    }
+                    if (C.m_Off.LengthSq() > 1e-8f)
+                    {   const auto Dm = E.m_Q.ConjugateCopy() * (C.m_Off * (1.0f / std::max(Scale, 1e-6f)));     // (world -> model)
+                        const int h = S.m_Warp.m_Hips; const int ph = S.m_Parent[h];
+                        for (auto* pP : { &m_P0, &m_P1 })
+                        {   xanimation::details::rigid_worlds Wh; xanimation::details::Worlds(S.view(), *pP, Wh);
+                            const auto ParR = ph >= 0 ? Wh.m_R[std::size_t(ph)] : xmath::fquat::fromIdentity();
+                            pP->m_Position[std::size_t(h)] = pP->m_Position[std::size_t(h)] + ParR.ConjugateCopy() * xmath::fvec3(Dm.m_X, 0, Dm.m_Z); }
+                    }
+                }
+            }
             if (!m_pFrameLoop && s_LegMode == 3 && pAnim && pAnim->m_bCollide && S.m_Warp.valid() && !s_RawTarget)
             {   // FOOT PLACEMENT (Tomas 2026-12-02 17:46Z "it should make sure that the feet lands flat on top of whatever place it is"): the clip
                 // walks on the capsule's floor (y of the capsule's feet). Each foot is moved by how far the ground under IT is from that floor -
@@ -2896,6 +2921,7 @@ namespace xlionrender
                                 GlueYaw = Wrap(Fe.m_GlueYawE - YawE); static const bool s_Always2 = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_ALWAYS"); return !(e && *e == '0'); }(); const float wT = s_Always2 ? 1.0f : std::clamp(std::fabs(GlueYaw) / (10.0f * 0.01745329f), 0.0f, 1.0f);
                                 GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z) * wT; }
                             else if (Fe.m_RelW > 0) { const float w = Fe.m_RelW * Fe.m_RelW * (3.0f - 2.0f * Fe.m_RelW); GlueShift = Fe.m_RelOff * w; GlueYaw = Fe.m_RelYaw * w; }
+                            if (m_bPelvisMeasure && pP == &m_P1) Fe.m_LastShift = Fe.m_Step < 0 && Fe.m_bGlued ? GlueShift : xmath::fvec3(0, 0, 0);
                             if (GlueYaw != 0) FootW = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ GlueYaw }) * FootW).NormalizeCopy();
                         }
                     }
