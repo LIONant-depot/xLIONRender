@@ -407,7 +407,6 @@ namespace xlionrender
                           std::printf("[Ground] v %.4f %.4f %.4f w %.4f %.4f %.4f c %.3f %.3f %.3f%c", G.m_GroundCenterVelocity.m_X, G.m_GroundCenterVelocity.m_Y, G.m_GroundCenterVelocity.m_Z, G.m_GroundSpin.m_X, G.m_GroundSpin.m_Y, G.m_GroundSpin.m_Z, G.m_GroundCenter.m_X, G.m_GroundCenter.m_Y, G.m_GroundCenter.m_Z, 10); }
                     if (pT && pCC->m_GroundSpin.m_Y != 0 && pGame->m_Time.m_DeltaTime > 0)
                         pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ pCC->m_GroundSpin.m_Y * pGame->m_Time.m_DeltaTime }) * pT->m_Rotation).NormalizeCopy();
-                    if (pCC->m_bPlayer && pParent) { pGame->m_PlayerPos[0] = pParent->m_WorldPosition[0]; pGame->m_PlayerPos[1] = pParent->m_WorldPosition[1]; pGame->m_PlayerPos[2] = pParent->m_WorldPosition[2]; pGame->m_bPlayerPos = true; }
                 }
             }
             if (A.m_bPlayer)                                    // K4: the player's stick is the move (world, camera-relative); it faces where it goes
@@ -416,8 +415,6 @@ namespace xlionrender
                 const float Sp = (In.m_Buttons & xlioncore::game::input::RUN) ? A.m_PlayerRunSpeed : A.m_PlayerSpeed;
                 A.m_bMoveInWorld = true; A.m_bFaceMove = true;
                 A.m_Move = In.m_bActive ? xmath::fvec3(In.m_MoveWorld[0] * Sp, 0, In.m_MoveWorld[1] * Sp) : xmath::fvec3(0, 0, 0);
-                if (pParent) { pGame->m_PlayerPos[0] = pParent->m_WorldPosition[0]; pGame->m_PlayerPos[1] = pParent->m_WorldPosition[1]; pGame->m_PlayerPos[2] = pParent->m_WorldPosition[2]; pGame->m_bPlayerPos = true; }
-                else if (pT) { pGame->m_PlayerPos[0] = pT->m_Position.m_X; pGame->m_PlayerPos[1] = pT->m_Position.m_Y; pGame->m_PlayerPos[2] = pT->m_Position.m_Z; pGame->m_bPlayerPos = true; }     // (the follow camera's target)
             }
             xmath::fvec3 FollowFace(0, 0, 0);                  // G0 FollowParent: the parent's velocity (world) is the move, and where it goes is the facing asked
             if (A.m_bFollowParent && pParent && pGame->m_Time.m_DeltaTime > 0)
@@ -2853,8 +2850,8 @@ namespace xlionrender
                                 }
                                 else if (Fe.m_bGlued)
                                 {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); const float Tw = Wrap(Fe.m_GlueYawE - YawE);
-                                    if (!bDown) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = Off; Fe.m_RelYaw = Tw; }
-                                    else if (!bOtherStep && (std::fabs(Tw) > s_GlueDeg[bMoving ? 1 : 0] * 0.01745329f || Off.Length() > 0.19f * LegLen))
+                                    if (!bDown) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = Off * std::clamp(std::fabs(Tw) / 0.1745329f, 0.0f, 1.0f); Fe.m_RelYaw = Tw; }
+                                    else if (!bOtherStep && (std::fabs(Tw) > s_GlueDeg[bMoving ? 1 : 0] * 0.01745329f || (std::fabs(Tw) > 0.0873f && Off.Length() > 0.19f * LegLen)))
                                     {   Fe.m_bGlued = false; Fe.m_Step = 0; Fe.m_FromOff = Off; Fe.m_FromYaw = Tw;
                                         const float Df = std::clamp(Off.Length() / (0.6f * LegLen), 0.05f, 1.0f);
                                         Fe.m_StepDur = 0.3f * (1.55f + (0.85f - 1.55f) * std::min(1.0f, Df * 2.0f));     // (Legs Animator: 0.375 x 0.8, short steps slower)
@@ -2869,7 +2866,10 @@ namespace xlionrender
                                 const float Df = std::clamp(Fe.m_FromOff.Length() / (0.6f * LegLen), 0.05f, 1.0f);
                                 Raise += (0.02f + 0.06f * Df) * Scale * std::sin(3.14159265f * std::min(1.0f, u / 0.91f));     // (the arc: down at 91 %, Legs Animator's raise curve)
                             }
-                            else if (Fe.m_bGlued) { GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); GlueYaw = Wrap(Fe.m_GlueYawE - YawE); }
+                            else if (Fe.m_bGlued)     // (v2: held in proportion to how far the body has turned over it - 0 at 0 deg, all from 10 deg: on a straight walk the glue fought the planner's
+                            {   //  own foot moves - hip error on steps 2.8 -> 7.6 cm, crates 1.6 -> 9.9, item 173)
+                                GlueYaw = Wrap(Fe.m_GlueYawE - YawE); const float wT = std::clamp(std::fabs(GlueYaw) / (10.0f * 0.01745329f), 0.0f, 1.0f);
+                                GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z) * wT; }
                             else if (Fe.m_RelW > 0) { const float w = Fe.m_RelW * Fe.m_RelW * (3.0f - 2.0f * Fe.m_RelW); GlueShift = Fe.m_RelOff * w; GlueYaw = Fe.m_RelYaw * w; }
                             if (GlueYaw != 0) FootW = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ GlueYaw }) * FootW).NormalizeCopy();
                         }
