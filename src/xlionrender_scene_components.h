@@ -611,7 +611,8 @@ namespace xlionrender
         bool                m_bCarriedJump = false;     // (runtime) in a phased jump (takeoff seen, no touchdown yet)
         bool                m_bCarriedCrouched = false;
         xmath::fvec3        m_CarrierPredict[4]{};          // (runtime, item 169) the carrier's look-ahead: where it will be in 0.2 / 0.4 / 0.6 / 1.0 s (CharacterController.Predict*)
-        bool                m_bCarrierPredict = false;    // (runtime) the carrier is crouched: the pelvis goes down by XLION_ANIM_CROUCH_PELVIS (item 140, interim)
+        bool                m_bCarrierPredict = false;
+        xmath::fvec3        m_CarrierVelocity{};            // (runtime, item 170) the carrier's own (physics) velocity - the step poses' root motion on the physics clock    // (runtime) the carrier is crouched: the pelvis goes down by XLION_ANIM_CROUCH_PELVIS (item 140, interim)
         bool                m_bCarriedSliding = false;     // (runtime) the carrier slides on ground too steep to walk: the feet may stand on it
         xmath::fvec3        m_LastVel   {0, 0, 0}, m_Accel {0, 0, 0};    // (FollowParent: the parent's velocity last update and its eased acceleration, world; not saved)
         xmath::fvec3        m_MoveAhead {0, 0, 0};  // (FollowParent: where its velocity is heading - now + acceleration x 0.5 s, world - for matching's wish; not saved)

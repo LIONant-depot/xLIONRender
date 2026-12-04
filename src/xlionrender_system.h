@@ -375,6 +375,7 @@ namespace xlionrender
                     A.m_bCarriedSliding = pCC->m_bSliding;
                     A.m_bCarriedCrouched = pCC->m_bCrouched;
                     for (int k = 0; k < 4; ++k) A.m_CarrierPredict[k] = pCC->m_Predict[k]; A.m_bCarrierPredict = true;
+                    A.m_CarrierVelocity = pCC->m_Velocity;
                     { static int s_K = 0; static const bool s_T = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }(); if (s_T && (s_K++ % 30) == 0) std::printf("[CarriedState] sliding %d grounded %d move %.2f %.2f vel %.2f %.2f %.2f%c", int(pCC->m_bSliding), int(pCC->m_bGrounded), A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Y, pCC->m_Velocity.m_Z, 10); }     // (on ground too steep to walk the controller slides: the animation does not walk into it - the gym's 50 deg slope, 2026-12-04)
                     // TAKEOFF (2026-12-04, the gym's jump gap: the run cycle went on through the air): the controller leaving the ground going UP plays
                     // the package's jump action once (XLION_ANIM_JUMP_CLIP, a clip with a NoMatch marker; empty: off). A walk off a ledge (going down) is not a jump.
@@ -1545,13 +1546,22 @@ namespace xlionrender
                 m_FlBalls = std::span<const std::vector<std::pair<xmath::fvec3, float>>>(St.m_FlBalls);
                 m_FlToes = std::span<const std::vector<std::pair<xmath::fvec3, float>>>(St.m_FlToes);
                 static const int s_StepTime0 = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STEP_TIME"); return e && *e ? std::atoi(e) : 3; }();     // (default 3 since 2026-12-02: halved the step shake)
-                float Ahead = 0; auto Eahead = St.m_E; xmath::fvec3 CapV(0, 0, 0);
+                float Ahead = 0, RootLead = 0; auto Eahead = St.m_E; xmath::fvec3 CapV(0, 0, 0);
                 if (s_StepTime0 == 3 && pAnim && pAnim->m_bPlaying)
                 {   // (3: the next physics step's pose SAMPLED, not extrapolated - physics steps before this system, so the targets set now are read by the
                     // step that ends (fixed dt - accumulator) from now; the clip is sampled there and the capsule carried on at its frame velocity)
                     Ahead = std::max(0.0f, pGame->m_Time.m_FixedDeltaTime - pGame->m_Time.m_FixedAccumulator);
                     const float Dt = pGame->m_Time.m_DeltaTime;
                     if (St.m_bEPrev && Dt > 1e-5f) CapV = (St.m_E.m_P - St.m_EPrev) * (1.0f / Dt);
+                    // (STEP CLOCK, item 170: the trace showed the step poses' root placed by this frame difference jumping -6.2..+2.5 m/s from one tick to
+                    //  the next - the editor draws ~4 frames per physics tick and differentiates interpolated positions. XLION_RAGDOLL_STEP_CLOCK=1: a
+                    //  carried character's root moves on at the carrier's own physics velocity instead)
+                    { static const bool s_Clock = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STEP_CLOCK"); return e && *e == '1'; }();
+                      if (s_Clock && pAnim->m_bCarried) CapV = pAnim->m_CarrierVelocity;
+                      // (item 170, the trace: the carried root St.m_E is the capsule at the LAST tick - constant across the ~4 frames of a tick - but it was
+                      //  moved on by Ahead (time from NOW), so the next tick's root target slid back a tick's travel over those frames and physics read
+                      //  whichever was sent last: a lag of 0..1 tick, random per tick. On the physics clock the root moves on from the last tick)
+                      if (s_Clock) RootLead = pGame->m_Time.m_FixedAccumulator; }
                     if (pAnim->m_bRootMotion)
                     {   // (the capsule's coming motion from the CLIP's root motion: the frame difference was 0 on the first frame, so the steps of a slow
                         // second frame were aimed at a capsule standing still - the hips then caught up 12 cm in one step and the head swung 15 deg)
@@ -1564,7 +1574,7 @@ namespace xlionrender
                             if (D.Length() < 0.5f) CapV = St.m_E.m_Q * (D * (St.m_Scale / h));
                         }
                     }
-                    Eahead.m_P = St.m_E.m_P + CapV * Ahead;
+                    Eahead.m_P = St.m_E.m_P + CapV * (Ahead + RootLead);
                     St.m_EPrev = St.m_E.m_P; St.m_bEPrev = true;
                 }
                 m_TimeShift += Ahead * (pAnim ? pAnim->m_Speed : 1.0f);
@@ -1927,12 +1937,14 @@ namespace xlionrender
                         const auto KeepP0 = m_P0, KeepP1 = m_P1;     // (AnimatedWorlds leaves its poses in m_P0/m_P1 for others this frame: the step poses must not)
                         for (int i = 0; i <= s_StepPoses && bOk; ++i)
                         {
-                            const float A = Ahead + float(i - 1) * h; auto Ei = St.m_E; Ei.m_P = St.m_E.m_P + CapV * A;
+                            const float A = Ahead + float(i - 1) * h; auto Ei = St.m_E; Ei.m_P = St.m_E.m_P + CapV * (A + RootLead);
                             m_TimeShift += A * pAnim->m_Speed;
                             std::vector<xanimation::rigid> V0; bOk = AnimatedWorlds(Skin, pAnim, Ei, St.m_Scale, h, V0, Steps[std::size_t(i)]);
                             m_TimeShift -= A * pAnim->m_Speed;
                         }
                         m_P0 = KeepP0; m_P1 = KeepP1;
+                        { static const bool s_Tr = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STREAM_TRACE"); return e && *e == '1'; }();     // (item 170: per frame, what the first coming tick is given - its tick, the clip time sampled, the entity place used; on the physics clock both rise by exactly h x speed / v h a tick)
+                          if (s_Tr && bOk) std::printf("[StreamTrace] tick %llu frame dt %.4f ahead %.4f clip %d t %.4f speed %.3f E %.4f %.4f %.4f capv %.3f %.3f%c", (unsigned long long)xlioncore::physics::RagdollNextTick(*R.m_pRuntime), pGame->m_Time.m_DeltaTime, Ahead, pAnim->m_Clip, pAnim->m_Time + Ahead * pAnim->m_Speed, pAnim->m_Speed, St.m_E.m_P.m_X + CapV.m_X * (Ahead + RootLead), St.m_E.m_P.m_Y, St.m_E.m_P.m_Z + CapV.m_Z * (Ahead + RootLead), CapV.m_X, CapV.m_Z, 10); if (s_Tr) std::fflush(stdout); }
                         if (bOk) xlioncore::physics::SetRagdollStepTargets(*R.m_pRuntime, Steps);
                     }      // (a balancing body's controller runs each physics step in LIONCore: E66)
                     if (E >= 0) { St.m_TrackSum += double(E) * E; St.m_TrackSumW += double(EW) * EW; ++St.m_nTrack; St.m_TrackMax = std::max(St.m_TrackMax, E); }
