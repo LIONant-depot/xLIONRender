@@ -523,6 +523,7 @@ namespace xlionrender
         bool                m_bResetPushed = false;     // a drill: what it pushed goes back where it was each time its looping clip starts again
         std::array<xlioncore::physics::pushed_body, 4> m_Pushed{}; // (not saved)
         std::uint8_t        m_nPushed = 0;
+        mutable float       m_PlantAge = 1e9f;          // (runtime, queue item 2: seconds since a foot planted - the foot planner sets it; the matcher's step commit reads it)
         float               m_MatchSinceJump = 1e9f;    // (matching: seconds since the last jump)
         std::array<std::array<float, 4>, 4> m_MatchPlayed{ { { -1, 0, 0, 1e9f }, { -1, 0, 0, 1e9f }, { -1, 0, 0, 1e9f }, { -1, 0, 0, 1e9f } } };  // (matching: the segments played before the last jumps - clip, from, to, age: its reselect history; not saved)
         float               m_MatchSegFrom = 0;     // (matching: where the segment playing now began; not saved)

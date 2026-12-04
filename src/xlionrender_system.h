@@ -852,7 +852,17 @@ namespace xlionrender
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
-            const bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, xanimation::PredictWish(WishNow, Wish, YawAsked), 0, Pm);
+            bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, xanimation::PredictWish(WishNow, Wish, YawAsked), 0, Pm);
+            A.m_PlantAge += pGame ? pGame->m_Time.m_DeltaTime : 0.0f;
+            {   // STEP COMMIT (queue item 2, Tomas's outside review 14:46Z 'phase-dependent commitment; replanning has a cost'; record item 171: every
+                // >10 cm jump of a pose already sent to physics came within 2 frames of a clip switch). XLION_ANIM_STEP_COMMIT = s: a new match is taken
+                // only within s of a foot coming down (the step's end) - mid-step it waits for the next plant. Not while no foot plants for 0.8 s (a
+                // stand, a start): then it switches at once. 0: off
+                static const float s_StepCommit = [] { const char* e = xlionrender::Env("XLION_ANIM_STEP_COMMIT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                if (bJumped && s_StepCommit > 0 && A.m_PlantAge > s_StepCommit && A.m_PlantAge < 0.8f)
+                {   static unsigned s_nDeferred = 0; if ((++s_nDeferred % 50) == 1) std::printf("[StepCommit] %u matches deferred to the next plant%c", s_nDeferred, 10);
+                    A.m_MatchSince = St.m_Since; bJumped = false; goto StepCommitDeferred; }
+            }
             if (St.m_Since == 0) ++m_Searches;
             if (bJumped)
             {
@@ -874,6 +884,7 @@ namespace xlionrender
             A.m_MatchSince = St.m_Since; A.m_MatchSinceJump = St.m_SinceJump; A.m_MatchJumps = std::uint32_t(St.m_Jumps);
             for (std::size_t g = 0; g < St.m_Played.size(); ++g) A.m_MatchPlayed[g] = { float(St.m_Played[g].m_Clip), St.m_Played[g].m_From, St.m_Played[g].m_To, St.m_Played[g].m_Age };
             A.m_MatchSegFrom = St.m_SegFrom;
+            StepCommitDeferred:
             static const bool bDbg = xlionrender::Env("XLION_ANIM_MATCH_DEBUG") != nullptr;      // (each search: the wish and every clip's best cost)
             if (bDbg && St.m_Since == 0)
             {
@@ -1121,7 +1132,7 @@ namespace xlionrender
         float                                                       m_TimeShift = 0;     // (R135: AnimatedWorlds samples this far from the clock)
         struct reflex_now { xmath::fvec3 m_Threat; float m_Weight = 0, m_WeightPrev = 0; xanimation::reflex_pose_params m_Params; };
         const reflex_now*                                           m_pReflex = nullptr;
-        struct foot_ease { float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
+        struct foot_ease { bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
                            float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
         std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
         xmath::fvec3 m_Eye{ 0, 0, 0 }; bool m_bEye = false;     // (the last rendered camera's position: the animation LOD's distance)
@@ -1574,6 +1585,8 @@ namespace xlionrender
                             if (D.Length() < 0.5f) CapV = St.m_E.m_Q * (D * (St.m_Scale / h));
                         }
                     }
+                    { static const bool s_RootCar = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_ROOT_FROM_CARRIER"); return e && *e == '1'; }();     // (item 171: the root's coming travel from the capsule's own velocity, not the clip's root motion - the capsule does not follow the clip exactly (drive, collisions): the next list's root disagreed 2 mm a tick, up to 17 cm)
+                      if (s_RootCar && pAnim->m_bCarried) CapV = pAnim->m_CarrierVelocity; }
                     Eahead.m_P = St.m_E.m_P + CapV * (Ahead + RootLead);
                     St.m_EPrev = St.m_E.m_P; St.m_bEPrev = true;
                 }
@@ -2664,6 +2677,7 @@ namespace xlionrender
                     if (pAnim && m_bPelvisMeasure && pP == &m_P1)
                     {   auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];      // (the ground this foot stood on last while down: where its swing starts)
                         if (Wd >= 0.5f) { Fe.m_Goff = Graw; Fe.m_bCommit = false; }     // (planted: the next lift-off commits a new landing, item 166)
+                        if (Wd >= 0.5f && !Fe.m_bPlantWas) pAnim->m_PlantAge = 0; Fe.m_bPlantWas = Wd >= 0.5f;     // (item 2: a foot came down - the step's end, where the matcher may change its plan)
                         if (s_LandAimOn) { if (Wd >= 0.5f && !Fe.m_bDownWas) { Fe.m_Aim = Fe.m_AimNext; Fe.m_AimGp = Fe.m_AimG; } if (Wd < 0.5f) Fe.m_Aim = xmath::fvec3(0, 0, 0); Fe.m_bDownWas = Wd >= 0.5f; } }
                     if (s_LandAimOn && s_SwingLand && pAnim && Wd >= 0.5f)
                     {   const auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];     // (the stance keeps the aimed plant: its shift and that surface's height)
