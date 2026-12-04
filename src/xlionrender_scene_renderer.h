@@ -1002,7 +1002,7 @@ namespace xlionrender
             {
                 std::vector<std::uint64_t> L;
                 const char* pOn = xlionrender::Env("XLION_GRID_DEFAULT_MATERIAL");
-                if (!(pOn && pOn[0] == '1')) return L;
+                if (pOn && pOn[0] == '0') return L;     // (on by default, Tomas 2026-12-04 15:27Z; =0 turns it off)
                 const char* p = xlionrender::Env("XLION_GRID_MATERIALS");
                 for (const char* q = p ? p : "A434C8D6203172CB"; *q; )
                 {
@@ -1037,7 +1037,7 @@ namespace xlionrender
                     // (XLION_GLOBAL_PROBE_PAD=1: the box grown by max(4 m, a quarter of the bounds' largest extent) each side. The bounds' top is the
                     // highest block's top: a surface on it (the gym's 3.2 m platform) or a character above it was outside the box - lit by the dim sky
                     // alone, not the probe's capture: the platform blue-grey, Lilly dark above a sharp line, item 150)
-                    static const bool s_bPad = [] { const char* p = xlionrender::Env("XLION_GLOBAL_PROBE_PAD"); return p && p[0] == '1'; }();
+                    static const bool s_bPad = [] { const char* p = xlionrender::Env("XLION_GLOBAL_PROBE_PAD"); return !(p && p[0] == '0'); }();     // (on by default, Tomas 2026-12-04 15:27Z; =0 turns it off)
                     if (s_bPad)
                     {
                         const xmath::fvec3 E = m_FrameHi - m_FrameLo;
