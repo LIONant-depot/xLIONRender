@@ -398,7 +398,9 @@ namespace xlionrender
                     { static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();
                       if (pT && s_Rate > 0 && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
                       { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Cur = std::atan2(Fw.m_X, Fw.m_Z), Want = std::atan2(A.m_Move.m_X, A.m_Move.m_Z);
-                        const float D = std::remainder(Want - Cur, 6.2831853f), Step = std::clamp(D, -s_Rate * pGame->m_Time.m_DeltaTime, s_Rate * pGame->m_Time.m_DeltaTime);
+                        static const float s_RateIdle = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE_IDLE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();     // (item 176: from a stand the body turns at most this fast (deg/s; 0: as moving) - at 360 deg/s it out-turned its own turn steps; blended in under 1 m/s)
+                        const float Sp = std::hypot(pCC->m_Velocity.m_X, pCC->m_Velocity.m_Z), Rate = s_RateIdle > 0 ? s_RateIdle + (s_Rate - s_RateIdle) * std::clamp(Sp, 0.0f, 1.0f) : s_Rate;
+                        const float D = std::remainder(Want - Cur, 6.2831853f), Step = std::clamp(D, -Rate * pGame->m_Time.m_DeltaTime, Rate * pGame->m_Time.m_DeltaTime);
                         pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ Step }) * pT->m_Rotation).NormalizeCopy(); } }
                     // (the ground's spin turns the character with it - a turntable carries the planted feet round, as Unreal's base rotation follow;
                     //  the capsule stays rotation-locked: the facing is the animation's, 2026-12-04)
