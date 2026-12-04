@@ -1132,9 +1132,12 @@ namespace xlionrender
         float                                                       m_TimeShift = 0;     // (R135: AnimatedWorlds samples this far from the clock)
         struct reflex_now { xmath::fvec3 m_Threat; float m_Weight = 0, m_WeightPrev = 0; xanimation::reflex_pose_params m_Params; };
         const reflex_now*                                           m_pReflex = nullptr;
-        struct foot_ease { bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
+        struct foot_ease { bool m_bGlued = false; float m_Step = -1, m_StepDur = 0.3f, m_GlueYawE = 0, m_FromYaw = 0, m_RelW = 0, m_RelYaw = 0; xmath::fvec3 m_GlueP{ 0, 0, 0 }, m_FromOff{ 0, 0, 0 }, m_RelOff{ 0, 0, 0 };     /* (TURN GLUE, item 173) */
+                           bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
                            float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
         std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
+        struct lean_state { xmath::fvec3 m_V{ 0, 0, 0 }, m_A{ 0, 0, 0 }; float m_P = 0, m_R = 0, m_Pv = 0, m_Rv = 0; bool m_bInit = false; };     // (LEAN, item 174)
+        std::unordered_map<const animation*, lean_state> m_Lean;
         xmath::fvec3 m_Eye{ 0, 0, 0 }; bool m_bEye = false;     // (the last rendered camera's position: the animation LOD's distance)
         // THE ANIMATION LOD WEIGHT (R209, Tomas 2026-12-01 "the animation LOD system of its systems"; 2026-12-03 01:43Z "the feet planer should be on... it is an LOD
         // thing" / "even the physics goes off with distance"): 1 near the camera, fading to 0 between near and far, by which the detail layers (here the step
@@ -1958,6 +1961,19 @@ namespace xlionrender
                         m_P0 = KeepP0; m_P1 = KeepP1;
                         { static const bool s_Tr = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STREAM_TRACE"); return e && *e == '1'; }();     // (item 170: per frame, what the first coming tick is given - its tick, the clip time sampled, the entity place used; on the physics clock both rise by exactly h x speed / v h a tick)
                           if (s_Tr && bOk) std::printf("[StreamTrace] tick %llu frame dt %.4f ahead %.4f clip %d t %.4f speed %.3f E %.4f %.4f %.4f capv %.3f %.3f%c", (unsigned long long)xlioncore::physics::RagdollNextTick(*R.m_pRuntime), pGame->m_Time.m_DeltaTime, Ahead, pAnim->m_Clip, pAnim->m_Time + Ahead * pAnim->m_Speed, pAnim->m_Speed, St.m_E.m_P.m_X + CapV.m_X * (Ahead + RootLead), St.m_E.m_P.m_Y, St.m_E.m_P.m_Z + CapV.m_Z * (Ahead + RootLead), CapV.m_X, CapV.m_Z, 10); if (s_Tr) std::fflush(stdout); }
+                        {   // TURN SENSOR (Tomas 2026-12-05 01:05 UTC+8 'add proper sensors to detect all the issues before trying to solve the problems'; record item 172):
+                            // XLION_TURN_SENSOR=1 - per frame, the facing, the asked move, the clip, and every DRAWN body (the ragdoll's) as position + yaw / pitch /
+                            // roll (deg); tools/turn_sense.py finds the feet, the pelvis and the chest and measures facing error, turn rate, planted-foot pivot, leg
+                            // twist, lean against acceleration and which clip plays while turning
+                            static const bool s_Turn = [] { const char* e = xlionrender::Env("XLION_TURN_SENSOR"); return e && *e == '1'; }();
+                            if (s_Turn && St.m_pGraph)
+                            {   const auto Fw = St.m_E.m_Q * xmath::fvec3(0, 0, 1);
+                                std::printf("[TurnSense] t %.4f face %.2f move %.3f %.3f clip %d ct %.3f |", St.m_Age, std::atan2(Fw.m_X, Fw.m_Z) * 57.29578f, pAnim->m_Move.m_X, pAnim->m_Move.m_Z, pAnim->m_Clip, pAnim->m_Time);
+                                for (std::size_t i = 0; i < St.m_pGraph->m_Bodies.size(); ++i)
+                                {   xanimation::rigid F; if (!xlioncore::physics::RagdollBodyFrame(*R.m_pRuntime, int(i), F)) continue;
+                                    const auto f = F.m_Q * xmath::fvec3(0, 0, 1), r = F.m_Q * xmath::fvec3(1, 0, 0);
+                                    std::printf(" %zu %.3f %.3f %.3f %.1f %.1f %.1f", i, F.m_P.m_X, F.m_P.m_Y, F.m_P.m_Z, std::atan2(f.m_X, f.m_Z) * 57.29578f, std::asin(std::clamp(-f.m_Y, -1.0f, 1.0f)) * 57.29578f, std::asin(std::clamp(r.m_Y, -1.0f, 1.0f)) * 57.29578f); }
+                                std::printf("%c", 10); } }
                         if (bOk) xlioncore::physics::SetRagdollStepTargets(*R.m_pRuntime, Steps);
                     }      // (a balancing body's controller runs each physics step in LIONCore: E66)
                     if (E >= 0) { St.m_TrackSum += double(E) * E; St.m_TrackSumW += double(EW) * EW; ++St.m_nTrack; St.m_TrackMax = std::max(St.m_TrackMax, E); }
@@ -2450,6 +2466,43 @@ namespace xlionrender
                     In.m_Last = m_P1;
                 }
             }
+            {   // LEAN (Tomas 2026-12-05 01:04 UTC+8 'have the needed leanings... probably procedural'; record item 174; iStep's move leaning, Legs Animator's
+                // stability tilt): the spine leans INTO the carrier's acceleration - forward/back when it speeds up or brakes, sideways into a turn (v x turn
+                // rate is that same acceleration). The turn sensor read chest roll against lateral acceleration at correlation ~0: none. The capsule's
+                // physics velocity, differentiated and smoothed (0.15 s), x XLION_ANIM_LEAN deg per m/s^2 (=k,max deg; 0: off), through a critically damped
+                // spring (0.12 s), shared over the SPINE bones (each turns its share; the chest gets the sum). Before the legs: the feet stay where they are
+                static const std::array<float, 2> s_Lean = [] { std::array<float, 2> v{ 0, 12 }; if (const char* e = xlionrender::Env("XLION_ANIM_LEAN"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                if (s_Lean[0] > 0 && pAnim && pAnim->m_bCarried && m_P1.count() == nB && m_P0.count() == nB)
+                {   auto& Ln = m_Lean[pAnim];
+                    if (m_bPelvisMeasure)
+                    {   const float dt = std::clamp(m_FlDt, 1e-4f, 0.05f); const auto V = pAnim->m_CarrierVelocity;
+                        if (!Ln.m_bInit) { Ln.m_V = V; Ln.m_bInit = true; }
+                        const auto Araw = (V - Ln.m_V) * (1.0f / dt); Ln.m_V = V;
+                        const float a = 1.0f - std::exp(-dt / 0.15f); Ln.m_A = Ln.m_A + (xmath::fvec3(Araw.m_X, 0, Araw.m_Z) - Ln.m_A) * a;
+                        const auto Am = E.m_Q.ConjugateCopy() * Ln.m_A;     // (model frame: +Z forward, +X right)
+                        const float Mx = s_Lean[1] * 0.01745329f, Pw = std::clamp(Am.m_Z * s_Lean[0] * 0.01745329f, -Mx, Mx), Rw = std::clamp(Am.m_X * s_Lean[0] * 0.01745329f, -Mx, Mx);
+                        const float w = 2.0f / 0.12f;
+                        Ln.m_Pv += (w * w * (Pw - Ln.m_P) - 2 * w * Ln.m_Pv) * dt; Ln.m_P += Ln.m_Pv * dt;
+                        Ln.m_Rv += (w * w * (Rw - Ln.m_R) - 2 * w * Ln.m_Rv) * dt; Ln.m_R += Ln.m_Rv * dt;
+                    }
+                    if (std::fabs(Ln.m_P) + std::fabs(Ln.m_R) > 1e-4f)
+                    {   const auto Ro = pSkel->getRoles(); std::vector<int> Sp;
+                        if (int(Ro.size()) == nB) for (int i = 0; i < nB; ++i) if (Ro[std::size_t(i)] == std::uint8_t(xanimation::bone_slot::SPINE)) Sp.push_back(i);
+                        if (!Sp.empty())
+                        {   const float f = 1.0f / float(Sp.size());
+                            const auto Dq = (xmath::fquat(xmath::fvec3(1, 0, 0), xmath::radian{ Ln.m_P * f }) * xmath::fquat(xmath::fvec3(0, 0, 1), xmath::radian{ -Ln.m_R * f })).NormalizeCopy();
+                            for (auto* pP : { &m_P0, &m_P1 })
+                            {   xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), *pP, Wl);
+                                auto Cum = xmath::fquat::fromIdentity();
+                                for (const int i : Sp)     // (the role order is the skeleton's: parents first)
+                                {   const int pa = S.m_Parent[i]; const auto ParNew = pa >= 0 ? (Cum * Wl.m_R[std::size_t(pa)]).NormalizeCopy() : xmath::fquat::fromIdentity();
+                                    const auto New = (Dq * Cum * Wl.m_R[std::size_t(i)]).NormalizeCopy();
+                                    pP->m_Rotation[std::size_t(i)] = (ParNew.ConjugateCopy() * New).NormalizeCopy(); Cum = (Dq * Cum).NormalizeCopy(); }
+                            }
+                        }
+                    }
+                }
+            }
             if (m_pReflex && m_pReflex->m_Weight > 0)     // D2: a reflex pose on the animation the ragdoll tracks (protect, flinch)
             {
                 auto& Rig = m_ReflexRigs[pSkel];
@@ -2774,9 +2827,56 @@ namespace xlionrender
                     }
                     { static const bool s_PelvisAll = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_ALL"); return !(e && *e == '0'); }();     /* (ON 2026-12-03: inside the best set kerbs pops 21 -> 16, step10 slide 10.4 -> 2.5 cm) */     /* (2026-12-03 night test: the swinging leg too, as Unreal's pelvis takes every leg's target) */
                       if (m_bPelvisMeasure && pP == &m_P1 && (Down01 > 0.5f || s_PelvisAll)) m_PelvisNeed = std::min(m_PelvisNeed, G - Floor0); }     // (the pelvis offset this down foot needs to reach its ground: only ground lower than the capsule's floor - the clip's own sole dip is the foot placement's)
-                    if (std::fabs(Raise) < 0.001f * Scale && !bAligned && AimShift.LengthSq() == 0 && WallPush.LengthSq() == 0 && (Tilt < 0.01f || Down01 <= 0)) continue;     // (flat floor: the clip untouched)
+                    // TURN GLUE (Tomas 2026-12-05 01:04 UTC+8 'the character rotation is really bad'; record items 172-173; Legs Animator's glue: a planted foot stays
+                    // where it was put while the body turns over it, and steps when it is wrung too far). The turn sensor: the planted foot pivoted on the ground
+                    // with the body - 50 deg a stance on a walking corner, 200 deg on a turn in place - and no turn clip ever played. XLION_ANIM_TURN_GLUE=1:
+                    // while the clip has the foot down it is held at its world place and turn; when the body has turned past XLION_ANIM_GLUE_DEG (idle, moving:
+                    // 30,70 deg) or the clip's spot moved off it by > 0.19 leg, it STEPS there (an arc over ~0.3 s, the other leg waits: strict alternation);
+                    // when the clip lifts the foot the hold is let go over 0.12 s
+                    xmath::fvec3 GlueShift(0, 0, 0); float GlueYaw = 0;
+                    {   static const bool s_Glue = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_GLUE"); return e && *e == '1'; }();
+                        static const std::array<float, 2> s_GlueDeg = [] { std::array<float, 2> v{ 30, 70 }; if (const char* e = xlionrender::Env("XLION_ANIM_GLUE_DEG"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                        if (s_Glue && pAnim && l < 4)
+                        {   auto& Fe = m_FootEase[pAnim][l];
+                            const auto AnkW = L2W.TransformPosition(W.m_P[Lg.m_Foot]);
+                            const auto Fw = E.m_Q * xmath::fvec3(0, 0, 1); const float YawE = std::atan2(Fw.m_X, Fw.m_Z);
+                            const float LegLen = ((W.m_P[Lg.m_Calf] - W.m_P[Lg.m_Thigh]).Length() + (W.m_P[Lg.m_Foot] - W.m_P[Lg.m_Calf]).Length()) * Scale;
+                            const auto Wrap = [](float a) { return std::remainder(a, 6.2831853f); };
+                            const bool bDown = Wd >= 0.5f, bMoving = pAnim->m_Move.Length() > 0.1f;
+                            if (m_bPelvisMeasure && pP == &m_P1)
+                            {   const float dt = std::clamp(m_FlDt, 0.0f, 0.05f);
+                                bool bOtherStep = false; for (std::size_t k = 0; k < 4; ++k) if (k != l && m_FootEase[pAnim][k].m_Step >= 0) bOtherStep = true;
+                                if (Fe.m_RelW > 0) Fe.m_RelW = std::max(0.0f, Fe.m_RelW - dt / 0.12f);
+                                if (Fe.m_Step >= 0)
+                                {   Fe.m_Step += dt / Fe.m_StepDur;
+                                    if (Fe.m_Step >= 1) { Fe.m_Step = -1; Fe.m_bGlued = bDown; Fe.m_GlueP = AnkW; Fe.m_GlueYawE = YawE; }
+                                }
+                                else if (Fe.m_bGlued)
+                                {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); const float Tw = Wrap(Fe.m_GlueYawE - YawE);
+                                    if (!bDown) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = Off; Fe.m_RelYaw = Tw; }
+                                    else if (!bOtherStep && (std::fabs(Tw) > s_GlueDeg[bMoving ? 1 : 0] * 0.01745329f || Off.Length() > 0.19f * LegLen))
+                                    {   Fe.m_bGlued = false; Fe.m_Step = 0; Fe.m_FromOff = Off; Fe.m_FromYaw = Tw;
+                                        const float Df = std::clamp(Off.Length() / (0.6f * LegLen), 0.05f, 1.0f);
+                                        Fe.m_StepDur = 0.3f * (1.55f + (0.85f - 1.55f) * std::min(1.0f, Df * 2.0f));     // (Legs Animator: 0.375 x 0.8, short steps slower)
+                                        static unsigned s_n = 0; if ((++s_n % 20) == 1) std::printf("[TurnGlue] %u turn steps (leg %zu: twist %.0f deg, off %.2f m)%c", s_n, l, Tw * 57.29578f, Off.Length(), 10);
+                                    }
+                                }
+                                else if (bDown && Fe.m_RelW <= 0) { Fe.m_bGlued = true; Fe.m_GlueP = AnkW; Fe.m_GlueYawE = YawE; }
+                            }
+                            if (Fe.m_Step >= 0)
+                            {   const float u = std::clamp(Fe.m_Step, 0.0f, 1.0f), s = u * u * (3.0f - 2.0f * u);
+                                GlueShift = Fe.m_FromOff * (1.0f - s); GlueYaw = Fe.m_FromYaw * (1.0f - s);
+                                const float Df = std::clamp(Fe.m_FromOff.Length() / (0.6f * LegLen), 0.05f, 1.0f);
+                                Raise += (0.02f + 0.06f * Df) * Scale * std::sin(3.14159265f * std::min(1.0f, u / 0.91f));     // (the arc: down at 91 %, Legs Animator's raise curve)
+                            }
+                            else if (Fe.m_bGlued) { GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); GlueYaw = Wrap(Fe.m_GlueYawE - YawE); }
+                            else if (Fe.m_RelW > 0) { const float w = Fe.m_RelW * Fe.m_RelW * (3.0f - 2.0f * Fe.m_RelW); GlueShift = Fe.m_RelOff * w; GlueYaw = Fe.m_RelYaw * w; }
+                            if (GlueYaw != 0) FootW = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ GlueYaw }) * FootW).NormalizeCopy();
+                        }
+                    }
+                    if (std::fabs(Raise) < 0.001f * Scale && !bAligned && AimShift.LengthSq() == 0 && WallPush.LengthSq() == 0 && GlueShift.LengthSq() == 0 && GlueYaw == 0 && (Tilt < 0.01f || Down01 <= 0)) continue;     // (flat floor: the clip untouched)
                     const auto Ank = L2W.TransformPosition(W.m_P[Lg.m_Foot]);
-                    const auto T = W2Lm.TransformPosition(Ank + xmath::fvec3(0, Raise, 0) + AimShift + WallPush);
+                    const auto T = W2Lm.TransformPosition(Ank + xmath::fvec3(0, Raise, 0) + AimShift + WallPush + GlueShift);
                     const int a = Lg.m_Thigh, b = Lg.m_Calf, c = Lg.m_Foot;
                     const auto Sol = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], T, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f);
                     {   // LEG RESERVE (2026-12-03, the floating-feet sensor: planted feet hovered 2-7 cm where the TARGET leg was fully stretched and the physical
