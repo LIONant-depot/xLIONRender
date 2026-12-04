@@ -3331,6 +3331,10 @@ namespace xlionrender
                 }
                 Light.m_CameraPos = xmath::fvec4(Eye, 1);
                 Light.m_ShadowLevels = {};           // (the clipmap's: reserved, zero - the compiled materials' layout keeps them)
+                // (XLION_GRID_DEFAULT_MATERIAL=1: the default material's albedo the editor grid, world space and triplanar - meshes with no
+                // material show their true scale; xlionrender_default_material_frag.glsl reads [2].x)
+                static const bool s_bGridDefault = [] { const char* p = xlionrender::Env("XLION_GRID_DEFAULT_MATERIAL"); return p && p[0] == '1'; }();
+                Light.m_ShadowLevels[2].m_X = s_bGridDefault ? 1.0f : 0.0f;
                 static const bool s_bNoLocalShadows = xlionrender::Env("XLION_NO_LOCAL_SHADOWS") != nullptr;     // (measurement: the lamps' shadow taps' share of the shading)
                 Light.m_ShadowParams = { s_bNoLocalShadows ? 0.0f : float(sunAtlasWidth()), float(localTableBase()), float(m_LocalPages.getSetup().SlotsPerRow()), m_LocalPages.ResolutionBias() };     // the local lights' pages
                 const auto& VS = m_VSM.getSetup();

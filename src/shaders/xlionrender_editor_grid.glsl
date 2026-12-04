@@ -99,4 +99,38 @@ vec3 GridAlbedo(in const vec2 UV, in const vec3 ToFrag)
     return C.rgb * C.rgb;           // (the grid's own approximation of sRGB to linear)
 }
 
+// The level editor viewport's grid on a mesh (XLION_GRID_DEFAULT_MATERIAL=1): xeditor_tools_grid_frag.glsl's look in world space - its three
+// cell levels chosen by the distance (powers of kGridMajorDiv, kGridBias), their widths blended (kGridLineWidth .. kGridMajorLineWidth),
+// the distance-field lines of GridLinesCoverage (the editor's LinesCoverage: one pixel wide at least, anti-aliased by the screen
+// derivatives), and its adaptive lines (grid::m_bAdaptiveLines, the viewport's default): the line is what it is drawn over (here the base
+// colour, display space) + kGridLineContrast, wrapped, faded only at grazing view. No axes, no arrows, no halo (the adaptive lines have none)
+const float kGridLineContrast = -0.15;     // (xeditor_tools::grid::m_LineContrast)
+float GridPlaneLines(in const vec2 UV, in const float Dist)
+{
+    const float LogLength = log(Dist * kGridTanHalfFov) / log(kGridMajorDiv) - kGridBias;
+    const float LogA = floor(LogLength), Blend = fract(LogLength);
+    const float ScaleA = pow(kGridMajorDiv, LogA), ScaleB = ScaleA * kGridMajorDiv, ScaleC = ScaleB * kGridMajorDiv;
+    const float WA = kGridLineWidth * (1.0 - Blend), WB = mix(kGridMajorLineWidth, kGridLineWidth, Blend), WC = kGridMajorLineWidth * Blend;
+    const vec2  dX = dFdx(UV), dY = dFdy(UV);
+    const vec2  Len = vec2(length(vec2(dX.x, dY.x)), length(vec2(dX.y, dY.y)));
+    return clamp(GridLinesCoverage(UV / ScaleA, Len / ScaleA, WA)
+               + max(GridLinesCoverage(UV / ScaleB, Len / ScaleB, WB), GridLinesCoverage(UV / ScaleC, Len / ScaleC, WC)), 0.0, 1.0);
+}
+
+// World: the point (metres), N: its normal, ToFrag: the camera to the point. The three axis projections (YZ, XZ, XY) blended by the normal,
+// each faded as the editor fades its plane: by the view against that plane's normal
+vec3 GridTriplanarAlbedo(in const vec3 World, in const vec3 N, in const vec3 ToFrag)
+{
+    const float Dist = max(length(ToFrag), 1e-4);
+    vec3 W = pow(abs(N), vec3(4.0));
+    W /= max(W.x + W.y + W.z, 1e-5);
+    const vec3  Fade = smoothstep(vec3(0.03), vec3(0.15), abs(ToFrag) / Dist);
+    // (all three every pixel: their derivatives in uniform control flow)
+    const float Lx = GridPlaneLines(World.zy, Dist), Ly = GridPlaneLines(World.xz, Dist), Lz = GridPlaneLines(World.xy, Dist);
+    const float Cov = W.x * Lx * Fade.x + W.y * Ly * Fade.y + W.z * Lz * Fade.z;
+    const vec3  Line = fract(kGridBaseColor.rgb + kGridLineContrast);
+    const vec3  C = mix(kGridBaseColor.rgb, Line, Cov);
+    return C * C;                   // (the grid's own approximation of sRGB to linear)
+}
+
 #endif

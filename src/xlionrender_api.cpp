@@ -98,6 +98,10 @@ namespace xlionrender
             {
                 if (auto* pSystem = FindSystem(pWorld)) pSystem->BlitScene(CmdBuffer);
             }
+            void          BlitGameScene(const void* pWorld, xgpu::cmd_buffer& CmdBuffer) noexcept override
+            {
+                if (auto* pSystem = FindSystem(pWorld)) pSystem->BlitGameScene(CmdBuffer);
+            }
             int           DescribeScene(const void* pWorld, char* pOut, int Capacity) noexcept override
             {
                 auto* pSystem = FindSystem(pWorld);

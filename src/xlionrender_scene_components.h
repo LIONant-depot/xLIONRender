@@ -515,6 +515,8 @@ namespace xlionrender
         xmath::fvec3        m_Face      {0, 0, 0};  // a world direction to face (zero: none) - "go there, face the goal": wins over FaceMove; the turn clips are asked, the rest turns in place
         bool                m_bCollide  = false;    // root motion moves a capsule through the physics world (walls, kerbs above the step) and around other colliding characters
         float               m_CapsuleRadius = 0.3f, m_CapsuleHeight = 1.8f;     // world units
+        float               m_LoopDistance = 0;     // (2026-12-03, the Walking Gym: m walked from where Play started, then carried back there; 0: off)
+        xmath::fvec3        m_LoopStart{ 0, 0, 0 }; bool m_bLoopStart = false; std::uint32_t m_LoopCount = 0;     // (runtime)
         std::uint32_t       m_MatchJumps = 0;       // (jumps so far: the renderer eases each in; not saved)
         float               m_MatchSince = 1e9f;    // (seconds since the last search)
         bool                m_bPushOnContact = false;   // a Contact event's bone pushes the dynamic bodies it touches with its own speed (a kick, a shove)
@@ -604,6 +606,13 @@ namespace xlionrender
         xmath::fvec3        m_RootVelOffset {0, 0, 0}; xmath::fvec3 m_RootVelLast {0, 0, 0}; std::uint32_t m_RootVelJumps = 0;     // (RootToVelocity: a jump's velocity change eased as the pose's blend; not saved)
         xmath::fvec3        m_LastWorld {0, 0, 0};  // (FollowParent: the parent's world position at the last update; not saved)
         bool                m_bHasLastWorld = false;
+        bool                m_bCarried = false;     // (runtime) a force-driven CharacterController on this entity or its parent moves the body: no MoveCapsule, Collide only keeps the feet/ragdoll paths (player gym 2026-12-03)
+        bool                m_bCarriedGrounded = true;     // (runtime) the carrier was on the ground last frame (its takeoff plays the jump action)
+        bool                m_bCarriedJump = false;     // (runtime) in a phased jump (takeoff seen, no touchdown yet)
+        bool                m_bCarriedCrouched = false;
+        xmath::fvec3        m_CarrierPredict[4]{};          // (runtime, item 169) the carrier's look-ahead: where it will be in 0.2 / 0.4 / 0.6 / 1.0 s (CharacterController.Predict*)
+        bool                m_bCarrierPredict = false;    // (runtime) the carrier is crouched: the pelvis goes down by XLION_ANIM_CROUCH_PELVIS (item 140, interim)
+        bool                m_bCarriedSliding = false;     // (runtime) the carrier slides on ground too steep to walk: the feet may stand on it
         xmath::fvec3        m_LastVel   {0, 0, 0}, m_Accel {0, 0, 0};    // (FollowParent: the parent's velocity last update and its eased acceleration, world; not saved)
         xmath::fvec3        m_MoveAhead {0, 0, 0};  // (FollowParent: where its velocity is heading - now + acceleration x 0.5 s, world - for matching's wish; not saved)
         float               m_PlayerSpeed = 1.4f, m_PlayerRunSpeed = 2.0f;     // units/s: the stick's full walk, and with Run held    // K3: the feet stand on the physics ground under them (a ray down at each foot); off by default: existing levels keep the clip's flat floor
@@ -665,6 +674,7 @@ namespace xlionrender
         , obj_member<"Collide",   &animation::m_bCollide, member_help<"With RootMotion: the character is a capsule (CapsuleRadius, CapsuleHeight) that slides along walls and does not walk into other colliding characters (Box3D's character mover). Steps lower than 0.35 units pass under it (FootIK puts the feet on them); dynamic bodies (a ball) do not stop it">>
         , obj_member<"CapsuleRadius", &animation::m_CapsuleRadius, member_help<"Collide: the capsule's radius (world units)">>
         , obj_member<"CapsuleHeight", &animation::m_CapsuleHeight, member_help<"Collide: the capsule's height from the feet (world units)">>
+        , obj_member<"LoopDistance", &animation::m_LoopDistance, member_help<"In Play: once the character has walked this far (m, along the ground) from where Play started, it is carried back there and walks the same way again - a test lane that loops. A ragdoll starts afresh there. 0: off">>
         , obj_member<"Jumps",     &animation::m_MatchJumps, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"How many times motion matching jumped to another clip or time">>
         , obj_member<"PushOnContact", &animation::m_bPushOnContact, member_help<"While the game runs, when a Contact event of the clip fires, the event's bone pushes the dynamic physics bodies it touches with its own speed (x1.1, an instep kick's transfer): a kick moves the ball, a shove a crate">>
         , obj_member<"ResetPushed", &animation::m_bResetPushed, member_help<"With PushOnContact and a looping clip: what it pushed goes back where it was each time the clip starts again (a kick drill, a demo)">>
@@ -788,6 +798,7 @@ namespace xlionrender
         float                           m_PushDir     = 0, m_PushSpeed = 0.5f, m_PushHeight = 1.3f;
         float                           m_PushReaction = 0;     // s (recipe v1 demo): the step clip waits this long after the shove, the flinch at once; 0: steps at once
         std::uint32_t                   m_Push        = 0, m_PushSeen = 0;
+        std::uint32_t                   m_LoopSeen    = 0;     // (runtime: the Animation's loop count it last restarted for - the Walking Gym)
         // R68 (animation-led recovery, stage 1): Recover on - a shove is planned (xanimation_recovery.h: sway / one step / stagger / fall) and
         // a step plays the Animation package's recovery clip for its direction (RecoverClips "F=<clip>,B=<clip>,L=<clip>,R=<clip>") instead of a
         // physical fight; a fall, or no clip for that direction, is the physical hit as before

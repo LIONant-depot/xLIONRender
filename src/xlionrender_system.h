@@ -1,6 +1,7 @@
 #ifndef XLIONRENDER_SYSTEM_H
 #define XLIONRENDER_SYSTEM_H
 #pragma once
+#include <map>
 #include <deque>
 
 // The render system - compiled entirely inside LIONRender.dll (see xlionrender_plugin_entry.cpp, the
@@ -343,12 +344,79 @@ namespace xlionrender
                 else if (pLoco->m_Action != A.m_LocoAction) { A.m_LocoAction = pLoco->m_Action; A.m_ClipName = pLoco->m_Action; A.m_bOneShot = true; A.m_RequestHash = 0; }
                 if (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0) { A.m_Face = pLoco->m_Face; A.m_bFaceMove = false; } else { A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = true; }
             }
+            // The player gym (Tomas 2026-12-03 17:10Z): a force-driven CharacterController on this entity or its parent moves the body; the animation
+            // walks at what the body ACTUALLY does relative to the ground under it (Velocity - GroundVelocity: a moving platform carries it, the
+            // feet do not walk that part), not at the stick's wish - the capsule's acceleration cap lags the wish, and walking the wish slides the feet
+            {
+                // (copied inside the callbacks: a component pointer kept past findEntity crashed ~1 run in 3 at Play start - cdb, 2026-12-04)
+                struct cc_copy { xmath::fvec3 m_Velocity, m_GroundVelocity, m_GroundSpin, m_GroundCenter, m_GroundCenterVelocity; bool m_bPlayer; bool m_bGrounded; bool m_bSliding; bool m_bCrouched; xmath::fvec3 m_Predict[4]; } CC{}; bool bCC = false;
+                const auto Take = [&](const xlioncore::physics::character_controller& C) noexcept { CC = { C.m_Velocity, C.m_GroundVelocity, C.m_GroundAngularVelocity, C.m_GroundCenter, C.m_GroundCenterVelocity, C.m_bPlayer, C.m_bGrounded, C.m_bSliding, C.m_bCrouched, { C.m_Predict02, C.m_Predict04, C.m_Predict06, C.m_Predict10 } }; bCC = true; };
+                if (hasComponents<xlioncore::physics::character_controller>(Ent)) (void)findEntity(Ent, Take);
+                if (!bCC && pParent && hasComponents<xlioncore::physics::character_controller>(pParent->m_Value)) (void)findEntity(pParent->m_Value, Take);
+                const auto* pCC = bCC ? &CC : nullptr;
+                {   // CROUCH (coordinator 2026-12-04 07:40Z, record item 138): while the capsule is Crouched, the animation plays XLION_ANIM_CROUCH_PACKAGE
+                    // (a package of crouched walks - CMU 136_09-12, 77_29-30 retargeted: CMUCrouchOnHumanoid) instead of its own; back on standing up.
+                    // The package's instance id is swapped in place (the systems read A.m_Package each frame); the entity's own is kept to restore it
+                    static const std::uint64_t s_CrouchPkg = [] { const char* e = xlionrender::Env("XLION_ANIM_CROUCH_PACKAGE"); return e && *e ? std::strtoull(e, nullptr, 16) : 0x5A6838564E757815ull; }();     // (ON by default since Tomas 11:13Z "the crouch should have animations": CMUCrouchDeepOnHumanoid in ws2 SmokeTests; 0 = off. A package that is not loaded leaves the own one playing)
+                    static std::unordered_map<std::uint64_t, std::uint64_t> s_Own;     // (entity -> its own package while it is crouched)
+                    if (s_CrouchPkg && pCC && [] { using namespace xlioncore::resources; return GetResource(anim_package_type_guid_v.m_Value, s_CrouchPkg) != nullptr; }())     /* (only when that package is there: a project without it keeps its own clips) */
+                    {   auto It = s_Own.find(Ent.m_Value);
+                        if (pCC->m_bCrouched && It == s_Own.end()) { s_Own[Ent.m_Value] = A.m_Package.m_Instance.m_Value; A.m_Package.m_Instance.m_Value = s_CrouchPkg; A.m_RequestHash = 0; A.m_Clip = 0; A.m_Time = 0; A.m_bPlaying = true; A.m_bOneShot = false; A.m_ClipName.clear(); A.m_MatchSince = 1e9f; A.m_MatchSegFrom = 0;     /* (the re-pick: the old package's clip index meant another clip, or none, in this one - run 2 kept standing hips, item 139) */ std::printf("[Crouch] entity 0x%llX: crouch package on%c", (unsigned long long)Ent.m_Value, 10); }
+                        else if (!pCC->m_bCrouched && It != s_Own.end()) { A.m_Package.m_Instance.m_Value = It->second; s_Own.erase(It); A.m_RequestHash = 0; A.m_Clip = 0; A.m_Time = 0; A.m_bPlaying = true; A.m_bOneShot = false; A.m_ClipName.clear(); A.m_MatchSince = 1e9f; A.m_MatchSegFrom = 0; std::printf("[Crouch] entity 0x%llX: own package back%c", (unsigned long long)Ent.m_Value, 10); }
+                    }
+                }
+                A.m_bCarried = pCC != nullptr;
+                if (pCC)
+                {
+                    A.m_bMoveInWorld = true; A.m_bFaceMove = true; A.m_bRootToVelocity = true;
+                    A.m_Move = xmath::fvec3(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, 0, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z);
+                    if (A.m_Move.Length() < 0.05f) A.m_Move = xmath::fvec3(0, 0, 0);
+                    if (pCC->m_bSliding) A.m_Move = xmath::fvec3(0, 0, 0);
+                    A.m_bCarriedSliding = pCC->m_bSliding;
+                    A.m_bCarriedCrouched = pCC->m_bCrouched;
+                    for (int k = 0; k < 4; ++k) A.m_CarrierPredict[k] = pCC->m_Predict[k]; A.m_bCarrierPredict = true;
+                    { static int s_K = 0; static const bool s_T = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }(); if (s_T && (s_K++ % 30) == 0) std::printf("[CarriedState] sliding %d grounded %d move %.2f %.2f vel %.2f %.2f %.2f%c", int(pCC->m_bSliding), int(pCC->m_bGrounded), A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Y, pCC->m_Velocity.m_Z, 10); }     // (on ground too steep to walk the controller slides: the animation does not walk into it - the gym's 50 deg slope, 2026-12-04)
+                    // TAKEOFF (2026-12-04, the gym's jump gap: the run cycle went on through the air): the controller leaving the ground going UP plays
+                    // the package's jump action once (XLION_ANIM_JUMP_CLIP, a clip with a NoMatch marker; empty: off). A walk off a ledge (going down) is not a jump.
+                    { static const std::string s_Jump = [] { const char* e = xlionrender::Env("XLION_ANIM_JUMP_CLIP"); return std::string(e ? e : ""); }();
+                      // (XLION_ANIM_JUMP_PHASED=1, the pack's Platform_JumpAcross: the Jump on takeoff, the air loop while still in the air after it, the Landing on touchdown)
+                      static const bool s_Phased = [] { const char* e = xlionrender::Env("XLION_ANIM_JUMP_PHASED"); return e && *e == '1'; }();
+                      const auto Ask = [&](const char* Name) { if (A.m_ClipName != Name) { A.m_ClipName = Name; A.m_bOneShot = true; A.m_RequestHash = 0; std::printf("[Carried] %s (vertical %.2f m/s)%c", Name, pCC->m_Velocity.m_Y, 10); } };
+                      const bool bTakeoff = A.m_bCarriedGrounded && !pCC->m_bGrounded && pCC->m_Velocity.m_Y > 1.0f;
+                      if (s_Phased)
+                      {
+                          if (bTakeoff) { Ask("Platform_JumpAcross_Jump"); A.m_bCarriedJump = true; }
+                          else if (A.m_bCarriedJump && !pCC->m_bGrounded && A.m_ClipName.empty()) Ask("Platform_JumpAcross_InTheAir_Loop");
+                          else if (A.m_bCarriedJump && pCC->m_bGrounded && !A.m_bCarriedGrounded) { Ask("Platform_JumpAcross_Landing"); A.m_bCarriedJump = false; }
+                      }
+                      else if (!s_Jump.empty() && bTakeoff) Ask(s_Jump.c_str());
+                      A.m_bCarriedGrounded = pCC->m_bGrounded; }
+                    // ORIENT TO MOVEMENT (Unreal CharacterMovement bOrientRotationToMovement, RotationRate; 2026-12-04: with walk/run clips in 8 ways the matcher
+                    // played Run_Back for 'go back' - nothing turned the body, our root motion carries no turn and the short turn clips never enter the search):
+                    // the carried character turns toward where it goes at XLION_ANIM_TURN_RATE deg/s (0: off - the clips' own way, as before)
+                    { static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();
+                      if (pT && s_Rate > 0 && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
+                      { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Cur = std::atan2(Fw.m_X, Fw.m_Z), Want = std::atan2(A.m_Move.m_X, A.m_Move.m_Z);
+                        const float D = std::remainder(Want - Cur, 6.2831853f), Step = std::clamp(D, -s_Rate * pGame->m_Time.m_DeltaTime, s_Rate * pGame->m_Time.m_DeltaTime);
+                        pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ Step }) * pT->m_Rotation).NormalizeCopy(); } }
+                    // (the ground's spin turns the character with it - a turntable carries the planted feet round, as Unreal's base rotation follow;
+                    //  the capsule stays rotation-locked: the facing is the animation's, 2026-12-04)
+                    { static const bool s_TraceGround = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }();     // (the ground under a carried character, every frame it moves: course_score.py measures slide against the ground, not the world)
+                      const auto& G = *pCC; if (s_TraceGround && (G.m_GroundCenterVelocity.Length() > 1e-4f || G.m_GroundSpin.Length() > 1e-4f))
+                          std::printf("[Ground] v %.4f %.4f %.4f w %.4f %.4f %.4f c %.3f %.3f %.3f%c", G.m_GroundCenterVelocity.m_X, G.m_GroundCenterVelocity.m_Y, G.m_GroundCenterVelocity.m_Z, G.m_GroundSpin.m_X, G.m_GroundSpin.m_Y, G.m_GroundSpin.m_Z, G.m_GroundCenter.m_X, G.m_GroundCenter.m_Y, G.m_GroundCenter.m_Z, 10); }
+                    if (pT && pCC->m_GroundSpin.m_Y != 0 && pGame->m_Time.m_DeltaTime > 0)
+                        pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ pCC->m_GroundSpin.m_Y * pGame->m_Time.m_DeltaTime }) * pT->m_Rotation).NormalizeCopy();
+                    if (pCC->m_bPlayer && pParent) { pGame->m_PlayerPos[0] = pParent->m_WorldPosition[0]; pGame->m_PlayerPos[1] = pParent->m_WorldPosition[1]; pGame->m_PlayerPos[2] = pParent->m_WorldPosition[2]; pGame->m_bPlayerPos = true; }
+                }
+            }
             if (A.m_bPlayer)                                    // K4: the player's stick is the move (world, camera-relative); it faces where it goes
             {
                 const auto& In = pGame->m_Input;
                 const float Sp = (In.m_Buttons & xlioncore::game::input::RUN) ? A.m_PlayerRunSpeed : A.m_PlayerSpeed;
                 A.m_bMoveInWorld = true; A.m_bFaceMove = true;
                 A.m_Move = In.m_bActive ? xmath::fvec3(In.m_MoveWorld[0] * Sp, 0, In.m_MoveWorld[1] * Sp) : xmath::fvec3(0, 0, 0);
+                if (pParent) { pGame->m_PlayerPos[0] = pParent->m_WorldPosition[0]; pGame->m_PlayerPos[1] = pParent->m_WorldPosition[1]; pGame->m_PlayerPos[2] = pParent->m_WorldPosition[2]; pGame->m_bPlayerPos = true; }
+                else if (pT) { pGame->m_PlayerPos[0] = pT->m_Position.m_X; pGame->m_PlayerPos[1] = pT->m_Position.m_Y; pGame->m_PlayerPos[2] = pT->m_Position.m_Z; pGame->m_bPlayerPos = true; }     // (the follow camera's target)
             }
             xmath::fvec3 FollowFace(0, 0, 0);                  // G0 FollowParent: the parent's velocity (world) is the move, and where it goes is the facing asked
             if (A.m_bFollowParent && pParent && pGame->m_Time.m_DeltaTime > 0)
@@ -459,7 +527,7 @@ namespace xlionrender
             // Collide: the move the world lets through (a probe of the asked move through the mover: into a wall, only its part along it) is what
             // warping and matching fit the clip to - asked as it was, the wall walker kept walking into the wall and her feet slid 115-125 cm/s
             // (motion trace) while the capsule slid along it (as Unreal's anim graph reads the movement component's velocity after collision)
-            if (A.m_bCollide && pT && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0) && pGame->m_Time.m_DeltaTime > 0)
+            if (A.m_bCollide && !A.m_bCarried && pT && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0) && pGame->m_Time.m_DeltaTime > 0)
             {
                 const float Dt = pGame->m_Time.m_DeltaTime;
                 auto Out = Collide(Ent.m_Value, A, *pT, pT->m_Rotation * (A.m_Move * Dt), true) * (1.0f / Dt);
@@ -474,6 +542,8 @@ namespace xlionrender
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
                 Wp = xanimation::WarpFor(CV, A.m_Move);
+                { static const bool s_NoWarp = [] { const char* e = xlionrender::Env("XLION_ANIM_NO_STRIDE_WARP"); return e && *e == '1'; }();     // (A/B 2026-12-04: stride warping off - the clip at its own stride, its rate still matched)
+                  if (s_NoWarp) Wp.m_Stride = 1.0f; }
                 if (const float L = CV.Length(); L > 1e-4f) ClipDir = CV * (1.0f / L);
                 A.m_Time = Before + pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate * Wp.m_Rate * SpaceRate;
             }
@@ -561,16 +631,25 @@ namespace xlionrender
                       if (s_RootFeet && A.m_bFullBodyIK) { WD = WD + A.m_RootFix; A.m_RootFix = xmath::fvec3(0, 0, 0); } }     // (R214: the root from the planted feet)
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
+                    if (A.m_LoopDistance > 0)
+                    {   // (the Walking Gym's lanes loop: back to where Play started once it walked LoopDistance)
+                        if (!A.m_bLoopStart) { A.m_LoopStart = pT->m_Position - WD; A.m_bLoopStart = true; }
+                        const auto Dv = pT->m_Position - A.m_LoopStart;
+                        if (std::sqrt(Dv.m_X * Dv.m_X + Dv.m_Z * Dv.m_Z) > A.m_LoopDistance) { pT->m_Position = A.m_LoopStart; ++A.m_LoopCount; A.m_FallSpeed = 0; }
+                    }
                     static const bool s_NoFall = [] { const char* e = xlionrender::Env("XLION_ANIM_NO_FALL"); return e && *e == '1'; }();
-                    if (A.m_bCollide && A.m_bFullBodyIK && pParent == nullptr && !s_NoFall)
-                    {   // R211 (Tomas 2026-12-02 "why are they not falling when they walk off the floor?"): the capsule has gravity - the ground under
+                    if (A.m_bCollide && pParent == nullptr && !s_NoFall)
+                    {   // (2026-12-03 night: without FullBodyIK too - the stairs course left the capsule 25 cm up in the air after the stairs: nothing took it
+                        // down, and up a step only the mover's planes nudged it. There the capsule carries the clip up a step as well (Unreal's floor find
+                        // with MaxStepHeight: the floor within a step above or below is stood on); the foot placement fits each foot to its own ground)
+                       // R211 (Tomas 2026-12-02 "why are they not falling when they walk off the floor?"): the capsule has gravity - the ground under
                         // it within a step below: it goes down onto it (off a kerb); none: it falls at 9.8 m/s/s until something is under it. Up a
                         // step is the IK's and the mover's (the entity stays; the feet and hips climb). ponytail: one ray at the capsule's centre
                         const float Dt = pGame->m_Time.m_DeltaTime, Step = 0.35f * pT->m_Scale.m_Y;
                         A.m_FallSpeed += 9.81f * Dt;
-                        const float Down = std::max(Step, A.m_FallSpeed * Dt) + 0.02f;
-                        const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), pT->m_Position + xmath::fvec3(0, 0.05f, 0), xmath::fvec3(0, -(Down + 0.05f), 0));
-                        if (H.m_bHit && H.m_Point.m_Y <= pT->m_Position.m_Y + 0.001f && pT->m_Position.m_Y - H.m_Point.m_Y <= Step) { pT->m_Position.m_Y = H.m_Point.m_Y; A.m_FallSpeed = 0; }
+                        const float Down = std::max(Step, A.m_FallSpeed * Dt) + 0.02f, Up = A.m_bFullBodyIK ? 0.0f : Step;
+                        const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), pT->m_Position + xmath::fvec3(0, 0.05f + Up, 0), xmath::fvec3(0, -(Down + 0.05f + Up), 0));
+                        if (H.m_bHit && H.m_Point.m_Y <= pT->m_Position.m_Y + Up + 0.001f && pT->m_Position.m_Y - H.m_Point.m_Y <= Step) { pT->m_Position.m_Y = H.m_Point.m_Y; A.m_FallSpeed = 0; }
                         else if (H.m_bHit && H.m_Point.m_Y <= pT->m_Position.m_Y) { pT->m_Position.m_Y = std::max(H.m_Point.m_Y, pT->m_Position.m_Y - A.m_FallSpeed * Dt); if (pT->m_Position.m_Y <= H.m_Point.m_Y + 1e-4f) A.m_FallSpeed = 0; }
                         else if (!H.m_bHit) pT->m_Position.m_Y -= A.m_FallSpeed * Dt;
                         else A.m_FallSpeed = 0;
@@ -699,7 +778,8 @@ namespace xlionrender
                         for (int c = 0; c < M.m_nPkg; ++c)
                         {
                             if (M.m_Clips[std::size_t(c)].m_Length <= 0) continue;
-                            bool bNo = false; for (const auto& E : Pkg.getClipEvents(c)) bNo |= E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == NoMirror;
+                            static const bool s_NoMirrorAll = [] { const char* e = xlionrender::Env("XLION_ANIM_NO_MIRROR"); return e && *e == '1'; }();     // (A/B 2026-12-04: no mirrored entries at all)
+                            bool bNo = s_NoMirrorAll; for (const auto& E : Pkg.getClipEvents(c)) bNo |= E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == NoMirror;
                             if (bNo) continue;
                             xanimation::matching_clip Mc = M.m_Clips[std::size_t(c)];
                             const auto N = xanimation::ClipMirrorNormal(SD, Pkg, c);
@@ -710,7 +790,10 @@ namespace xlionrender
                             M.m_MirOf[std::size_t(c)] = int(M.m_Clips.size()); M.m_Clips.push_back(std::move(Mc)); M.m_MirSrc.push_back(c);
                         }
                 }
-                M.m_Db = xanimation::BuildMatchingDb(SD.view(), SD.m_Warp, SD.m_Rest, M.m_Clips);
+                static const xanimation::matching_weights s_MW = [] { xanimation::matching_weights W;     // (XLION_ANIM_MATCH_WEIGHTS=feetpos,feetvel,hipsvel,trajpos,trajdir: an A/B of the database's weights, 2026-12-04 - the 23-clip traversal package's choices)
+                    if (const char* e = xlionrender::Env("XLION_ANIM_MATCH_WEIGHTS"); e && *e) std::sscanf(e, "%f,%f,%f,%f,%f", &W.m_FeetPos, &W.m_FeetVel, &W.m_HipsVel, &W.m_TrajPos, &W.m_TrajDir);
+                    return W; }();
+                M.m_Db = xanimation::BuildMatchingDb(SD.view(), SD.m_Warp, SD.m_Rest, M.m_Clips, s_MW);
                 M.m_Limits = xanimation::MeasureVehicleLimits(Pkg);
                 std::printf("[AnimMatch] limits (R114): top speed %.2f m/s, acceleration %.2f m/s2, turn %.0f deg/s\n", M.m_Limits.m_Speed, M.m_Limits.m_Accel, M.m_Limits.m_Turn * 57.29578f);
                 std::printf("[AnimMatch] database: %zu entries of %d floats from %d clips; travel directions (deg@m/s):", M.m_Db.m_Entries.size(), M.m_Db.m_Dim, int(Pkg.m_nClips));
@@ -989,6 +1072,8 @@ namespace xlionrender
             float               m_Age = 0, m_HitAt = 0, m_Settled = 0, m_LastE = 1e9f, m_MinE = 1e9f, m_MinAt = 0;
             std::vector<xmath::fquat> m_BodyQ;  float m_Spin = 0;      // C91: every body's last rotation; the fastest body's turn rate this frame (deg/s)
             float               m_Supported = 0;            // the assistance ledger: seconds its root was held (kinematic, supported tracking)
+            float               m_GhostT = -1;      // (2026-12-03 night: the ghost frame's last clip time - unheld hips)
+            float               m_PelvisOff = 0, m_PelvisVel = 0, m_PelvisWant = 0, m_FloorPrev = 0; bool m_bFloorPrev = false;     // (2026-12-03 night: the pelvis offset, Unreal FootPlacement's)
             bool                m_bForced = false;          //  and a return forced by the time limit    // R3b': time since activation, of the last hit, settled for; the last tracking error
             const xanimation::body_graph* m_pGraph = nullptr;       // (the graph it was activated with: m_Graphs keeps it)
             std::vector<std::uint64_t>    m_Hits;                   // the hit events this activation took
@@ -1009,7 +1094,7 @@ namespace xlionrender
             xmath::fvec3                                     m_EPrev{}; bool m_bEPrev = false;
             std::vector<std::array<xmath::fvec3, 3>>         m_StepB, m_StepT;              // (R218 step meter: per body its last three step positions and the targets those steps were given)
             std::vector<xmath::fvec3>                        m_StepTgtSet;                  // (the targets set for the coming step)
-            std::uint64_t                                    m_nStepAcc = 0, m_nStepShake = 0, m_nStepShake5 = 0; double m_StepAccSum = 0; float m_StepAccMax = 0; std::array<xmath::fvec3, 2> m_KneeAx{}, m_KneeLong{}; int m_KneeN = 0; int m_StepAccBone = -1; float m_StepAccAge = 0; std::array<std::uint32_t, 20> m_StepShakeHist{};     // (step time 3: the capsule's frame last frame)                     // (R218 step time: the last frame's animated pose, unrewound)     // (PuppetMaster pin: the hips target last frame - the animation's velocity)                    // (each foot's eased hold weight)     // (gate 4b: per leg, the toe body's contact points in the toe bone's frame - box bottom corners r 0, spheres)     // (gate 4a: per leg, the foot body's other colliding round shapes - sole spheres, capsule ends - centre in the foot bone's frame, radius)
+            std::uint64_t                                    m_nStepAcc = 0, m_nStepShake = 0, m_nStepShake5 = 0; double m_StepAccSum = 0; float m_StepAccMax = 0; std::array<xmath::fvec3, 2> m_KneeAx{}, m_KneeLong{}; int m_KneeN = 0; int m_StepAccBone = -1; float m_StepAccAge = 0; std::array<std::uint32_t, 20> m_StepShakeHist{}; std::array<std::uint32_t, 64> m_ShakeBone{}, m_ShakeBoneC{}, m_TgtJolt{};     // (step time 3: the capsule's frame last frame)                     // (R218 step time: the last frame's animated pose, unrewound)     // (PuppetMaster pin: the hips target last frame - the animation's velocity)                    // (each foot's eased hold weight)     // (gate 4b: per leg, the toe body's contact points in the toe bone's frame - box bottom corners r 0, spheres)     // (gate 4a: per leg, the foot body's other colliding round shapes - sole spheres, capsule ends - centre in the foot bone's frame, radius)
             float                         m_ReflexAt = -1;          // D2: when the reflex pose started (-1: none) and where the threat is (world)
             xmath::fvec3                  m_Threat{ 0, 0, 0 };
             float                         m_HandStart = -1, m_HandMin = 0;
@@ -1027,12 +1112,34 @@ namespace xlionrender
         std::unordered_map<const void*, xanimation::skeleton_data>  m_Skeletons;
         std::unordered_map<std::uint64_t, entity_state>             m_State;
         xanimation::pose                                            m_P0, m_P1;
+        struct target_inert { xanimation::pose m_Last; std::vector<xmath::fquat> m_OffQ; std::vector<xmath::fvec3> m_OffP; int m_Clip = -1; std::uint32_t m_Jumps = 0; bool m_bMirror = false, m_bActive = false; std::chrono::steady_clock::time_point m_At{}; std::uint64_t m_nJumps = 0; };
+        std::unordered_map<const animation*, target_inert>       m_TargetInert;
+        std::unordered_map<const animation*, std::pair<xmath::fquat, bool>> m_TargetTurn;     // (item 146: the frame the ragdoll's targets are placed with, turn-capped)     // (item 144: the ragdoll's targets eased across clip jumps, as the drawn pose is)
+        float                                                       m_PelvisOff = 0;     // (2026-12-03 night: the entity's eased pelvis offset, m; AnimatedWorlds lowers (raises) the whole pose by it; 0 outside its tracking)
+        float                                                       m_PelvisNeed = 0; bool m_bPelvisMeasure = false;     // (the lowest down foot's need from the frame's own pose, out of the foot placement)
         float                                                       m_TimeShift = 0;     // (R135: AnimatedWorlds samples this far from the clock)
         struct reflex_now { xmath::fvec3 m_Threat; float m_Weight = 0, m_WeightPrev = 0; xanimation::reflex_pose_params m_Params; };
         const reflex_now*                                           m_pReflex = nullptr;
-        struct leg_sole { xmath::fvec3 m_Heel{}, m_Ball{}; int m_Toe = -1; };
+        struct foot_ease { float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
+                           float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
+        std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
+        xmath::fvec3 m_Eye{ 0, 0, 0 }; bool m_bEye = false;     // (the last rendered camera's position: the animation LOD's distance)
+        // THE ANIMATION LOD WEIGHT (R209, Tomas 2026-12-01 "the animation LOD system of its systems"; 2026-12-03 01:43Z "the feet planer should be on... it is an LOD
+        // thing" / "even the physics goes off with distance"): 1 near the camera, fading to 0 between near and far, by which the detail layers (here the step
+        // planner; next the physics, the IK) give way to the plain animation. One weight for every layer, not a cutoff per feature. XLION_ANIM_LOD=near,far m
+        // (default 15,30; 0,0: always 1). ponytail: distance only - the budget scheduler of the LOD tiers proposal (screen size, importance) replaces it later
+        float AnimLodWeight(const xmath::fvec3& At) const noexcept
+        {
+            static const std::array<float, 2> s_Lod = [] { std::array<float, 2> v{ 15, 30 }; if (const char* e = xlionrender::Env("XLION_ANIM_LOD"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+            if (!m_bEye || s_Lod[1] <= 0) return 1.0f;
+            const float d = (At - m_Eye).Length();
+            return std::clamp((s_Lod[1] - d) / std::max(1e-3f, s_Lod[1] - s_Lod[0]), 0.0f, 1.0f);
+        }
+        std::map<std::pair<const void*, int>, std::array<std::vector<float>, 4>> m_ClipLandings;     // (2026-12-03 night: per package and clip, per leg, the times its foot lands - from the clip's own sole heights when it has no events)
+        struct leg_sole { xmath::fvec3 m_Heel{}, m_Ball{}; int m_Toe = -1; xmath::fquat m_RestQ = xmath::fquat::fromIdentity(); };     // (m_RestQ: the foot's rest world turn - its box's sole face is the one facing down at rest)
         std::unordered_map<const xskeleton::skeleton*, std::vector<leg_sole>> m_LegSoles;      // (gate 4a: per skeleton, per leg)
-        std::unordered_map<const animation*, std::array<float, 4>>          m_LegSwing;      // (gate 4a: per character, per leg: the eased swing share of the clearance)
+        std::unordered_map<const animation*, std::array<float, 4>>          m_LegSwing;
+        std::unordered_map<const animation*, std::array<float, 4>>          m_FootPress;     // (2026-12-03: per character, per leg: how deep its foot body is pressed into the ground, eased - the foot placement raises that leg's target by it)      // (gate 4a: per character, per leg: the eased swing share of the clearance)
         xanimation::frame_loop_state*                               m_pFrameLoop = nullptr; // (R211: set around AnimatedWorlds while a FullBodyIK character's ragdoll tracks)
         std::span<const float>                                      m_FlFeet;               // (R211: its feet's standing heights from the ragdoll's own foot shapes)
         std::span<const std::array<xmath::fvec3, 8>>                m_FlSoles;              // (R211: its foot boxes' corners, foot bone frame)
@@ -1301,12 +1408,72 @@ namespace xlionrender
                 return;
             }
             if (R.m_pHitShapes) { xlioncore::physics::DeactivateRagdoll(GameMgr, R.m_pHitShapes); R.m_pHitShapes = nullptr; }     // (the real ragdoll takes over)
+            if (R.m_pRuntime && pAnim && pAnim->m_LoopCount != R.m_LoopSeen)
+            {   // (its Animation looped back to the lane's start: the bodies start afresh there - carried, they would be yanked across the level)
+                R.m_LoopSeen = pAnim->m_LoopCount; xlioncore::physics::DeactivateRagdoll(GameMgr, R.m_pRuntime); R.m_pRuntime = nullptr;
+                std::printf("[Ragdoll] entity 0x%llX: loop %u - back at the start, the ragdoll starts afresh%c", (unsigned long long)Ent.m_Value, pAnim->m_LoopCount, 10);
+            }
             if (R.m_pRuntime == nullptr && !Activate(Ent, R, Skin, pAnim, T, pParent, *pGame)) { R.m_bActive = false; return; }
 
             auto& St = m_State[Ent.m_Value];
             St.m_Age += pGame->m_Time.m_DeltaTime;
             if (pParent) St.m_E = WorldFrame(T, pParent, St.m_Scale);       // (a child: the animation is played where its parent carries it now)
             else if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide) && R.m_bSupported) St.m_E = xanimation::rigid{ T.m_Position, T.m_Rotation };     // (locomotion gate 3: the capsule leads too - Collide moves the root by the clip's root motion, no IK)     // (R211: the hips are held to the animation - it walks on by its root motion and the bodies follow it there)
+            else if (pAnim && pAnim->m_bCollide && !R.m_bSupported && pAnim->m_bPlaying && pAnim->m_bRootMotion)
+            {   // GHOST FRAME (2026-12-03 night; PuppetMaster's target character): with the hips NOT held the body moves the entity, so the animation needs
+                // a frame of its own to walk on - St.m_E carried by the clip's root motion and stood on the ground under it, the bodies pinned to the pose
+                // played there. Without it the unheld character walked on the spot (0.0 m in 6 s). XLION_RAGDOLL_GHOST=0: off
+                static const bool s_Ghost = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_GHOST"); return !(e && *e == '0'); }();
+                const std::uint64_t Pk = pAnim->m_Package.empty() ? 0 : pAnim->m_Package.m_Instance.m_Value;
+                auto* pPk = Pk ? static_cast<xanim_package::anim_package*>(xlioncore::resources::GetResource(anim_package_type_guid_v.m_Value, Pk)) : nullptr;
+                if (s_Ghost && pPk && pAnim->m_Clip >= 0 && pAnim->m_Clip < int(pPk->getClips().size()))
+                {
+                    if (St.m_GhostT >= 0)
+                    {
+                        auto D = xanimation::RootMotionDelta(*pPk, pAnim->m_Clip, St.m_GhostT, pAnim->m_Time); D.m_Y = 0;
+                        if (D.Length() < 0.5f) St.m_E.m_P = St.m_E.m_P + St.m_E.m_Q * (D * St.m_Scale);     // (a loop's wrap: that frame's step skipped)
+                        // (its floor: the MEDIAN of 5 rays across +-20 cm along the facing - a 3-8 cm rubble block narrower than that is not a floor to stand the
+                        // whole frame on (the single ray snapped it onto every block: rubble pops 11.8 -> 16.9 per step vs held hips), a slope or a real step is)
+                        auto Fw = St.m_E.m_Q * xmath::fvec3(0, 0, 1); Fw.m_Y = 0; Fw = Fw.NormalizeSafeCopy();
+                        std::array<float, 5> Gy; int nG = 0;
+                        for (int q = -2; q <= 2; ++q) { const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), St.m_E.m_P + Fw * (0.1f * float(q)) + xmath::fvec3(0, 0.35f, 0), xmath::fvec3(0, -0.75f, 0)); if (H.m_bHit) Gy[std::size_t(nG++)] = H.m_Point.m_Y; }
+                        if (nG > 0) { std::sort(Gy.begin(), Gy.begin() + nG); St.m_E.m_P.m_Y = Gy[std::size_t(nG / 2)]; }
+                    }
+                    St.m_GhostT = pAnim->m_Time;
+                }
+            }
+            struct pelvis_scope { float& r; ~pelvis_scope() { r = 0; } } PelvisScope{ m_PelvisOff };
+            if (pAnim && pAnim->m_bCollide && !pAnim->m_bFullBodyIK && !pParent)
+            {   // PELVIS (2026-12-03 night; Unreal FootPlacement's pelvis offset and CharacterMovement's mesh smoothing): a capsule step up or down moves
+                // the floor at once - the whole pose stays where it was (offset by the jump) and eases back; and while a down foot's ground is lower
+                // than the capsule's floor (one foot still on the floor below a step), the pelvis goes down so that leg reaches it. A critically damped
+                // spring, Unreal's LinearStiffness 350 (XLION_ANIM_PELVIS=stiffness, 0: off), the offset within +-0.5 m
+                static const float s_K = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS"); return e && *e ? float(std::atof(e)) : 350.0f; }();
+                const float Dt = std::min(pGame->m_Time.m_DeltaTime, 0.05f);
+                if (s_K > 0)
+                {
+                    if (St.m_bFloorPrev) St.m_PelvisOff -= St.m_E.m_P.m_Y - St.m_FloorPrev;
+                    St.m_FloorPrev = St.m_E.m_P.m_Y; St.m_bFloorPrev = true;
+                    // (CROUCH, INTERIM - record item 140, the Manager 07:56Z: no clip walks low enough for the 1.20 m tunnel (item 139), so while the
+                    //  carrier is crouched the pelvis also goes down by XLION_ANIM_CROUCH_PELVIS m (0: off) on top of the crouch clip. To be replaced
+                    //  by a real deeper crouch-walk clip - open item for Tomas)
+                    static const float s_CrouchDrop = [] { const char* e = xlionrender::Env("XLION_ANIM_CROUCH_PELVIS"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                    const float Want = std::clamp(std::min(St.m_PelvisWant, pAnim->m_bCarriedCrouched && s_CrouchDrop > 0 ? -s_CrouchDrop : 0.0f), -0.35f, 0.0f);
+                    St.m_PelvisVel += (s_K * (Want - St.m_PelvisOff) - 2 * std::sqrt(s_K) * St.m_PelvisVel) * Dt; St.m_PelvisOff += St.m_PelvisVel * Dt;
+                    St.m_PelvisOff = std::clamp(St.m_PelvisOff, -0.5f, 0.5f);
+                    m_PelvisOff = St.m_PelvisOff;
+                }
+            }
+            {   // STAGGER (Manager 2026-12-04 07:27Z, record item 137): the thrown props' impulse her bodies took, its horizontal part x XLION_RAGDOLL_HIT_STAGGER
+                // (her share: ragdoll mass / (ragdoll + capsule), ~0.4), goes to the capsule she rides (CharacterController.Impulse; its feet then stop
+                // driving for HitStagger s) - so the capsule and the held hips give together. 0: off
+                static const float s_Stagger = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_HIT_STAGGER"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                xmath::fvec3 Ih;
+                if (R.m_pRuntime && xlioncore::physics::RagdollTakeHitImpulse(*R.m_pRuntime, Ih) && s_Stagger > 0 && pParent && hasComponents<xlioncore::physics::character_controller>(pParent->m_Value))
+                {   Ih.m_Y = 0; Ih = Ih * s_Stagger;
+                    (void)findEntity(pParent->m_Value, [&](xlioncore::physics::character_controller& C) noexcept { C.m_Impulse = C.m_Impulse + Ih; });
+                    std::printf("[Stagger] %.2f N s to the capsule (%.2f %.2f)%c", Ih.Length(), Ih.m_X, Ih.m_Z, 10); std::fflush(stdout); }
+            }
             if (bHit)       // (the impulse: LIONCore applies it right before the next step, once per event id - its ledger)
             {
                 xlioncore::physics::HitRagdoll(GameMgr, *R.m_pRuntime, R.m_HitEventId, R.m_HitPoint, R.m_HitImpulse);
@@ -1372,49 +1539,7 @@ namespace xlionrender
                 const bool bReflexOn = m_pReflex != nullptr;
                 m_pFrameLoop = pAnim && pAnim->m_bFullBodyIK ? &St.m_Fl : nullptr; m_FlDt = pGame->m_Time.m_DeltaTime;
                 m_pPlanner = m_pFrameLoop ? &St.m_Steps : nullptr;
-                if ((m_pFrameLoop || (pAnim && pAnim->m_bCollide)) && St.m_FlFeet.empty() && St.m_pGraph && St.m_pSD && St.m_pSD->m_Warp.valid())
-                {   // R211: the IK stands the feet where the RAGDOLL's feet stand - the lowest point of the foot body's collision shapes, not the
-                    // mesh's sole (the mesh's height put the foot box ~into the floor: the floor flipped the feet 75 deg off the animation)
-                    const auto& SD = *St.m_pSD; const auto& G = *St.m_pGraph;
-                    xanimation::details::rigid_worlds Wr; xanimation::details::Worlds(SD.view(), SD.m_Rest, Wr);
-                    for (std::size_t l = 0; l < SD.m_Warp.m_Legs.size(); ++l)
-                    {
-                        const int f = SD.m_Warp.m_Legs[l].m_Foot; float Low = 1e30f;
-                        for (const auto& B : G.m_Bodies) if (B.m_Bone == f)
-                        {
-                            const xanimation::rigid Bw{ Wr.m_P[f], Wr.m_R[f] }; const auto Body = Bw * B.m_BoneToBody;
-                            for (const auto& Sh : B.m_Shapes)     // (the soles: the foot box even when only spheres touch - its hull holds them)
-                            {
-                                const auto Lr = Body * Sh.m_Local;
-                                struct { xanimation::rigid R; xmath::fvec3 Apply(const xmath::fvec3& v) const noexcept { return R.m_P + R.m_Q * v; } } L{ Lr };
-                                if (Sh.m_Kind == xanimation::shape_kind::BOX && St.m_FlSoles.size() == l)     // ponytail: the first box of the foot body; capsule/sphere feet keep the rest height
-                                {
-                                    const auto Bl = B.m_BoneToBody * Sh.m_Local; std::array<xmath::fvec3, 8> C;
-                                    for (int c = 0; c < 8; ++c) C[std::size_t(c)] = Bl.m_P + Bl.m_Q * xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z);
-                                    St.m_FlSoles.push_back(C);
-                                }
-                                if (!Sh.m_bCollide) continue;
-                                if (St.m_FlBalls.size() <= l) St.m_FlBalls.resize(l + 1);
-                                if (Sh.m_Kind != xanimation::shape_kind::BOX)
-                                {   const auto Bl = B.m_BoneToBody * Sh.m_Local; for (int c = -1; c <= 1; c += 2) St.m_FlBalls[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3(0, c * Sh.m_HalfSegment, 0), Sh.m_Radius }); }
-                                if (Sh.m_Kind == xanimation::shape_kind::BOX)
-                                    for (int c = 0; c < 8; ++c) Low = std::min(Low, L.Apply(xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z)).m_Y);
-                                else for (int c = -1; c <= 1; c += 2) Low = std::min(Low, L.Apply(xmath::fvec3(0, c * Sh.m_HalfSegment, 0)).m_Y - Sh.m_Radius);
-                            }
-                        }
-                        St.m_FlFeet.push_back(Low < 1e29f ? Wr.m_P[f].m_Y - Low : (l < SD.m_FootHeights.size() ? SD.m_FootHeights[l] : 0.0f));
-                        if (St.m_FlToes.size() <= l) St.m_FlToes.resize(l + 1);
-                        for (const auto& B : G.m_Bodies) if (B.m_Bone > f && SD.m_Parent[std::size_t(B.m_Bone)] == f)      // (the toe body: a body on a child of the foot)
-                            for (const auto& Sh : B.m_Shapes)
-                            {
-                                if (!Sh.m_bCollide) continue;
-                                const auto Bl = B.m_BoneToBody * Sh.m_Local;
-                                if (Sh.m_Kind == xanimation::shape_kind::BOX) for (int c = 0; c < 8; ++c) St.m_FlToes[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z), 0.0f });
-                                else for (int c = -1; c <= 1; c += 2) St.m_FlToes[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3(0, c * Sh.m_HalfSegment, 0), Sh.m_Radius });
-                            }
-                        std::printf("[RagdollIK] entity 0x%llX leg %zu: foot stands %.3f over its ragdoll shape's lowest point (the mesh's sole: %.3f)\n", (unsigned long long)Ent.m_Value, l, St.m_FlFeet.back(), l < SD.m_FootHeights.size() ? SD.m_FootHeights[l] : -1.0f);
-                    }
-                }
+                if (m_pFrameLoop || (pAnim && pAnim->m_bCollide)) FootShapes(St, Ent.m_Value);
                 m_FlFeet = St.m_FlFeet;
                 m_FlSoles = St.m_FlSoles.size() == St.m_FlFeet.size() ? std::span<const std::array<xmath::fvec3, 8>>(St.m_FlSoles) : std::span<const std::array<xmath::fvec3, 8>>();
                 m_FlBalls = std::span<const std::vector<std::pair<xmath::fvec3, float>>>(St.m_FlBalls);
@@ -1443,7 +1568,9 @@ namespace xlionrender
                     St.m_EPrev = St.m_E.m_P; St.m_bEPrev = true;
                 }
                 m_TimeShift += Ahead * (pAnim ? pAnim->m_Speed : 1.0f);
+                m_bPelvisMeasure = true; m_PelvisNeed = 0;
                 const bool bGot = AnimatedWorlds(Skin, pAnim, Eahead, St.m_Scale, pGame->m_Time.m_FixedDeltaTime, W0, W1);
+                if (m_bPelvisMeasure) St.m_PelvisWant = m_PelvisNeed; m_bPelvisMeasure = false;
                 m_TimeShift -= Ahead * (pAnim ? pAnim->m_Speed : 1.0f);
                 static const int s_StepTime = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STEP_TIME"); return e && *e ? std::atoi(e) : 3; }();     // (1: back to this frame's step; 2: ahead to the next step - if the physics step runs before this system)
                 if (bGot && s_StepTime && s_StepTime != 3)
@@ -1520,7 +1647,9 @@ namespace xlionrender
                 if (bGot)
                 {
                     xlioncore::physics::ragdoll_tracking P; P.m_Gain = R.m_Tracking;
-                    { static const float s_Damp = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_DAMPING"); return e && *e ? float(std::atof(e)) : 0.0f; }(); if (s_Damp > 0) P.m_Damping = s_Damp; }     // (Tomas 2026-12-02 12:03Z "we don't want it to have bounce at all": the tracking springs' damping ratio; > 1 overdamped) P.m_bSupported = R.m_bSupported; P.m_FeedForward = R.m_FeedForward; P.m_GravityFF = R.m_bSupported ? 0.0f : R.m_Balance; P.m_RootAssist = R.m_RootAssist;
+                    { static const float s_Damp = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_DAMPING"); return e && *e ? float(std::atof(e)) : 0.0f; }(); if (s_Damp > 0) P.m_Damping = s_Damp; }     // (Tomas 2026-12-02 12:03Z "we don't want it to have bounce at all": the tracking springs' damping ratio; > 1 overdamped)
+                    // (2026-12-03: these four sat at the end of the comment above since 67e9de9 - the component's FeedForward, Supported, Balance and RootAssist were ignored, FF stayed 0.3)
+                    P.m_bSupported = R.m_bSupported; P.m_FeedForward = R.m_FeedForward; P.m_GravityFF = R.m_bSupported ? 0.0f : R.m_Balance; P.m_RootAssist = R.m_RootAssist;
                     if (R.m_bSupported) St.m_Supported += pGame->m_Time.m_DeltaTime;
                     static const float s_MuscleCap = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_MUSCLE_CAP"); return e && *e ? float(std::atof(e)) : 0.0f; }();
                     if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide)) P.m_MuscleCap = s_MuscleCap;
@@ -1528,7 +1657,7 @@ namespace xlionrender
                     if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide)) P.m_SpringCap = s_SpringCap;      // (R211: capped springs - nothing through geometry)
                     // R211: a supported body following the IK does not collide with itself - its shapes are fatter than the mesh, and the clip's own
                     // poses put them through each other (a hand past the thigh, a foot past the other leg): free-air walk 7.6 deg off with it, 2.8 without
-                    if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide) && R.m_bSupported) P.m_bNoSelf = true;
+                    if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide)) P.m_bNoSelf = true;     // (also with the hips unheld, 2026-12-03 night: PuppetMaster's internal collisions are off by default - pinned hips + self contacts made the hands pop on the thighs, 64 of the flat walk's jolts)
                     static const std::array<float, 3> s_PelvisPull = [] { std::array<float, 3> v{ 0, 0, 0 }; if (const char* e = xlionrender::Env("XLION_RAGDOLL_PELVIS_PULL"); e && *e) std::sscanf(e, "%f,%f,%f", &v[0], &v[1], &v[2]); return v; }();
                     if (s_PelvisPull[0] > 0 && pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide) && R.m_bSupported) { P.m_bSupported = false; P.m_GravityFF = 0; }     // (option A, 2026-12-02: the capsule path too - the hips pulled, capped, not held)
                     if (pAnim && pAnim->m_bFullBodyIK && R.m_bSupported && (St.m_bFellLimp || pAnim->m_FallSpeed > 2.5f))
@@ -1724,6 +1853,8 @@ namespace xlionrender
                                 const float d = ((B[2] - B[1] * 2.0f + B[0]) - (Tq[2] - Tq[1] * 2.0f + Tq[0])).Length();
                                 St.m_StepAccSum += d; if (d > St.m_StepAccMax) { St.m_StepAccMax = d; St.m_StepAccBone = St.m_pGraph->m_Bodies[i].m_Bone; St.m_StepAccAge = St.m_Age; }
                                 if (d > 0.005f) ++St.m_StepShakeHist[std::min<std::size_t>(19, std::size_t(St.m_Age / 0.5f))];
+                                if (const float dt2 = (Tq[2] - Tq[1] * 2.0f + Tq[0]).Length(); dt2 > 0.03f) { const int bo = St.m_pGraph->m_Bodies[i].m_Bone; if (bo >= 0 && bo < 64) ++St.m_TgtJolt[std::size_t(bo)]; }     // (2026-12-03 night: the TARGET's own jolts, > 3 cm/step^2 - a clip's fast swing stays under ~2 cm; a target that jumps at an edge does not)
+                                if (d > 0.005f) { const int bo = St.m_pGraph->m_Bodies[i].m_Bone; float Ni = 0, Sp = 0; if (bo >= 0 && bo < 64) { ++St.m_ShakeBone[std::size_t(bo)]; if (xlioncore::physics::RagdollBodyContacts(*R.m_pRuntime, int(i), Ni, Sp) > 0) ++St.m_ShakeBoneC[std::size_t(bo)]; } }     // (2026-12-03 night: which bodies jolt, and how many while touching something)
                                 if (d > 0.002f) ++St.m_nStepShake; if (d > 0.005f) ++St.m_nStepShake5;
                             }
                             St.m_nStepAcc += nb;
@@ -1747,6 +1878,46 @@ namespace xlionrender
                     }
                     float EW = 0;
                     const float E = xlioncore::physics::TrackRagdoll(*R.m_pRuntime, W0, W1, pGame->m_Time.m_FixedDeltaTime, P, &EW);
+                    if (pAnim && St.m_pGraph && St.m_pSD && St.m_pSD->m_Warp.valid())
+                    {   // FOOT PRESS (Tomas's slab, 2026-12-03): a foot that caught an edge turned ~90 deg and the held hips pressed the straight leg's box
+                        // 6-8 cm into the floor - wedged, the ankle could not turn it back and the leg trailed for good. The depth (contact separation) is
+                        // fed back to the foot placement, which raises that leg's target by it (FinalIK Grounder's idea): the knee bends, the press lets go
+                        auto& Fp = m_FootPress[pAnim]; const float Dt = pGame->m_Time.m_DeltaTime;
+                        for (std::size_t lg = 0; lg < St.m_pSD->m_Warp.m_Legs.size() && lg < 4; ++lg)
+                        {
+                            float Deep = 0;
+                            for (std::size_t i = 0; i < St.m_pGraph->m_Bodies.size(); ++i) if (St.m_pGraph->m_Bodies[i].m_Bone == St.m_pSD->m_Warp.m_Legs[lg].m_Foot)
+                            {   // (only a WEDGED foot - turned > 30 deg off its target: a normal stance reads 2-6 cm of separation too, and relieving
+                                // it there cost the flat walk 4.5 -> 5.3 deg)
+                                float Ni = 0, Sep = 0; xanimation::rigid F; const auto b = std::size_t(St.m_pGraph->m_Bodies[i].m_Bone);
+                                if (b < W1.size() && xlioncore::physics::RagdollBodyFrame(*R.m_pRuntime, int(i), F) && xlioncore::physics::RagdollBodyContacts(*R.m_pRuntime, int(i), Ni, Sep) > 0)
+                                {
+                                    const auto Tg = xanimation::BodyFromBone(W1[b], St.m_pGraph->m_Bodies[i]);
+                                    const float Turn = 2.0f * std::acos(std::min(1.0f, std::abs(xmath::fquat::Dot(F.m_Q, Tg.m_Q))));
+                                    if (Turn > 0.52f) Deep = std::max(0.0f, -Sep - 0.005f);
+                                    static const float s_Riser = [] { const char* e = xlionrender::Env("XLION_ANIM_RISER_PRESS"); return e && *e ? float(std::atof(e)) : 0.0f; }();     // (A/B 2026-12-04, record item 121: m of extra lift)
+                                    // (RISER: the steps' deep frames are a foot held at the riser while its target is already 5-15 cm past the edge (item 118) - the drive
+                                    //  pushes it into the riser. A foot in contact, sunk > 0.5 cm, and behind its target by > 4 cm horizontally gets its leg's target raised by
+                                    //  the depth + this lift, so it climbs out instead of being pushed in)
+                                    if (s_Riser > 0 && Sep < -0.005f) { const float dx = Tg.m_P.m_X - F.m_P.m_X, dz = Tg.m_P.m_Z - F.m_P.m_Z; if (dx * dx + dz * dz > 0.04f * 0.04f) Deep = std::max(Deep, -Sep + s_Riser); }
+                                }
+                            }
+                            Fp[lg] = Deep > Fp[lg] ? Deep : Fp[lg] + (Deep - Fp[lg]) * (1.0f - std::exp(-Dt / 0.2f));
+                        }
+                    }
+                    static const bool s_ToeLift = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TOE_LIFT"); return !(e && *e == '0'); }();
+                    if (s_ToeLift && St.m_pSD && St.m_pSD->m_Warp.valid())
+                    {   // (the ground under each toe, for the drawn toe's lift in PoseRagdoll - Tomas 18:12Z "our feet our under the floor")
+                        std::array<std::pair<int, float>, 4> Tg; std::size_t nT = 0; const auto& SD = *St.m_pSD;
+                        for (const auto& Lg : SD.m_Warp.m_Legs)
+                        {
+                            int t = -1; for (int b = Lg.m_Foot + 1; b < int(SD.m_Parent.size()); ++b) if (SD.m_Parent[std::size_t(b)] == Lg.m_Foot) { t = b; break; }
+                            if (t < 0 || std::size_t(t) >= W1.size() || nT >= Tg.size()) continue;
+                            const auto H = xlioncore::physics::CastGroundClosest(getGameMgr(), W1[std::size_t(t)].m_P + xmath::fvec3(0, 0.5f, 0), xmath::fvec3(0, -1.5f, 0));
+                            if (H.m_bHit) Tg[nT++] = { t, H.m_Point.m_Y };
+                        }
+                        xlioncore::physics::SetRagdollToeGround(*R.m_pRuntime, std::span<const std::pair<int, float>>(Tg.data(), nT));
+                    }
                     static const int s_StepPoses = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_STEP_POSES"); return e && *e ? std::atoi(e) : 16; }();     // (16: the accumulator holds at most 0.25 s = 15 steps - a slow frame past the queue fell back to a stale pose and jolted; ponytail: 16 samples a frame, sample only the steps a frame can need if it costs) (2026-12-03: every body 4.9-5.0 deg rms vs 5.8 with one pose per frame; the bug that broke it was the feed-forward Prev)
                     if (s_StepTime0 == 3 && s_StepPoses > 0 && pAnim && pAnim->m_bPlaying && !pAnim->m_bFullBodyIK)
                     {   // (2026-12-03, R218/R219: one pose per coming physics step, each sampled at that step's own time - a slow frame runs several steps,
@@ -1867,8 +2038,13 @@ namespace xlionrender
                                 xanimation::rigid F; if (!xlioncore::physics::RagdollBodyFrame(*R.m_pRuntime, int(i), F)) continue;
                                 const auto Tg = W1[std::size_t(b)] * St.m_pGraph->m_Bodies[i].m_BoneToBody;
                                 std::printf(" | bone %d: body %.3f %.3f %.3f target %.3f %.3f %.3f turn off %.1f", b, F.m_P.m_X, F.m_P.m_Y, F.m_P.m_Z, Tg.m_P.m_X, Tg.m_P.m_Y, Tg.m_P.m_Z, 2.0f * std::acos(std::min(1.0f, std::abs(xmath::fquat::Dot(F.m_Q, Tg.m_Q)))) * 57.29578f);
+                                { auto Er = (F.m_Q * Tg.m_Q.ConjugateCopy()).NormalizeCopy(); if (Er.m_W < 0) Er = xmath::fquat(-Er.m_X, -Er.m_Y, -Er.m_Z, -Er.m_W);     // (2026-12-03 night: which way the body is turned off, world x/y/z deg)
+                                  const float a = 2.0f * std::acos(std::min(1.0f, Er.m_W)), sn = std::sqrt(std::max(1e-12f, 1.0f - Er.m_W * Er.m_W)), k = a / sn * 57.29578f;
+                                  std::printf(" err %.1f %.1f %.1f", Er.m_X * k, Er.m_Y * k, Er.m_Z * k); }
                                 xmath::fvec3 Lo, Hi; if (xlioncore::physics::RagdollBodyColliderBox(*R.m_pRuntime, int(i), Lo, Hi)) std::printf(" box %.3f %.3f %.3f %.3f %.3f %.3f", Lo.m_X, Lo.m_Y, Lo.m_Z, Hi.m_X, Hi.m_Y, Hi.m_Z);
+                                { float Ni = 0, Sep = 0; const int nC = xlioncore::physics::RagdollBodyContacts(*R.m_pRuntime, int(i), Ni, Sep); std::printf(" contacts %d impulse %.3f sep %.4f", nC, Ni, nC ? Sep : 0.0f); }
                             }
+                        { int Js = -1; const float Sx = xlioncore::physics::RagdollMaxJointStretch(*R.m_pRuntime, Js); std::printf(" | stretch %.4f j %d bone %d", Sx, Js, (Js >= 0 && St.m_pGraph && Js < int(St.m_pGraph->m_Joints.size())) ? St.m_pGraph->m_Joints[std::size_t(Js)].m_Bone : -1); }     // (the joint projection gate: the largest point-constraint stretch, m)
                         std::printf("%c", 10);
                     }
                     static const bool s_FootTrace = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_FOOT_TRACE"); return e && *e == '1'; }();
@@ -2020,7 +2196,7 @@ namespace xlionrender
                         , (unsigned long long)Ent.m_Value, All, V.empty() ? -1 : V[0].first, V.empty() ? 0.0 : std::sqrt(V[0].second / St.m_nBodyErr) * 57.29578, St.m_DriftSum / St.m_nBodyErr, St.m_DriftMax, St.m_nBodyErr
                         , 1000 * St.m_GSum / St.m_nBodyErr, 1000 * St.m_RSum / St.m_nBodyErr, 1000 * St.m_GMax, St.m_GMax > 0.5f ? "FAILED" : "success");
                     if (St.m_KneeN) for (int lg = 0; lg < 2; ++lg) { auto a = St.m_KneeAx[lg]; a.Normalize(); auto l = St.m_KneeLong[lg]; l.Normalize(); std::printf("[Ragdoll] knee %d axis in the shin's frame %.3f %.3f %.3f, long axis %.3f %.3f %.3f\n", lg, a.m_X, a.m_Y, a.m_Z, l.m_X, l.m_Y, l.m_Z); }
-                    if (St.m_nStepAcc) std::printf("[Ragdoll] step shake entity 0x%llX: body-steps with acceleration off its target's > 2 mm/step^2 %.0f/1000, > 5 mm %.1f/1000; mean %.2f mm, worst %.1f mm (bone %d at %.2f s); > 5 mm per half second:", (unsigned long long)Ent.m_Value, 1000.0 * double(St.m_nStepShake) / double(St.m_nStepAcc), 1000.0 * double(St.m_nStepShake5) / double(St.m_nStepAcc), 1000.0 * St.m_StepAccSum / double(St.m_nStepAcc), 1000.0 * St.m_StepAccMax, St.m_StepAccBone, St.m_StepAccAge); if (St.m_nStepAcc) { for (auto h : St.m_StepShakeHist) std::printf(" %u", h); std::printf("\n"); }
+                    if (St.m_nStepAcc) std::printf("[Ragdoll] step shake entity 0x%llX: body-steps with acceleration off its target's > 2 mm/step^2 %.0f/1000, > 5 mm %.1f/1000; mean %.2f mm, worst %.1f mm (bone %d at %.2f s); > 5 mm per half second:", (unsigned long long)Ent.m_Value, 1000.0 * double(St.m_nStepShake) / double(St.m_nStepAcc), 1000.0 * double(St.m_nStepShake5) / double(St.m_nStepAcc), 1000.0 * St.m_StepAccSum / double(St.m_nStepAcc), 1000.0 * St.m_StepAccMax, St.m_StepAccBone, St.m_StepAccAge); if (St.m_nStepAcc) { for (auto h : St.m_StepShakeHist) std::printf(" %u", h); std::printf("; by bone (touching):"); for (int bo = 0; bo < 64; ++bo) if (St.m_ShakeBone[std::size_t(bo)]) std::printf(" %d:%u(%u)", bo, St.m_ShakeBone[std::size_t(bo)], St.m_ShakeBoneC[std::size_t(bo)]); std::printf("; target jolts > 3 cm/step^2 by bone:"); for (int bo = 0; bo < 64; ++bo) if (St.m_TgtJolt[std::size_t(bo)]) std::printf(" %d:%u", bo, St.m_TgtJolt[std::size_t(bo)]); std::printf("\n"); }
                     if (St.m_nTimeErr) std::printf("[Ragdoll] timing entity 0x%llX: body vs the animation's time mean %.0f ms, max %.0f ms; falls %d\n", (unsigned long long)Ent.m_Value, 1000 * St.m_TimeErrSum / St.m_nTimeErr, 1000 * St.m_TimeErrMax, St.m_nFalls);
                     std::fflush(stdout);
                 }
@@ -2131,10 +2307,76 @@ namespace xlionrender
             static const xanimation::frame_loop_params P = [] { xanimation::frame_loop_params p; if (const char* e = xlionrender::Env("XLION_ANIM_MUSCLE_DEGS"); e && *e) p.m_MuscleDegS = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FLAT_STANCE"); e && *e) p.m_FlatStance = float(std::atof(e)); if (const char* e = xlionrender::Env("XLION_ANIM_FL_TRACE"); e && *e == '1') p.m_bTrace = true; if (const char* e = xlionrender::Env("XLION_ANIM_PELVIS_PLAN"); e && *e == '1') p.m_bPelvisPlan = true; if (const char* e = xlionrender::Env("XLION_ANIM_HOLD_PLANTED"); e && *e == '1') p.m_bHoldPlanted = true; return p; }();
             return P;
         }
-        bool AnimatedWorlds( const skinned_mesh& Skin, const animation* pAnim, const xanimation::rigid& E, float Scale, float Dtb
+        // (R211: the IK's feet from the ragdoll's own foot shapes - per leg the foot's height over its shapes' lowest point, the foot box's corners,
+        // its round shapes, its toes' points. Shared by the tracking frame and the activation: the first pose must stand on them too - 2026-12-03 night)
+        void FootShapes( entity_state& St, std::uint64_t EntV ) noexcept
+        {
+            if (!St.m_FlFeet.empty() || !St.m_pGraph || !St.m_pSD || !St.m_pSD->m_Warp.valid()) return;
+            {   // R211: the IK stands the feet where the RAGDOLL's feet stand - the lowest point of the foot body's collision shapes, not the
+                // mesh's sole (the mesh's height put the foot box ~into the floor: the floor flipped the feet 75 deg off the animation)
+                const auto& SD = *St.m_pSD; const auto& G = *St.m_pGraph;
+                xanimation::details::rigid_worlds Wr; xanimation::details::Worlds(SD.view(), SD.m_Rest, Wr);
+                for (std::size_t l = 0; l < SD.m_Warp.m_Legs.size(); ++l)
+                {
+                    const int f = SD.m_Warp.m_Legs[l].m_Foot; float Low = 1e30f;
+                    for (const auto& B : G.m_Bodies) if (B.m_Bone == f)
+                    {
+                        const xanimation::rigid Bw{ Wr.m_P[f], Wr.m_R[f] }; const auto Body = Bw * B.m_BoneToBody;
+                        for (const auto& Sh : B.m_Shapes)     // (the soles: the foot box even when only spheres touch - its hull holds them)
+                        {
+                            const auto Lr = Body * Sh.m_Local;
+                            struct { xanimation::rigid R; xmath::fvec3 Apply(const xmath::fvec3& v) const noexcept { return R.m_P + R.m_Q * v; } } L{ Lr };
+                            if (Sh.m_Kind == xanimation::shape_kind::BOX && St.m_FlSoles.size() == l)     // ponytail: the first box of the foot body; capsule/sphere feet keep the rest height
+                            {
+                                const auto Bl = B.m_BoneToBody * Sh.m_Local; std::array<xmath::fvec3, 8> C;
+                                for (int c = 0; c < 8; ++c) C[std::size_t(c)] = Bl.m_P + Bl.m_Q * xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z);
+                                St.m_FlSoles.push_back(C);
+                            }
+                            if (!Sh.m_bCollide) continue;
+                            if (St.m_FlBalls.size() <= l) St.m_FlBalls.resize(l + 1);
+                            if (Sh.m_Kind != xanimation::shape_kind::BOX)
+                            {   const auto Bl = B.m_BoneToBody * Sh.m_Local; for (int c = -1; c <= 1; c += 2) St.m_FlBalls[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3(0, c * Sh.m_HalfSegment, 0), Sh.m_Radius }); }
+                            if (Sh.m_Kind == xanimation::shape_kind::BOX)
+                                for (int c = 0; c < 8; ++c) Low = std::min(Low, L.Apply(xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z)).m_Y);
+                            else for (int c = -1; c <= 1; c += 2) Low = std::min(Low, L.Apply(xmath::fvec3(0, c * Sh.m_HalfSegment, 0)).m_Y - Sh.m_Radius);
+                        }
+                    }
+                    St.m_FlFeet.push_back(Low < 1e29f ? Wr.m_P[f].m_Y - Low : (l < SD.m_FootHeights.size() ? SD.m_FootHeights[l] : 0.0f));
+                    if (St.m_FlToes.size() <= l) St.m_FlToes.resize(l + 1);
+                    for (const auto& B : G.m_Bodies) if (B.m_Bone > f && SD.m_Parent[std::size_t(B.m_Bone)] == f)      // (the toe body: a body on a child of the foot)
+                        for (const auto& Sh : B.m_Shapes)
+                        {
+                            if (!Sh.m_bCollide) continue;
+                            const auto Bl = B.m_BoneToBody * Sh.m_Local;
+                            if (Sh.m_Kind == xanimation::shape_kind::BOX) for (int c = 0; c < 8; ++c) St.m_FlToes[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3((c & 1 ? 1 : -1) * Sh.m_HalfExtents.m_X, (c & 2 ? 1 : -1) * Sh.m_HalfExtents.m_Y, (c & 4 ? 1 : -1) * Sh.m_HalfExtents.m_Z), 0.0f });
+                            else for (int c = -1; c <= 1; c += 2) St.m_FlToes[l].push_back({ Bl.m_P + Bl.m_Q * xmath::fvec3(0, c * Sh.m_HalfSegment, 0), Sh.m_Radius });
+                        }
+                    std::printf("[RagdollIK] entity 0x%llX leg %zu: foot stands %.3f over its ragdoll shape's lowest point (the mesh's sole: %.3f)\n", (unsigned long long)EntV, l, St.m_FlFeet.back(), l < SD.m_FootHeights.size() ? SD.m_FootHeights[l] : -1.0f);
+                }
+            }
+        }
+
+        bool AnimatedWorlds( const skinned_mesh& Skin, const animation* pAnim, const xanimation::rigid& Ein, float Scale, float Dtb
                            , std::vector<xanimation::rigid>& W0, std::vector<xanimation::rigid>& W1 ) noexcept
         {
             using namespace xlioncore::resources;
+            auto E = Ein; E.m_P.m_Y += m_PelvisOff;     // (the pelvis offset: the whole pose, the foot placement then fits each foot to its ground)
+            // ROOT TURN CAP (record item 146): the ragdoll's targets are placed with the character's frame; at a reversal it turned up to 180 deg in a step
+            // and every body's target swung 20-95 cm at once (item 145). The frame the targets use turns at most XLION_ANIM_TARGET_TURN deg/s toward the
+            // character's (0: off) - a turn is spread over steps instead of yanking the whole body. Logged when it holds back more than 20 deg.
+            {   static const float s_Turn = [] { const char* e = xlionrender::Env("XLION_ANIM_TARGET_TURN"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                if (s_Turn > 0 && pAnim)
+                {   auto& Tq = m_TargetTurn[pAnim];
+                    if (!Tq.second) { Tq.first = E.m_Q; Tq.second = true; }
+                    else
+                    {   const float Dot = std::min(1.0f, std::fabs(xmath::fquat::Dot(Tq.first, E.m_Q))), Ang = 2.0f * std::acos(Dot), Mx = s_Turn * 3.14159265f / 180.0f * std::max(Dtb, 1e-4f);
+                        if (Ang > Mx) { if (Ang - Mx > 0.35f) std::printf("[TargetTurn] the frame turned %.0f deg in a step: held to %.1f%c", Ang * 57.2958f, Mx * 57.2958f, 10); Tq.first = Tq.first.Slerp(E.m_Q, Mx / Ang).NormalizeSafeCopy(); }
+                        else Tq.first = E.m_Q;
+                    }
+                    E.m_Q = Tq.first;
+                }
+            }
+            const float Floor0 = Ein.m_P.m_Y;           // (the capsule's own floor)
             auto* pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value));
             auto* pSkel = pGeom ? static_cast<const xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr;
             if (pSkel == nullptr) return false;
@@ -2157,6 +2399,32 @@ namespace xlionrender
                 P = S.m_Rest;
             };
             Sample(Dtb, m_P0); Sample(0, m_P1);
+            // TARGET INERTIALIZATION (Tomas 2026-12-04 08:31Z 'fast twitching'; record item 144): the ragdoll tracked the RAW clip - at a motion-matching
+            // jump (a new clip, or a new time in it) its targets popped 20-95 cm in one physics step (the target cap's log: 150-300 clips a lane) while
+            // the drawn pose eases in over 0.3 s. The same hand-over here: at a jump, the offset from the pose the ragdoll was given to the new one, per
+            // bone (rotation and position), fading out over XLION_ANIM_TARGET_INERT s (smootherstep; 0: off) - the targets never jump.
+            {   static const float s_Inert = [] { const char* e = xlionrender::Env("XLION_ANIM_TARGET_INERT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                if (s_Inert > 0 && pAnim && m_P1.count() == nB && m_P0.count() == nB)
+                {   auto& In = m_TargetInert[pAnim];
+                    const auto Now = std::chrono::steady_clock::now();
+                    const bool bJump = In.m_Last.count() == nB && (pAnim->m_Clip != In.m_Clip || pAnim->m_MatchJumps != In.m_Jumps || pAnim->m_bMirror != In.m_bMirror);
+                    if (bJump)
+                    {   In.m_OffQ.resize(std::size_t(nB)); In.m_OffP.resize(std::size_t(nB));
+                        for (int i = 0; i < nB; ++i) { In.m_OffQ[std::size_t(i)] = (In.m_Last.m_Rotation[std::size_t(i)] * m_P1.m_Rotation[std::size_t(i)].ConjugateCopy()).NormalizeSafeCopy(); In.m_OffP[std::size_t(i)] = In.m_Last.m_Position[std::size_t(i)] - m_P1.m_Position[std::size_t(i)]; }
+                        In.m_At = Now; In.m_bActive = true; ++In.m_nJumps;
+                    }
+                    In.m_Clip = pAnim->m_Clip; In.m_Jumps = pAnim->m_MatchJumps; In.m_bMirror = pAnim->m_bMirror;
+                    if (In.m_bActive)
+                    {   const float u = std::min(1.0f, std::chrono::duration<float>(Now - In.m_At).count() / s_Inert), w = 1.0f - u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);
+                        if (u >= 1.0f) In.m_bActive = false;
+                        else for (auto* pP : { &m_P0, &m_P1 })
+                            for (int i = 0; i < nB; ++i)
+                            {   pP->m_Rotation[std::size_t(i)] = (xmath::fquat::fromIdentity().Slerp(In.m_OffQ[std::size_t(i)], w) * pP->m_Rotation[std::size_t(i)]).NormalizeSafeCopy();
+                                pP->m_Position[std::size_t(i)] = pP->m_Position[std::size_t(i)] + In.m_OffP[std::size_t(i)] * w; }
+                    }
+                    In.m_Last = m_P1;
+                }
+            }
             if (m_pReflex && m_pReflex->m_Weight > 0)     // D2: a reflex pose on the animation the ragdoll tracks (protect, flinch)
             {
                 auto& Rig = m_ReflexRigs[pSkel];
@@ -2171,7 +2439,345 @@ namespace xlionrender
             // the floor; the floor then rolled the foot box onto an edge (feet 70-80 deg off, dragged 30-55 cm). Limb-local, exact: each leg's ankle
             // is raised by what its lowest sole point (heel or ball) would sink under the ground below it, the thigh and shin reach it (two-bone),
             // the foot keeps the clip's turn. Nothing else moves: no pins, no pelvis, no root.
-            static const bool s_LegSolve = [] { const char* e = xlionrender::Env("XLION_ANIM_LEG_SOLVE"); return !(e && *e == '0'); }();
+            static const int s_LegMode = [] { const char* e = xlionrender::Env("XLION_ANIM_LEG_SOLVE"); return e && *e ? std::atoi(e) : 3; }();
+            static const bool s_LegSolve = s_LegMode == 1 || s_LegMode == 2;     // (the old lift: 1, 2 debug - it lifted the foot box and the feet floated)
+            if (!m_pFrameLoop && s_LegMode == 3 && pAnim && pAnim->m_bCollide && S.m_Warp.valid() && !s_RawTarget)
+            {   // FOOT PLACEMENT (Tomas 2026-12-02 17:46Z "it should make sure that the feet lands flat on top of whatever place it is"): the clip
+                // walks on the capsule's floor (y of the capsule's feet). Each foot is moved by how far the ground under IT is from that floor -
+                // the highest of the ground under its heel and under its ball, so it never sinks into an edge - and, while the clip has the foot
+                // down, its sole is turned flat onto the ground's slope. On a flat floor nothing changes: the clip as it is (no clearance tricks).
+                const xmath::fmat4 L2W(xmath::fvec3(Scale, Scale, Scale), E.m_Q, E.m_P); const auto W2Lm = L2W.InverseSRT();
+                auto& Soles = m_LegSoles[pSkel];
+                if (Soles.empty())
+                {
+                    xanimation::details::rigid_worlds Wr; xanimation::details::Worlds(S.view(), S.m_Rest, Wr);
+                    float Lo = 1e30f; for (const auto& p : Wr.m_P) Lo = std::min(Lo, p.m_Y);
+                    for (const auto& Lg : S.m_Warp.m_Legs)
+                    {
+                        leg_sole Ls; const int f = Lg.m_Foot; Ls.m_RestQ = Wr.m_R[f]; Ls.m_Heel = Wr.m_R[f].ConjugateCopy() * xmath::fvec3(0, Lo - Wr.m_P[f].m_Y, 0);
+                        for (int b = f + 1; b < nB; ++b) if (S.m_Parent[b] == f) { Ls.m_Toe = b; Ls.m_Ball = Wr.m_R[b].ConjugateCopy() * xmath::fvec3(0, Lo - Wr.m_P[b].m_Y, 0); break; }
+                        Soles.push_back(Ls);
+                    }
+                }
+                const float Floor = E.m_P.m_Y;
+                for (auto* pP : { &m_P0, &m_P1 })     // (both poses: the one a step back too - else the raise reads as an upward speed at activation and in the feed-forward)
+                for (std::size_t l = 0; l < S.m_Warp.m_Legs.size() && l < Soles.size(); ++l)
+                {
+                    auto& P = *pP; xanimation::details::rigid_worlds W; xanimation::details::Worlds(S.view(), P, W);
+                    const auto& Lg = S.m_Warp.m_Legs[l]; const auto& Ls = Soles[l];
+                    const auto Heel = L2W.TransformPosition(W.m_P[Lg.m_Foot] + W.m_R[Lg.m_Foot] * Ls.m_Heel);
+                    const auto Ball = Ls.m_Toe >= 0 ? L2W.TransformPosition(W.m_P[Ls.m_Toe] + W.m_R[Ls.m_Toe] * Ls.m_Ball) : Heel;
+                    const auto Up = xmath::fvec3(0, 0.6f * Scale, 0), Down = xmath::fvec3(0, -1.2f * Scale, 0);
+                    static const float s_GroundSphere = [] { const char* e = xlionrender::Env("XLION_ANIM_GROUND_SPHERE"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                    auto Smooth = [&](const xmath::fvec3& P, xlioncore::physics::ray_hit H) noexcept
+                    {   // GROUND SPHERE (2026-12-03 night; Unreal FootPlacement sweeps a sphere, SweepRadius 5 cm): the ground height is where a ball of radius r rolling
+                        // under the point would sit (its centre at the hit minus r) - it rises over an edge across r instead of jumping a step height in one
+                        // frame (the target foot jumped 13-20 cm at step edges). The rays keep the normals. XLION_ANIM_GROUND_SPHERE=r m (0: off; 2026-12-03 night: 0.05 no gain - it rounds only the last r of an edge, a 15 cm step still jumps 10 cm, and reads 5 mm low)
+                        if (s_GroundSphere <= 0) return H;
+                        const float r = s_GroundSphere * Scale; const auto Hs = xlioncore::physics::CastGroundSphere(getGameMgr(), P + Up, r, Down);
+                        if (Hs.m_bHit) { H.m_bHit = true; H.m_Point.m_Y = (P + Up).m_Y + Down.m_Y * Hs.m_Fraction - r; }
+                        return H;
+                    };
+                    // WALKABLE (2026-12-04, the player gym's 50 deg slope: the legs pushed 13 cm into ground the capsule refuses): a hit steeper than the
+                    // walkable angle is a wall, not ground - the foot is not stood on it (Unreal's CharacterMovement WalkableFloorAngle). XLION_ANIM_WALKABLE_DEG (46: the
+                    // controller's 45 deg SlopeLimit + 1; 90: off)
+                    static const float s_WalkCos = [] { const char* e = xlionrender::Env("XLION_ANIM_WALKABLE_DEG"); return std::cos((e && *e ? float(std::atof(e)) : 46.0f) * 0.01745329f); }();
+                    xmath::fvec3 WallPush(0, 0, 0);     // (WALL PUSH, XLION_ANIM_WALL_PUSH=1: a sole point under an unwalkable surface is moved out of it, along the surface's level normal - the gym's 50 deg slope: feet 15 cm in it, 2026-12-04)
+                    static const bool s_WallPush = [] { const char* e = xlionrender::Env("XLION_ANIM_WALL_PUSH"); return e && *e == '1'; }();
+                    static const bool s_SlideFeet = [] { const char* e = xlionrender::Env("XLION_ANIM_SLIDE_FEET"); return !(e && *e == '0'); }();     // (sliding on a too-steep slope: the feet stand on it - else they sink into it, the gym's 50 deg slope 15 cm; 2026-12-04)
+                    const bool bAnyGround = s_SlideFeet && pAnim && pAnim->m_bCarriedSliding;
+                    const auto Walk = [&](xlioncore::physics::ray_hit H, const xmath::fvec3& Sole) noexcept {
+                        if (H.m_bHit && H.m_Normal.m_Y < s_WalkCos && !bAnyGround)
+                        {
+                            const float h = H.m_Point.m_Y - Sole.m_Y, nxz = std::hypot(H.m_Normal.m_X, H.m_Normal.m_Z);
+                            if (s_WallPush && h > 0 && nxz > 1e-3f) { const float d = h * H.m_Normal.m_Y / nxz + 0.01f * Scale; const xmath::fvec3 P(H.m_Normal.m_X / nxz * d, 0, H.m_Normal.m_Z / nxz * d); if (P.LengthSq() > WallPush.LengthSq()) WallPush = P; }
+                            H.m_bHit = false;
+                        }
+                        return H; };
+                    const auto Hh = Smooth(Heel, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Heel + Up, Down), Heel)), Hb = Smooth(Ball, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Ball + Up, Down), Ball));
+                    if (!Hh.m_bHit && !Hb.m_bHit) continue;     // (ponytail: no ground under it, no press relief either)
+                    const float Graw = std::max(Hh.m_bHit ? Hh.m_Point.m_Y : -1e9f, Hb.m_bHit ? Hb.m_Point.m_Y : -1e9f);
+                    float G = Graw, Wd = std::clamp(1.0f - (std::min(Heel.m_Y, Ball.m_Y) - Floor) / (0.04f * Scale), 0.0f, 1.0f);
+                    xmath::fvec3 AimShift(0, 0, 0);     // (LAND AIM: the foot moved along the facing onto one surface)
+                    static const bool s_LandAimOn = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_AIM"); return !(e && *e == '0'); }();     // (ON by default, Tomas 2026-12-03 01:43Z; within the planner's LOD below)
+                    static const std::array<float, 2> s_Ease = [] { std::array<float, 2> v{ 0, 0 };     /* (OFF: measured 2026-12-03 night - ground eased down at 3000 cut stairs pops 33 -> 23 per step and step20 in-floor 6.0 -> 2.6 cm, but rubble got worse on 3 repeats (wedged 63 -> 102, slide 8 -> 19.5); at 1000 short kerbs got worse; easing up sank targets into steps; easing the turn sank the flat walk; swing-only did not help. XLION_ANIM_FOOT_EASE=3000,0 to try) */ if (const char* e = xlionrender::Env("XLION_ANIM_FOOT_EASE"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                    static const bool s_SwingLandOn = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_LAND"); return !(e && *e == '0'); }();     // (ON by default: Tomas 2026-12-03 01:43Z "the feet planer should be on... but it is an LOD thing")
+                    const float wPlan = s_SwingLandOn ? AnimLodWeight(E.m_P) : 0.0f;     // (the step planner's share: the animation LOD weight)
+                    const bool s_SwingLand = wPlan > 0;
+                    { static int s_Said = 0; if (s_Said < 3 && m_bPelvisMeasure && pP == &m_P1) { ++s_Said; std::printf("[StepPlanner] weight %.2f: camera %.1f m away%c", wPlan, m_bEye ? (E.m_P - m_Eye).Length() : -1.0f, 10); } }     // (coverage: is it on in this run)
+                    if (s_SwingLand && pAnim && Wd < 0.5f && !(pAnim->m_bCarried && std::hypot(pAnim->m_Move.m_X, pAnim->m_Move.m_Z) < 0.1f))     // (a carried character standing still: its paused clip may hold a heel up - no swing to plan, 2026-12-04)
+                    {   // SWING TO THE LANDING (2026-12-03 night; Unreal FootPlacement plans the plant ahead, FinalIK Grounder blends): a swinging foot's ground
+                        // goes from the ground it lifted off to the ground under where the clip lands it (its next FOOTSTEP event, the capsule carried there
+                        // by the clip's root motion), smoothstep over the swing - not the ground under it NOW, which jumped a whole step height when its heel
+                        // ray crossed an edge (the target foot jumped 13-20 cm in one physics step). Never under the ground it is over. XLION_ANIM_SWING_LAND=1
+                        const std::uint64_t Pk = pAnim->m_Package.empty() ? 0 : pAnim->m_Package.m_Instance.m_Value;
+                        auto* pPk = Pk ? static_cast<xanim_package::anim_package*>(xlioncore::resources::GetResource(anim_package_type_guid_v.m_Value, Pk)) : nullptr;
+                        auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];
+                        if (pPk && pAnim->m_Clip >= 0 && pAnim->m_Clip < int(pPk->getClips().size()) && int(pPk->getBoneNameHashes().size()) == nB)
+                        {
+                            const auto& Cl = pPk->getClips()[std::size_t(pAnim->m_Clip)];
+                            const float Len = Cl.m_FPS > 0 ? float(Cl.m_nFrames) / float(Cl.m_FPS) : 0.0f;
+                            const float tU = pAnim->m_Time + m_TimeShift - (pP == &m_P0 && pAnim->m_bPlaying ? Dtb * pAnim->m_Speed : 0.0f);     // (unwrapped, as Sample)
+                            const float tw = Len > 0 && pAnim->m_bLoop ? tU - Len * std::floor(tU / Len) : tU;
+                            float tLand = -1, tOther = -1;     // (this foot's next landing; the other foot's last one: about when this foot lifted)
+                            auto& Lands = m_ClipLandings[{ pPk, pAnim->m_Clip }];
+                            if (Lands[0].empty() && Lands[1].empty() && Len > 0)
+                            {   // (the package has no FOOTSTEP events: the landings from the clip itself - 120 samples over the loop, a foot is down while its
+                                // lowest sole point is within 2 cm of its lowest over the clip; a landing is where it comes down)
+                                const int nS = 120; std::array<std::vector<float>, 4> Hs;
+                                for (int k = 0; k < nS; ++k)
+                                {
+                                    xanimation::pose Pk2, Sc2; if (!xanimation::SampleClip(S, *pPk, pAnim->m_Clip, Len * float(k) / float(nS), false, Pk2, Sc2)) break;
+                                    xanimation::details::rigid_worlds Wk; xanimation::details::Worlds(S.view(), Pk2, Wk);
+                                    for (std::size_t q = 0; q < S.m_Warp.m_Legs.size() && q < 4 && q < Soles.size(); ++q)
+                                    {
+                                        const auto& Lq = S.m_Warp.m_Legs[q]; const auto& Sq = Soles[q];
+                                        const float hh = (Wk.m_P[Lq.m_Foot] + Wk.m_R[Lq.m_Foot] * Sq.m_Heel).m_Y, hb = Sq.m_Toe >= 0 ? (Wk.m_P[Sq.m_Toe] + Wk.m_R[Sq.m_Toe] * Sq.m_Ball).m_Y : hh;
+                                        Hs[q].push_back(std::min(hh, hb));
+                                    }
+                                }
+                                for (std::size_t q = 0; q < 4; ++q)
+                                {
+                                    if (Hs[q].size() != std::size_t(nS)) continue;
+                                    const float Lo = *std::min_element(Hs[q].begin(), Hs[q].end());
+                                    for (int k = 0; k < nS; ++k) if (Hs[q][std::size_t(k)] - Lo < 0.02f && Hs[q][std::size_t((k + nS - 1) % nS)] - Lo >= 0.02f) Lands[q].push_back(Len * float(k) / float(nS));
+                                    {   // (a foot that touches down twice within 0.25 s is one landing - the run clips' left foot flickered over the 2 cm line: 3 'landings'
+                                        //  in 0.77 s, the swing target spiked 26 cm up and back once a cycle, 2026-12-04)
+                                        auto& V = Lands[q]; std::vector<float> Keep;
+                                        for (const float T : V) { const float Gap = Keep.empty() ? 1e9f : std::min(std::fabs(T - Keep.back()), Len - std::fabs(T - Keep.back())); if (Gap >= 0.25f) Keep.push_back(T); }
+                                        if (Keep.size() >= 2 && std::min(std::fabs(Keep.front() - Keep.back()), Len - std::fabs(Keep.front() - Keep.back())) < 0.25f) Keep.pop_back();
+                                        V = Keep; }
+                                    std::printf("[SwingLand] clip %d leg %zu: %zu landings over %.2f s%c", pAnim->m_Clip, q, Lands[q].size(), Len, 10);
+                                }
+                            }
+                            for (std::size_t q = 0; q < 4; ++q)
+                                for (const float Tq : Lands[q])
+                                {
+                                    if (q == l) { float d = Tq - tw; if (d <= 0) d += Len; if (tLand < 0 || d < tLand) tLand = d; }
+                                    else { float d = tw - Tq; if (d < 0) d += Len; if (tOther < 0 || d < tOther) tOther = d; }
+                                }
+                            static const float s_SwingMax = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_MAX_S"); return e && *e ? float(std::atof(e)) : 0.6f; }();     // (a landing further than a swing lasts is the NEXT stride's: the foot is still down - planning to it put the target 1.6 m up a ramp for a frame, 2026-12-04; 0: no limit)
+                            if (tLand > 0 && Len > 0 && (s_SwingMax <= 0 || tLand <= s_SwingMax))
+                            {
+                                xanimation::pose Pl, Scr;
+                                const float tl = tw + tLand - (tw + tLand >= Len ? Len : 0.0f);
+                                if (xanimation::SampleClip(S, *pPk, pAnim->m_Clip, tl, pAnim->m_bMirror, Pl, Scr))
+                                {
+                                    xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), Pl, Wl);
+                                    auto Dl = xanimation::RootMotionDelta(*pPk, pAnim->m_Clip, tU, tU + tLand); Dl.m_Y = 0;
+                                    // (a carried character goes where its CAPSULE goes, not where the clip's root motion would: a run clip predicted landings
+                                    //  2-3 m up a ramp the body climbs at 1 m/s - the swing target spiked 20-32 cm up and back, 2026-12-04)
+                                    // (LOOK-AHEAD, Tomas 08:33Z 'look ahead ... is going to be an important element'; record item 169: XLION_ANIM_LOOKAHEAD=1 - a carried
+                                    //  character's landing comes from the carrier's OWN prediction of where it will be at tLand (CharacterController.Predict02..10,
+                                    //  its drive model run ahead: it knows the acceleration, the turn, the slope) instead of today's Move x tLand straight line)
+                                    static const bool s_Look = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '1'; }();
+                                    xmath::fvec3 Travel = pAnim->m_bCarried ? xmath::fvec3(pAnim->m_Move.m_X, 0, pAnim->m_Move.m_Z) * tLand : E.m_Q * (Dl * Scale);
+                                    if (s_Look && pAnim->m_bCarried && pAnim->m_bCarrierPredict && tLand > 0)
+                                    {   const float Ts[5] = { 0.0f, 0.2f, 0.4f, 0.6f, 1.0f }; xmath::fvec3 Ps[5] = { E.m_P, pAnim->m_CarrierPredict[0], pAnim->m_CarrierPredict[1], pAnim->m_CarrierPredict[2], pAnim->m_CarrierPredict[3] };
+                                        const float tq = std::min(tLand, 1.0f); int k = 0; while (k < 3 && tq > Ts[k + 1]) ++k;
+                                        const float a = (tq - Ts[k]) / (Ts[k + 1] - Ts[k]); const xmath::fvec3 P = Ps[k] + (Ps[k + 1] - Ps[k]) * a;
+                                        Travel = xmath::fvec3(P.m_X - E.m_P.m_X, 0, P.m_Z - E.m_P.m_Z);
+                                    }
+                                    const xmath::fmat4 L2Wl(xmath::fvec3(Scale, Scale, Scale), E.m_Q, E.m_P + Travel);
+                                    const auto HeelL = L2Wl.TransformPosition(Wl.m_P[Lg.m_Foot] + Wl.m_R[Lg.m_Foot] * Ls.m_Heel);
+                                    const auto BallL = Ls.m_Toe >= 0 ? L2Wl.TransformPosition(Wl.m_P[Ls.m_Toe] + Wl.m_R[Ls.m_Toe] * Ls.m_Ball) : HeelL;
+                                    const auto Ah = xlioncore::physics::CastGroundClosest(getGameMgr(), HeelL + Up, Down), Ab = xlioncore::physics::CastGroundClosest(getGameMgr(), BallL + Up, Down);
+                                    if (Ah.m_bHit || Ab.m_bHit)
+                                    {
+                                        float Gland = std::max(Ah.m_bHit ? Ah.m_Point.m_Y : -1e9f, Ab.m_bHit ? Ab.m_Point.m_Y : -1e9f);
+                                        // (COMMIT - Tomas 13:56Z 'limbs move like a mathematical algorithm trying to solve it... it should be how an animal makes its
+                                        //  next move'; record item 166): the swing's landing ground is decided once, at lift-off, and HELD for the swing - the
+                                        //  re-solved one changed every frame (another frame, another prediction) and the leg kept correcting mid-air. Re-planned
+                                        //  only on a real change: the new prediction off by more than XLION_ANIM_COMMIT cm for 3 frames running (a turn, an edge
+                                        //  that moved under the foot's path). 0: off (re-solved every frame, as before)
+                                        {   static const float s_Commit = [] { const char* e = xlionrender::Env("XLION_ANIM_COMMIT"); return e && *e ? float(std::atof(e)) * 0.01f : 0.0f; }();
+                                            if (s_Commit > 0)
+                                            {   if (!Fe.m_bCommit) { if (pP == &m_P1) { Fe.m_CommitG = Gland; Fe.m_bCommit = true; Fe.m_nReplan = 0; } }
+                                                else if (std::fabs(Gland - Fe.m_CommitG) > s_Commit * Scale) { if (pP == &m_P1 && ++Fe.m_nReplan >= 3) { Fe.m_CommitG = Gland; Fe.m_nReplan = 0; } else Gland = Fe.m_CommitG; }
+                                                else { if (pP == &m_P1) Fe.m_nReplan = 0; Gland = Fe.m_CommitG; }
+                                            }
+                                        }
+                                        const float Lift = (tOther >= 0 && tOther < 0.5f * Len) ? std::max(0.0f, tOther - 0.1f) : 0.0f;     /* (the other foot's landing more than half a cycle ago is the NEXT one coming: this foot has not lifted yet - toe-off read as 1 s into the swing, the target jumped 63 % of the way to the landing, 2026-12-04) */     // (time since this foot left: ~0.1 s after the other landed)
+                                        static const float s_UpLead = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_UP_LEAD"); return e && *e ? float(std::atof(e)) : 1.0f; }();     // (A/B 2026-12-04: a swing UP onto higher ground rises this much sooner - u x lead; 1: as before)
+                                        static const bool s_UpStep = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_UP_STEP"); return e && *e == '1'; }();     // (A/B 2026-12-04 night: the up-lead only where the rise is a STEP - the ground halfway along the swing is near either end's height, not halfway as on a ramp (item 98: the lead helped steps, hurt ramp10))
+                                        bool bStepUp = Gland > Fe.m_Goff + 0.02f * Scale;
+                                        if (bStepUp && s_UpStep && Gland - Graw > 0.04f * Scale) { const auto Am = xlioncore::physics::CastGroundClosest(getGameMgr(), (Heel + HeelL) * 0.5f + Up, Down); const float f = Am.m_bHit ? (Am.m_Point.m_Y - Graw) / (Gland - Graw) : 0.5f; bStepUp = f < 0.25f || f > 0.75f; }
+                                        float uR = 1.0f;     // (RISER, record item 123: where along the swing the ground first reaches the landing height - 1 at the end on a ramp, early on a step)
+                                        { static const bool s_Riser = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_RISER"); return e && *e == '1'; }();
+                                          if (s_Riser && Gland > Graw + 0.05f * Scale)
+                                              for (int k = 1; k <= 6; ++k) { const float f = k / 7.0f; const auto Ak = xlioncore::physics::CastGroundClosest(getGameMgr(), Heel + (HeelL - Heel) * f + Up, Down);
+                                                  if (Ak.m_bHit && Ak.m_Point.m_Y >= Gland - 0.01f * Scale) { uR = f; break; } } }
+                                        const float u0 = std::clamp(Lift / std::max(1e-3f, Lift + tLand), 0.0f, 1.0f), u = uR < 1.0f ? std::min(1.0f, u0 / std::max(0.1f, uR - 0.15f)) : (bStepUp ? std::min(1.0f, u0 * s_UpLead) : u0), sm = u * u * (3 - 2 * u);     // (with a riser at uR, the rise is done 15 % of the swing before the foot gets there)
+                                        static const float s_LandMin = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_LAND_MIN"); return e && *e ? float(std::atof(e)) : 0.09f; }();     // (m: only a swing between grounds this far apart - a step, not uneven ground; 0.09 measured 2026-12-03 night)
+                                        const float wStep = s_LandMin > 0 ? std::clamp((std::fabs(Gland - Fe.m_Goff) / Scale - 0.5f * s_LandMin) / (0.8f * s_LandMin), 0.0f, 1.0f) : 1.0f;     // (a soft gate: 0 under half the step height, 1 from 1.3 x it - a cut at 9 cm flipped on and off on the 10 cm step)
+                                        // (DOWN: a swing toward LOWER ground plans nothing - the interpolation from the take-off height held a foot running down a 30 deg
+                                        //  ramp up to 0.5 m over the ramp under it, and the target jumped 30-44 cm as the samples moved; the ground under the foot is
+                                        //  enough going down. XLION_ANIM_SWING_DOWN=1: plan it as before, 2026-12-04)
+                                        static const bool s_SwingDown = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_DOWN"); return e && *e == '1'; }();
+                                        if (!s_SwingDown && Gland < Fe.m_Goff - 0.05f * Scale) G = Graw; else     /* (a real way down: more than 5 cm - level ground keeps its plan) */
+                                        G = std::max(Graw, Graw + wPlan * wStep * (Fe.m_Goff + (Gland - Fe.m_Goff) * sm - Graw));
+                                        // (one plan per pose time: the previous pose (P0) is last frame's current one (P1) - it takes the ground last frame's P1 planned, not its
+                                        //  own re-plan with this frame's tLand and lift; the two disagreed by 10-30 cm going down steep ramps and the physics steps flipped
+                                        //  between them, 2026-12-04. XLION_ANIM_PLAN_ONCE=1: on)
+                                        { static const bool s_Once = [] { const char* e = xlionrender::Env("XLION_ANIM_PLAN_ONCE"); return e && *e == '1'; }();     /* (OFF: no effect measured on the ramps, 2026-12-04) */
+                                          if (s_Once) { if (pP == &m_P1) { Fe.m_PlanG1 = G; Fe.m_bPlan1 = true; } else if (Fe.m_bPlan1) G = std::max(Graw, Fe.m_PlanG1); } }     /* (P0 is evaluated before P1 each frame: m_PlanG1 still holds last frame's P1 plan) */
+                                        { static const bool s_Dbg = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_DEBUG"); return e && *e == '1'; }();
+                                          if (s_Dbg && G - Graw > 0.12f * Scale) std::printf("[SwingDbg] leg %zu G %.3f Graw %.3f Gland %.3f Goff %.3f sm %.2f u %.2f tLand %.3f Lift %.3f tOther %.3f travel %.2f | now heel %.3f ball %.3f floor %.3f Wd %.2f clip %d t %.2f%c", l, G, Graw, Gland, Fe.m_Goff, sm, u, tLand, Lift, tOther, Travel.Length(), Heel.m_Y, Ball.m_Y, Floor, Wd, pAnim->m_Clip, tw, 10); }
+                                        if (s_LandAimOn && s_SwingLand && m_bPelvisMeasure && pP == &m_P1)
+                                        {   // LAND AIM (2026-12-03 night; Unreal FootPlacement chooses the plant, a step planner moves it): when the clip lands this foot astride an
+                                            // edge (heel and ball over grounds 1 cm or more apart), the nearest shift along the facing, up to 10 cm, that puts both on one surface;
+                                            // the swing aims there and the stance keeps it. XLION_ANIM_LAND_AIM=1 (with SWING_LAND)
+                                            auto Fw = E.m_Q * xmath::fvec3(0, 0, 1); Fw.m_Y = 0; Fw = Fw.NormalizeSafeCopy();
+                                            Fe.m_AimNext = xmath::fvec3(0, 0, 0); Fe.m_AimG = Gland;
+                                            static const int s_AimSteps = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_AIM_MAX"); return e && *e ? std::max(1, int(std::atof(e) / 0.02f + 0.5f)) : 10; }();     // (m, in 2 cm steps; 0.20 default since item 125, was 0.10)
+                                            // (PAD, record item 125: the foot BOX reaches past the heel and ball points - the steps' deep contacts are planted boxes straddling an edge
+                                            //  (item 124) the two points did not see; with a pad the test points sit at heel - pad and ball + pad along the facing)
+                                            static const float s_AimPad = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_AIM_PAD"); return e && *e ? float(std::atof(e)) : 0.04f; }();     // (default 0.04 m, item 125)
+                                            const auto PadH = Fw * (-s_AimPad * Scale), PadB = Fw * (s_AimPad * Scale);
+                                            const auto Ph = s_AimPad > 0 ? xlioncore::physics::CastGroundClosest(getGameMgr(), HeelL + PadH + Up, Down) : Ah, Pb = s_AimPad > 0 ? xlioncore::physics::CastGroundClosest(getGameMgr(), BallL + PadB + Up, Down) : Ab;
+                                            if (Ph.m_bHit && Pb.m_bHit && std::fabs(Ph.m_Point.m_Y - Pb.m_Point.m_Y) >= 0.01f * Scale)
+                                                for (int k = 1; k <= s_AimSteps; ++k) { bool bFound = false; for (float sg : { 1.0f, -1.0f })
+                                                {
+                                                    const auto Off = Fw * (sg * 0.02f * float(k) * Scale);
+                                                    const auto Sh = xlioncore::physics::CastGroundClosest(getGameMgr(), HeelL + PadH + Off + Up, Down), Sb = xlioncore::physics::CastGroundClosest(getGameMgr(), BallL + PadB + Off + Up, Down);
+                                                    if (Sh.m_bHit && Sb.m_bHit && std::fabs(Sh.m_Point.m_Y - Sb.m_Point.m_Y) < 0.01f * Scale) { Fe.m_AimNext = Off; Fe.m_AimG = std::max(Sh.m_Point.m_Y, Sb.m_Point.m_Y); bFound = true; break; }
+                                                } if (bFound) break; }
+                                        }
+                                        if (s_LandAimOn && s_SwingLand) AimShift = Fe.m_AimNext * (sm * wPlan);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (pAnim && m_bPelvisMeasure && pP == &m_P1)
+                    {   auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];      // (the ground this foot stood on last while down: where its swing starts)
+                        if (Wd >= 0.5f) { Fe.m_Goff = Graw; Fe.m_bCommit = false; }     // (planted: the next lift-off commits a new landing, item 166)
+                        if (s_LandAimOn) { if (Wd >= 0.5f && !Fe.m_bDownWas) { Fe.m_Aim = Fe.m_AimNext; Fe.m_AimGp = Fe.m_AimG; } if (Wd < 0.5f) Fe.m_Aim = xmath::fvec3(0, 0, 0); Fe.m_bDownWas = Wd >= 0.5f; } }
+                    if (s_LandAimOn && s_SwingLand && pAnim && Wd >= 0.5f)
+                    {   const auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];     // (the stance keeps the aimed plant: its shift and that surface's height)
+                        if (Fe.m_Aim.LengthSq() > 0) { AimShift = Fe.m_Aim * wPlan; G = Graw + wPlan * (Fe.m_AimGp - Graw); } }
+                    static const float s_HoldRelease = [] { const char* e = xlionrender::Env("XLION_ANIM_PLANT_HOLD_RELEASE"); return e && *e ? float(std::atof(e)) : 0.03f; }();     // (m)
+                    static const bool s_PlantHold = [] { const char* e = xlionrender::Env("XLION_ANIM_PLANT_HOLD"); return e && *e == '1'; }();
+                    if (s_PlantHold && pAnim)
+                    {   // PLANT HOLD (2026-12-03 night; Unreal FootPlacement keeps a planted foot's plant target until it unplants): while the clip has the foot
+                        // down, it keeps the ground it landed on - a foot standing on a tread edge flipped its ground 15 cm frame to frame (two rays grazing
+                        // the edge). Taken on the frame's own pose; the step poses of the frame use it too. XLION_ANIM_PLANT_HOLD=1: on
+                        auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];
+                        if (m_bPelvisMeasure && pP == &m_P1)
+                        {
+                            const bool bDown = Wd > 0.5f;
+                            if (bDown && !Fe.m_bPlanted) Fe.m_Gp = G;     // (the ground it landed on as the planner aimed it, not the raw rays - on a kerb edge the raw one held the wrong surface)
+                            Fe.m_bPlanted = bDown;
+                        }
+                        if (Fe.m_bPlanted && Wd > 0.5f && std::fabs(Graw - Fe.m_Gp) < s_HoldRelease * Scale) G = Fe.m_Gp;     // (released when the ground under it moved more than 3 cm: the foot went off the kerb it landed on - kerbs wedged 14.5 -> 36 with the hold kept)
+                    }
+                    if (s_Ease[0] > 0 && pAnim)
+                    {   // FOOT EASE (2026-12-03 night; Unreal FootPlacement's FloorLinearStiffness 1000 / FloorAngularStiffness 450): the ground under the heel and ball
+                        // jumps by a whole step height in one frame when a ray crosses an edge, and the sole-flat weight snaps at toe-off - the TARGET foot jumped
+                        // 13-20 cm in one physics step on steps, stairs and kerbs, 4.7 cm at every toe-off on the flat (the first red stage, before any drive).
+                        // Both are eased per leg by critically damped springs on the frame's own pose; every other sample of the frame (the step poses, the step
+                        // back) takes the same offset. XLION_ANIM_FOOT_EASE=ground stiffness,turn stiffness (0: off)
+                        auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];
+                        if (m_bPelvisMeasure && pP == &m_P1)
+                        {
+                            const float dt = std::clamp(m_FlDt, 0.0f, 0.05f);
+                            if (!Fe.m_bInit) { Fe.m_Gf = Graw; Fe.m_Wf = Wd; Fe.m_Gv = Fe.m_Wv = 0; Fe.m_bInit = true; }
+                            Fe.m_Gv += (s_Ease[0] * (Graw - Fe.m_Gf) - 2 * std::sqrt(s_Ease[0]) * Fe.m_Gv) * dt; Fe.m_Gf += Fe.m_Gv * dt;
+                            if (s_Ease[1] > 0) { Fe.m_Wv += (s_Ease[1] * (Wd - Fe.m_Wf) - 2 * std::sqrt(s_Ease[1]) * Fe.m_Wv) * dt; Fe.m_Wf = std::clamp(Fe.m_Wf + Fe.m_Wv * dt, 0.0f, 1.0f); }
+                            Fe.m_dG = Fe.m_Gf - Graw;
+                        }
+                        if (Fe.m_bInit) { static const bool s_SwingOnly = [] { const char* e = xlionrender::Env("XLION_ANIM_FOOT_EASE_SWING"); return !(e && *e == '0'); }(); if (!s_SwingOnly || Wd < 0.5f) G = Graw + std::max(0.0f, Fe.m_dG); if (s_Ease[1] > 0) Wd = Fe.m_Wf; }     // (never under the ground it stands over: easing UP put the target into the step - wedged 23 -> 87 on kerbs; only the way down is eased)
+                    }
+                    static const bool s_Press = [] { const char* e = xlionrender::Env("XLION_ANIM_FOOT_PRESS"); return !(e && *e == '0'); }();
+                    const float Press = s_Press ? std::min(0.15f, m_FootPress[pAnim][std::min<std::size_t>(l, 3)]) * Scale : 0.0f;
+                    float Raise = G - Floor + Press;
+                    const float Low = std::min(Heel.m_Y, Ball.m_Y) - Floor;                               // (the clip's sole over its floor)
+                    const float Down01 = std::clamp(1.0f - Low / (0.04f * Scale), 0.0f, 1.0f);          // (1: the clip has this foot down)
+                    auto N = Hh.m_bHit && (!Hb.m_bHit || Hh.m_Point.m_Y >= Hb.m_Point.m_Y) ? Hh.m_Normal : Hb.m_Normal;
+                    const float Tilt = std::acos(std::clamp(N.m_Y, -1.0f, 1.0f));
+                    auto FootW = W.m_R[Lg.m_Foot];
+                    static const bool s_SoleFlat = [] { const char* e = xlionrender::Env("XLION_ANIM_SOLE_FLAT"); return !(e && *e == '0'); }();
+                    bool bAligned = false;
+                    if (s_SoleFlat && l < m_FlSoles.size() && Wd > 0.001f && Tilt < 0.8f && Hh.m_bHit && Hb.m_bHit && std::fabs(Hh.m_Point.m_Y - Hb.m_Point.m_Y) < 0.01f * Scale + 0.3f * std::tan(Tilt) * Scale)     // (one surface under heel and ball - astride an edge the clip's turn stays: flattened there, the foot slid off kerbs and rubble, 4 -> 12 cm)
+                    {   // SOLE FLAT (2026-12-03 night; Unreal FootPlacement's plant alignment, FinalIK Grounder's foot rotation): while the clip has the foot
+                        // down, the box's sole face is turned onto the ground (any slope, flat floor too), weighted by how down it is. The clip's stance foot
+                        // was off flat; the target box then stood on a corner and the body, flattened by the floor, sat 6 deg off it with a corner in the
+                        // ground (the left foot half its stance). XLION_ANIM_SOLE_FLAT=0: off (the old slope-only turn)
+                        const auto& C = m_FlSoles[l]; const xmath::fvec3 Ax[3] = { C[1] - C[0], C[2] - C[0], C[4] - C[0] };
+                        xmath::fvec3 Db(0, -1, 0); float Best = -2;
+                        for (const auto& A0 : Ax) for (float sg : { 1.0f, -1.0f })
+                        {   const auto A = A0.NormalizeSafeCopy() * sg; const float d = -(Ls.m_RestQ * A).m_Y; if (d > Best) { Best = d; Db = A; } }
+                        const auto Cur = (FootW * Db).NormalizeSafeCopy(), Want = (E.m_Q.ConjugateCopy() * (N * -1.0f)).NormalizeSafeCopy();
+                        const float ang = std::acos(std::clamp(Cur.Dot(Want), -1.0f, 1.0f)) * Wd;     // (the eased weight: a snap at toe-off was a 4.7 cm target jump)
+                        const auto Axis = Cur.Cross(Want);
+                        if (ang > 1e-4f && Axis.Length() > 1e-6f) { const auto An = Axis.NormalizeSafeCopy(); const float sn = std::sin(0.5f * ang); FootW = (xmath::fquat(An.m_X * sn, An.m_Y * sn, An.m_Z * sn, std::cos(0.5f * ang)) * FootW).NormalizeCopy(); bAligned = true; }
+                    }
+                    if (l < m_FlSoles.size())
+                    {   // (Tomas 19:24Z: the stance foot sunk under the floor - the clip rolls the foot at heel strike and toe-off, and the long flat
+                        // physics box's corners then sat under the ground in the TARGET, which the drives and the held hips pressed toward. The
+                        // target is raised just enough that its box only touches: no clearance, no swing room - those made her walk on air)
+                        float Lowest = 1e9f, Need = -1e9f;
+                        static const bool s_Plane = [] { const char* e = xlionrender::Env("XLION_ANIM_GROUND_PLANE"); return e && *e == '1'; }();     /* (OFF: x2 on 8 lanes the floating share fell (ramps 432 -> 334, rubble 143 -> 96) but its height stayed ~7 cm and ramps slide 3 -> 12.6 cm: not the main cause) */
+                        const auto& Hp = Hh.m_bHit && (!Hb.m_bHit || Hh.m_Point.m_Y >= Hb.m_Point.m_Y) ? Hh : Hb;     // (the higher hit: G's point, N's surface)
+                        for (const auto& Cn : m_FlSoles[l])
+                        {
+                            const auto Pc = L2W.TransformPosition(W.m_P[Lg.m_Foot] + FootW * Cn); Lowest = std::min(Lowest, Pc.m_Y);
+                            // GROUND PLANE (2026-12-03, the floating-feet sensor: planted feet hovered 5-8 cm on slopes and steps 20-44 % of the stance): each corner is
+                            // lifted onto the plane of the surface it stands on (through G's hit point, its normal), not onto ONE height - with the sole turned to a
+                            // 15 deg slope, its downhill corners were lifted to the uphill height, a whole foot length x the slope (6.7 cm). XLION_ANIM_GROUND_PLANE=0: off
+                            if (s_Plane && Hp.m_Normal.m_Y > 0.5f) Need = std::max(Need, (G - (Hp.m_Normal.m_X * (Pc.m_X - Hp.m_Point.m_X) + Hp.m_Normal.m_Z * (Pc.m_Z - Hp.m_Point.m_Z)) / Hp.m_Normal.m_Y) - Pc.m_Y);
+                        }
+                        if (Lowest < 1e8f) Raise = std::max(Raise, (s_Plane && Need > -1e8f ? Need : G - Lowest) + Press);
+                    }
+                    static const float s_ToeAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_TOE_AHEAD"); return e && *e ? float(std::atof(e)) : 0.06f; }();     // (ON, 0.06 m, 2026-12-03: neutral alone, but one of the two features the best set cannot lose - without it rubble slide 4.9 -> 20.6 cm; XLION_ANIM_TOE_AHEAD=0 off)
+                    if (s_ToeAhead > 0 && l < m_FlSoles.size() && Down01 < 0.5f)
+                    {   // TOE AHEAD (2026-12-03 night: kerbs - the swinging toe caught the riser, 278 mm/step^2 jolts): a swinging foot also clears the ground a
+                        // little AHEAD of its box's front sole corners (along the facing, XLION_ANIM_TOE_AHEAD m, 0: off) - the heel and ball rays saw the kerb
+                        // only once the toe was already in its face. Unreal FootPlacement sweeps a sphere for the same reason
+                        const auto& C = m_FlSoles[l]; xmath::fvec3 Ctr(0, 0, 0); for (const auto& Cn : C) Ctr = Ctr + Cn * 0.125f;
+                        const auto Fwd = xmath::fvec3(0, 0, 1);     // (model forward: the skeleton's rest +Z)
+                        float Need = -1e9f;
+                        for (const auto& Cn : C)
+                        {
+                            const auto Dm = FootW * (Cn - Ctr); if (Dm.m_Y > 0 || Dm.Dot(Fwd) <= 0) continue;     // (bottom-front corners only)
+                            const auto Pw = L2W.TransformPosition(W.m_P[Lg.m_Foot] + FootW * Cn);
+                            const auto Hf = xlioncore::physics::CastGroundClosest(getGameMgr(), Pw + E.m_Q * (Fwd * (s_ToeAhead * Scale)) + Up, Down);
+                            if (Hf.m_bHit && Hf.m_Point.m_Y > G + 0.01f * Scale) Need = std::max(Need, Hf.m_Point.m_Y - Pw.m_Y + 0.01f * Scale);     // (only where the ground ahead RISES: on the flat its 1 cm clearance lifted the swing target near every touch-down - target jolts 0.8 -> 2.4 per step)
+                        }
+                        if (Need > -1e8f) Raise = std::max(Raise, Need);
+                    }
+                    { static const bool s_PelvisAll = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_ALL"); return !(e && *e == '0'); }();     /* (ON 2026-12-03: inside the best set kerbs pops 21 -> 16, step10 slide 10.4 -> 2.5 cm) */     /* (2026-12-03 night test: the swinging leg too, as Unreal's pelvis takes every leg's target) */
+                      if (m_bPelvisMeasure && pP == &m_P1 && (Down01 > 0.5f || s_PelvisAll)) m_PelvisNeed = std::min(m_PelvisNeed, G - Floor0); }     // (the pelvis offset this down foot needs to reach its ground: only ground lower than the capsule's floor - the clip's own sole dip is the foot placement's)
+                    if (std::fabs(Raise) < 0.001f * Scale && !bAligned && AimShift.LengthSq() == 0 && WallPush.LengthSq() == 0 && (Tilt < 0.01f || Down01 <= 0)) continue;     // (flat floor: the clip untouched)
+                    const auto Ank = L2W.TransformPosition(W.m_P[Lg.m_Foot]);
+                    const auto T = W2Lm.TransformPosition(Ank + xmath::fvec3(0, Raise, 0) + AimShift + WallPush);
+                    const int a = Lg.m_Thigh, b = Lg.m_Calf, c = Lg.m_Foot;
+                    const auto Sol = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], T, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f);
+                    {   // LEG RESERVE (2026-12-03, the floating-feet sensor: planted feet hovered 2-7 cm where the TARGET leg was fully stretched and the physical
+                        // leg - its joint limits, its drives - could not stretch as far; Unreal FootPlacement keeps the legs short of full extension through the
+                        // pelvis): a down leg asked for more than XLION_ANIM_LEG_RESERVE (0.95) of its length lowers the pelvis by the excess
+                        static const float s_Reserve = [] { const char* e = xlionrender::Env("XLION_ANIM_LEG_RESERVE"); return e && *e ? float(std::atof(e)) : 0.0f; }();     /* (OFF: 0.95 sank everything - flat in-floor 26 -> 840 /1000: the clip's own stance leg is often past 95 %) */
+                        if (s_Reserve > 0 && s_Reserve < 1 && m_bPelvisMeasure && pP == &m_P1 && Down01 > 0.5f)
+                        {
+                            const float Len = ((W.m_P[b] - W.m_P[a]).Length() + (W.m_P[c] - W.m_P[b]).Length()), Dist = (T - W.m_P[a]).Length();
+                            if (Dist > s_Reserve * Len) m_PelvisNeed = std::min(m_PelvisNeed, m_PelvisOff - (Dist - s_Reserve * Len) * Scale);     // (an absolute offset: this pose is already lowered by m_PelvisOff)
+                        }
+                    }
+                    const int pa = S.m_Parent[a];
+                    const auto ParR = pa >= 0 ? W.m_R[pa] : xmath::fquat::fromIdentity();
+                    if (!bAligned && Tilt > 0.01f && Tilt < 0.8f && Down01 > 0)
+                    {   // (the sole onto the slope: the world turn from up to the ground's normal, weighted by how down the clip has the foot)
+                        const auto Ax = xmath::fvec3(0, 1, 0).Cross(N).NormalizeSafeCopy(); const float h = 0.5f * Tilt * Down01, sn = std::sin(h);
+                        const xmath::fquat Rw(Ax.m_X * sn, Ax.m_Y * sn, Ax.m_Z * sn, std::cos(h));
+                        FootW = ((E.m_Q.ConjugateCopy() * Rw * E.m_Q) * FootW).NormalizeCopy();
+                    }
+                    P.m_Rotation[std::size_t(a)] = (ParR.ConjugateCopy() * Sol.m_A).NormalizeCopy();
+                    P.m_Rotation[std::size_t(b)] = (Sol.m_A.ConjugateCopy() * Sol.m_B).NormalizeCopy();
+                    P.m_Rotation[std::size_t(c)] = (Sol.m_B.ConjugateCopy() * FootW).NormalizeCopy();
+                    { static const bool s_Dbg = [] { const char* e = xlionrender::Env("XLION_ANIM_FOOT_DBG"); return e && *e == '1'; }();
+                      if (s_Dbg) std::printf("[FootPlace] leg %zu at %.2f %.2f %.2f: floor %.3f ground %.3f raise %.3f tilt %.1f deg down %.2f miss %.3f%c", l, Heel.m_X, Heel.m_Y, Heel.m_Z, Floor, G, Raise, Tilt * 57.29578f, Down01, Sol.m_Miss, 10); }
+                }
+            }
             if (!m_pFrameLoop && s_LegSolve && pAnim && pAnim->m_bCollide && S.m_Warp.valid() && !s_RawTarget)
             {
                 const xmath::fmat4 L2W(xmath::fvec3(Scale, Scale, Scale), E.m_Q, E.m_P); const auto W2Lm = L2W.InverseSRT();
@@ -2182,7 +2788,7 @@ namespace xlionrender
                     float Lo = 1e30f; for (const auto& p : Wr.m_P) Lo = std::min(Lo, p.m_Y);
                     for (const auto& Lg : S.m_Warp.m_Legs)
                     {
-                        leg_sole Ls; const int f = Lg.m_Foot; Ls.m_Heel = Wr.m_R[f].ConjugateCopy() * xmath::fvec3(0, Lo - Wr.m_P[f].m_Y, 0);
+                        leg_sole Ls; const int f = Lg.m_Foot; Ls.m_RestQ = Wr.m_R[f]; Ls.m_Heel = Wr.m_R[f].ConjugateCopy() * xmath::fvec3(0, Lo - Wr.m_P[f].m_Y, 0);
                         for (int b = f + 1; b < nB; ++b) if (S.m_Parent[b] == f) { Ls.m_Toe = b; Ls.m_Ball = Wr.m_R[b].ConjugateCopy() * xmath::fvec3(0, Lo - Wr.m_P[b].m_Y, 0); break; }
                         Soles.push_back(Ls);
                     }
@@ -2420,6 +3026,9 @@ namespace xlionrender
             const float Dt = Game.m_Time.m_FixedDeltaTime;
             std::vector<xanimation::rigid> W0, W1;
             float Scale = 1; const auto EW = WorldFrame(T, pParent, Scale);       // (a child (a player's Lilly on its capsule): its world pose)
+            entity_state Feet; Feet.m_pGraph = &GE.m_G.m_Graph; Feet.m_pSD = &S; FootShapes(Feet, Ent.m_Value);     // (2026-12-03 night: the first pose stands on ITS feet - the foot
+            m_pFrameLoop = nullptr; m_FlFeet = Feet.m_FlFeet;                                                             //  placement had no soles here and the bodies started 3.6 cm in the floor)
+            m_FlSoles = Feet.m_FlSoles.size() == Feet.m_FlFeet.size() ? std::span<const std::array<xmath::fvec3, 8>>(Feet.m_FlSoles) : std::span<const std::array<xmath::fvec3, 8>>();
             if (!AnimatedWorlds(Skin, pAnim, EW, Scale, Dt, W0, W1)) return Fail("its skeleton is not loaded");
             if (pAnim && pAnim->m_bPlaying && pAnim->m_bRootMotion)
             {   // R219 (Tomas 2026-12-02 "This should not be require... otherwise we have failed"): the bodies start with the clip's WHOLE motion - its root
@@ -2440,6 +3049,7 @@ namespace xlionrender
                 }
             }
 
+            m_FlFeet = {}; m_FlSoles = {};     // (Feet ends here)
             xlioncore::physics::ragdoll_params Params;
             Params.m_Size = 2 * (pRag->m_Capsule.m_HalfSegment + pRag->m_Capsule.m_Radius) * Scale;
             if (Params.m_Size <= 0.01f) Params.m_Size = 1.7f;
@@ -2491,6 +3101,7 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, cached_text>  m_Texts;
         int                                             m_Frame = 0;
         std::pair<int, view>                            m_PrimitivesInScene{ -1, view::SCENE };     // (the frame and view whose RenderScene drew the Primitives: Collect leaves them out)
+        std::unique_ptr<scene_renderer>                 m_pGameScene;   // (the GAME view's own renderer: a separate Game window draws the game while the editor's viewport keeps its own, 2026-12-04 - Tomas)
         std::unique_ptr<scene_renderer>                 m_pScene;       // the forward renderer of this world (Meshes, lights, Environment), made the first time it is asked to render
         view_options                                    m_ViewOptions;  // the editor's viewing choices (xRenderEditor::SetViewOptions): on top of the Environment, never saved
 
@@ -2571,7 +3182,8 @@ namespace xlionrender
         static void LeaveOut(xecs::query::instance& Query, view View) noexcept
         {
             Query.m_NoneOf.AddFromComponents<xlioncore::no_render_tag>();
-            if (View == view::SCENE) Query.m_NoneOf.AddFromComponents<xecs::editor::no_render_tag>();
+            static const bool s_GameAsScene = std::getenv("XLION_GAMEVIEW_AS_SCENE") != nullptr;     // (a test, item 150: the GAME view leaves out what the editor hides too)
+            if (View == view::SCENE || s_GameAsScene) Query.m_NoneOf.AddFromComponents<xecs::editor::no_render_tag>();
         }
 
         // The Texts of the world: their layouts are kept up to date (the drawing of them comes next to this). The resource system of the core starts here, the first time there is a device.
@@ -2649,10 +3261,12 @@ namespace xlionrender
             if (!pDevice) return;
             xlioncore::resources::Initialize(*pDevice, getGameMgr().m_SceneMgr.m_ProjectPath.c_str());
             XPROFILE_MEM_OWNER("LIONRender: a world's scene renderer");        // (the profiler's memory map: its views, GI, meshes, shadows...)
-            if (!m_pScene) m_pScene = std::make_unique<scene_renderer>();
-            auto& R = *m_pScene;
+            auto& pScene = View == view::GAME ? m_pGameScene : m_pScene;     // (one renderer per view: its targets, history and GI are its own)
+            if (!pScene) pScene = std::make_unique<scene_renderer>();
+            auto& R = *pScene;
             if (!R.Init(*pDevice)) return;
             { auto* pAnimSys = findSystem<animation_system>(); R.m_pUpdated = pAnimSys ? &pAnimSys->m_Poser : nullptr; }     // (K0c: the poses the update made)
+            if (auto* pRag = findSystem<ragdoll_system>()) { pRag->m_Eye = Camera.getPosition(); pRag->m_bEye = true; }     // (the step planner's distance LOD)
 
             xlioncore::PropagateHierarchy(*this);
             R.Begin();
@@ -2757,6 +3371,7 @@ namespace xlionrender
         }
 
         void BlitScene(xgpu::cmd_buffer& CmdBuffer) noexcept { if (m_pScene) m_pScene->Blit(CmdBuffer); }
+        void BlitGameScene(xgpu::cmd_buffer& CmdBuffer) noexcept { if (m_pGameScene) m_pGameScene->Blit(CmdBuffer); }
         std::uint64_t PickPixel(int X, int Y, float* pDistance = nullptr) noexcept { if (pDistance) *pDistance = 0.0f; return m_pScene ? m_pScene->PickPixel(X, Y, pDistance) : ~0ull; }      // (the G-buffer prepass's id: xRenderEditor::PickPixel)
 
         // Old files' material data (a MeshMaterial, the Mesh's deprecated Materials list): the Meshes the last RenderScene found with it, and one
