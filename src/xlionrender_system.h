@@ -414,7 +414,9 @@ namespace xlionrender
                       const auto& G = *pCC; if (s_TraceGround && (G.m_GroundCenterVelocity.Length() > 1e-4f || G.m_GroundSpin.Length() > 1e-4f))
                           std::printf("[Ground] v %.4f %.4f %.4f w %.4f %.4f %.4f c %.3f %.3f %.3f%c", G.m_GroundCenterVelocity.m_X, G.m_GroundCenterVelocity.m_Y, G.m_GroundCenterVelocity.m_Z, G.m_GroundSpin.m_X, G.m_GroundSpin.m_Y, G.m_GroundSpin.m_Z, G.m_GroundCenter.m_X, G.m_GroundCenter.m_Y, G.m_GroundCenter.m_Z, 10); }
                     if (pT && pCC->m_GroundSpin.m_Y != 0 && pGame->m_Time.m_DeltaTime > 0)
-                        pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ pCC->m_GroundSpin.m_Y * pGame->m_Time.m_DeltaTime }) * pT->m_Rotation).NormalizeCopy();
+                    {   pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ pCC->m_GroundSpin.m_Y * pGame->m_Time.m_DeltaTime }) * pT->m_Rotation).NormalizeCopy();
+                        static const bool s_SpinDbg = [] { const char* e = xlionrender::Env("XLION_SPIN_DBG"); return e && *e == '1'; }();
+                        if (s_SpinDbg) { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); std::printf("[SpinDbg] spin %.3f yaw-after %.2f move %.3f %.3f vel %.3f %.3f gvel %.3f %.3f gcv %.3f %.3f%c", pCC->m_GroundSpin.m_Y, std::atan2(Fw.m_X, Fw.m_Z) * 57.29578f, A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Z, pCC->m_GroundVelocity.m_X, pCC->m_GroundVelocity.m_Z, pCC->m_GroundCenterVelocity.m_X, pCC->m_GroundCenterVelocity.m_Z, 10); } }
                 }
             }
             if (A.m_bPlayer)                                    // K4: the player's stick is the move (world, camera-relative); it faces where it goes
