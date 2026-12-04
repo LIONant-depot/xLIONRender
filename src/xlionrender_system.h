@@ -2468,7 +2468,7 @@ namespace xlionrender
                 // rate is that same acceleration). The turn sensor read chest roll against lateral acceleration at correlation ~0: none. The capsule's
                 // physics velocity, differentiated and smoothed (0.15 s), x XLION_ANIM_LEAN deg per m/s^2 (=k,max deg; 0: off), through a critically damped
                 // spring (0.12 s), shared over the SPINE bones (each turns its share; the chest gets the sum). Before the legs: the feet stay where they are
-                static const std::array<float, 2> s_Lean = [] { std::array<float, 2> v{ 0, 12 }; if (const char* e = xlionrender::Env("XLION_ANIM_LEAN"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                static const std::array<float, 2> s_Lean = [] { std::array<float, 2> v{ 2.5f, 8 }; if (const char* e = xlionrender::Env("XLION_ANIM_LEAN"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
                 if (s_Lean[0] > 0 && pAnim && pAnim->m_bCarried && m_P1.count() == nB && m_P0.count() == nB)
                 {   auto& Ln = m_Lean[pAnim];
                     if (m_bPelvisMeasure)
@@ -2831,7 +2831,7 @@ namespace xlionrender
                     // 30,70 deg) or the clip's spot moved off it by > 0.19 leg, it STEPS there (an arc over ~0.3 s, the other leg waits: strict alternation);
                     // when the clip lifts the foot the hold is let go over 0.12 s
                     xmath::fvec3 GlueShift(0, 0, 0); float GlueYaw = 0;
-                    {   static const bool s_Glue = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_GLUE"); return e && *e == '1'; }();
+                    {   static const bool s_Glue = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_GLUE"); return !(e && *e == '0'); }();     // (ON by default for Tomas's look, item 175; =0 off)
                         static const std::array<float, 2> s_GlueDeg = [] { std::array<float, 2> v{ 30, 70 }; if (const char* e = xlionrender::Env("XLION_ANIM_GLUE_DEG"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
                         if (s_Glue && pAnim && l < 4)
                         {   auto& Fe = m_FootEase[pAnim][l];
