@@ -2863,6 +2863,17 @@ namespace xlionrender
                                     if (Fe.m_Step >= 1) { Fe.m_Step = -1; Fe.m_bGlued = bDown; Fe.m_GlueP = AnkW; Fe.m_GlueYawE = YawE; }
                                 }
                                 else if (Fe.m_bGlued)
+                                {   // (GLUE ALWAYS, Legs Animator study items 1-3: XLION_ANIM_GLUE_ALWAYS=1 - held on every plant, not only in a turn; a leg the hold
+                                    //  stretches past 0.965 drags its foot toward the clip's (rate 14/s, its 'glue drag'), past 1.05 lets go (its 'unglue if stretch'))
+                                    static const bool s_Always = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_ALWAYS"); return !(e && *e == '0'); }();
+                                    if (s_Always)
+                                    {   const auto Hip = L2W.TransformPosition(W.m_P[Lg.m_Thigh]); const xmath::fvec3 Tg(Fe.m_GlueP.m_X, AnkW.m_Y, Fe.m_GlueP.m_Z);
+                                        const float Str = (Tg - Hip).Length() / std::max(1e-3f, LegLen);
+                                        if (Str > 0.965f) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
+                                        if (Str > 1.05f) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
+                                    }
+                                }
+                                if (Fe.m_Step < 0 && Fe.m_bGlued)     // (after the drag above may have let it go)
                                 {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); const float Tw = Wrap(Fe.m_GlueYawE - YawE);
                                     if (!bDown) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = Off * std::clamp(std::fabs(Tw) / 0.1745329f, 0.0f, 1.0f); Fe.m_RelYaw = Tw; }
                                     else if (!bOtherStep && (std::fabs(Tw) > s_GlueDeg[bMoving ? 1 : 0] * 0.01745329f || (std::fabs(Tw) > 0.0873f && Off.Length() > 0.19f * LegLen)))
@@ -2872,7 +2883,7 @@ namespace xlionrender
                                         static unsigned s_n = 0; if ((++s_n % 20) == 1) std::printf("[TurnGlue] %u turn steps (leg %zu: twist %.0f deg, off %.2f m)%c", s_n, l, Tw * 57.29578f, Off.Length(), 10);
                                     }
                                 }
-                                else if (bDown && Fe.m_RelW <= 0) { Fe.m_bGlued = true; Fe.m_GlueP = AnkW; Fe.m_GlueYawE = YawE; }
+                                else if (Fe.m_Step < 0 && bDown && Fe.m_RelW <= 0) { Fe.m_bGlued = true; Fe.m_GlueP = AnkW; Fe.m_GlueYawE = YawE; }
                             }
                             if (Fe.m_Step >= 0)
                             {   const float u = std::clamp(Fe.m_Step, 0.0f, 1.0f), s = u * u * (3.0f - 2.0f * u);
@@ -2882,7 +2893,7 @@ namespace xlionrender
                             }
                             else if (Fe.m_bGlued)     // (v2: held in proportion to how far the body has turned over it - 0 at 0 deg, all from 10 deg: on a straight walk the glue fought the planner's
                             {   //  own foot moves - hip error on steps 2.8 -> 7.6 cm, crates 1.6 -> 9.9, item 173)
-                                GlueYaw = Wrap(Fe.m_GlueYawE - YawE); const float wT = std::clamp(std::fabs(GlueYaw) / (10.0f * 0.01745329f), 0.0f, 1.0f);
+                                GlueYaw = Wrap(Fe.m_GlueYawE - YawE); static const bool s_Always2 = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_ALWAYS"); return !(e && *e == '0'); }(); const float wT = s_Always2 ? 1.0f : std::clamp(std::fabs(GlueYaw) / (10.0f * 0.01745329f), 0.0f, 1.0f);
                                 GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z) * wT; }
                             else if (Fe.m_RelW > 0) { const float w = Fe.m_RelW * Fe.m_RelW * (3.0f - 2.0f * Fe.m_RelW); GlueShift = Fe.m_RelOff * w; GlueYaw = Fe.m_RelYaw * w; }
                             if (GlueYaw != 0) FootW = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ GlueYaw }) * FootW).NormalizeCopy();
