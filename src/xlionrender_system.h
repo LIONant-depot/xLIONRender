@@ -375,7 +375,7 @@ namespace xlionrender
                     A.m_bCarriedSliding = pCC->m_bSliding;
                     A.m_bCarriedCrouched = pCC->m_bCrouched;
                     for (int k = 0; k < 4; ++k) A.m_CarrierPredict[k] = pCC->m_Predict[k]; A.m_bCarrierPredict = true;
-                    A.m_CarrierVelocity = pCC->m_Velocity;
+                    A.m_CarrierVelocity = pCC->m_Velocity; A.m_GroundV = pCC->m_GroundCenterVelocity; A.m_GroundW = pCC->m_GroundSpin; A.m_GroundC = pCC->m_GroundCenter;
                     { static int s_K = 0; static const bool s_T = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }(); if (s_T && (s_K++ % 30) == 0) std::printf("[CarriedState] sliding %d grounded %d move %.2f %.2f vel %.2f %.2f %.2f%c", int(pCC->m_bSliding), int(pCC->m_bGrounded), A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Y, pCC->m_Velocity.m_Z, 10); }     // (on ground too steep to walk the controller slides: the animation does not walk into it - the gym's 50 deg slope, 2026-12-04)
                     // TAKEOFF (2026-12-04, the gym's jump gap: the run cycle went on through the air): the controller leaving the ground going UP plays
                     // the package's jump action once (XLION_ANIM_JUMP_CLIP, a clip with a NoMatch marker; empty: off). A walk off a ledge (going down) is not a jump.
@@ -399,7 +399,13 @@ namespace xlionrender
                       if (pT && s_Rate > 0 && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
                       { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Cur = std::atan2(Fw.m_X, Fw.m_Z), Want = std::atan2(A.m_Move.m_X, A.m_Move.m_Z);
                         static const float s_RateIdle = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE_IDLE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();     // (item 176: from a stand the body turns at most this fast (deg/s; 0: as moving) - at 360 deg/s it out-turned its own turn steps; blended in under 1 m/s)
-                        const float Sp = std::hypot(pCC->m_Velocity.m_X, pCC->m_Velocity.m_Z), Rate = s_RateIdle > 0 ? s_RateIdle + (s_Rate - s_RateIdle) * std::clamp(Sp, 0.0f, 1.0f) : s_Rate;
+                        const float Sp = std::hypot(pCC->m_Velocity.m_X, pCC->m_Velocity.m_Z); float Rate = s_RateIdle > 0 ? s_RateIdle + (s_Rate - s_RateIdle) * std::clamp(Sp, 0.0f, 1.0f) : s_Rate;
+                        // (TURN HOLD, item 179, Tomas 2026-12-05 03:23 UTC+8 'pressing the left and right buttons quickly': every tap spun the body 180 deg at 360 deg/s and
+                        //  the planted foot pivoted 110-125 deg. A new heading more than 45 deg off the last one turns the body only once it has been asked for
+                        //  XLION_ANIM_TURN_HOLD s (0: at once) - before that the clips step that way (strafe / back), as a person sidesteps a quick tap)
+                        static const float s_Hold = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_HOLD"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                        if (std::fabs(std::remainder(Want - A.m_TurnAsk, 6.2831853f)) > 0.785f) { A.m_TurnAsk = Want; A.m_TurnAskAge = 0; } else { A.m_TurnAsk = Want; A.m_TurnAskAge += pGame->m_Time.m_DeltaTime; }
+                        if (s_Hold > 0 && A.m_TurnAskAge < s_Hold) Rate = 0;
                         const float D = std::remainder(Want - Cur, 6.2831853f), Step = std::clamp(D, -Rate * pGame->m_Time.m_DeltaTime, Rate * pGame->m_Time.m_DeltaTime);
                         pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ Step }) * pT->m_Rotation).NormalizeCopy(); } }
                     // (the ground's spin turns the character with it - a turntable carries the planted feet round, as Unreal's base rotation follow;
@@ -1967,7 +1973,7 @@ namespace xlionrender
                             static const bool s_Turn = [] { const char* e = xlionrender::Env("XLION_TURN_SENSOR"); return e && *e == '1'; }();
                             if (s_Turn && St.m_pGraph)
                             {   const auto Fw = St.m_E.m_Q * xmath::fvec3(0, 0, 1);
-                                std::printf("[TurnSense] t %.4f face %.2f move %.3f %.3f clip %d ct %.3f |", St.m_Age, std::atan2(Fw.m_X, Fw.m_Z) * 57.29578f, pAnim->m_Move.m_X, pAnim->m_Move.m_Z, pAnim->m_Clip, pAnim->m_Time);
+                                std::printf("[TurnSense] t %.4f face %.2f move %.3f %.3f clip %d ct %.3f gv %.3f %.3f gw %.3f gc %.3f %.3f |", St.m_Age, std::atan2(Fw.m_X, Fw.m_Z) * 57.29578f, pAnim->m_Move.m_X, pAnim->m_Move.m_Z, pAnim->m_Clip, pAnim->m_Time, pAnim->m_GroundV.m_X, pAnim->m_GroundV.m_Z, pAnim->m_GroundW.m_Y, pAnim->m_GroundC.m_X, pAnim->m_GroundC.m_Z);
                                 for (std::size_t i = 0; i < St.m_pGraph->m_Bodies.size(); ++i)
                                 {   xanimation::rigid F; if (!xlioncore::physics::RagdollBodyFrame(*R.m_pRuntime, int(i), F)) continue;
                                     const auto f = F.m_Q * xmath::fvec3(0, 0, 1), r = F.m_Q * xmath::fvec3(1, 0, 0);
@@ -2844,6 +2850,10 @@ namespace xlionrender
                             const bool bDown = Wd >= 0.5f, bMoving = pAnim->m_Move.Length() > 0.1f;
                             if (m_bPelvisMeasure && pP == &m_P1)
                             {   const float dt = std::clamp(m_FlDt, 0.0f, 0.05f);
+                                {   // (v4, Tomas 2026-12-05 03:23 UTC+8 'the legs... on the moving platform... the spinning box': the hold was in the WORLD - on a moving
+                                    //  or turning ground a held foot slid against it. It rides the ground now: carried by the ground's velocity at its point and its spin, item 178)
+                                    const auto Gv = pAnim->m_GroundV + pAnim->m_GroundW.Cross(Fe.m_GlueP - pAnim->m_GroundC);
+                                    Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(Gv.m_X, 0, Gv.m_Z) * dt; Fe.m_GlueYawE += pAnim->m_GroundW.m_Y * dt; }
                                 bool bOtherStep = false; for (std::size_t k = 0; k < 4; ++k) if (k != l && m_FootEase[pAnim][k].m_Step >= 0) bOtherStep = true;
                                 if (Fe.m_RelW > 0) Fe.m_RelW = std::max(0.0f, Fe.m_RelW - dt / 0.12f);
                                 if (Fe.m_Step >= 0)
