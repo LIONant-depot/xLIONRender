@@ -1485,7 +1485,13 @@ namespace xlionrender
                         const auto Gv = pAnim->m_GroundV + pAnim->m_GroundW.Cross(Cap - pAnim->m_GroundC);
                         const auto CapD = (Cap - St.m_RCapPrev) - xmath::fvec3(Gv.m_X, 0, Gv.m_Z) * dt;
                         St.m_ROff = St.m_ROff + (bClip ? Clip : xmath::fvec3(CapD.m_X, 0, CapD.m_Z)) - xmath::fvec3(CapD.m_X, 0, CapD.m_Z);
-                        St.m_ROff = St.m_ROff * std::exp(-0.69314718f * dt / s_RO[0]);
+                        {   // (v3, item 200, Tomas 00:45 UTC+8 'when the user stops pressing the key... the feet slide and do strange steps': the catch-up
+                            //  dragged the planted body to the stopped capsule - 30-114 cm of foot glide, 3-5 steps after letting go. Unreal OffsetRootBone's
+                            //  velocity clamp: the gap closes at most at XLION_ANIM_ROOT_CATCHUP x the capsule's own speed against its ground (0.5; 0: no clamp)
+                            static const float s_Catch = [] { const char* e = xlionrender::Env("XLION_ANIM_ROOT_CATCHUP"); return e && *e ? float(std::atof(e)) : 0.5f; }();
+                            const auto Want = St.m_ROff * (1.0f - std::exp(-0.69314718f * dt / s_RO[0]));
+                            const float Mx = s_Catch > 0 ? s_Catch * std::hypot(CapD.m_X, CapD.m_Z) : 1e9f, Lw = Want.Length();
+                            St.m_ROff = St.m_ROff - (Lw > Mx ? Want * (Mx / Lw) : Want); }
                         const float L = St.m_ROff.Length(); if (L > s_RO[1]) St.m_ROff = St.m_ROff * (s_RO[1] / L);
                     }
                     St.m_bRO = true; St.m_RCapPrev = Cap; St.m_RClip = pAnim->m_Clip; St.m_RClipT = pAnim->m_Time;
@@ -2945,13 +2951,14 @@ namespace xlionrender
                                     if (s_Always)
                                     {   const auto Hip = L2W.TransformPosition(W.m_P[Lg.m_Thigh]); const xmath::fvec3 Tg(Fe.m_GlueP.m_X, AnkW.m_Y, Fe.m_GlueP.m_Z);
                                         const float Str = (Tg - Hip).Length() / std::max(1e-3f, LegLen);
+                                        const float ClipStr = (AnkW - Hip).Length() / std::max(1e-3f, LegLen), Lim = std::max(0.965f, ClipStr + 0.03f), Rel = std::max(1.05f, ClipStr + 0.1f);     // (item 200: against the CLIP's own leg reach - a standing clip's straight leg is ~0.97 already: the 0.965 rule stepped it in place 5 times in 2 s, forever)
                                         static const bool s_StepNotDrag = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_STEP"); return !(e && *e == '0'); }();     // (item 194, Tomas 00:20 'slides his feet a lot when you tap a direction': an over-stretched held foot STEPS to the clip's spot (a lift) instead of being dragged along the floor; the drag stays for when the other leg is stepping)
                                         bool bOtherStep2 = false; for (std::size_t k2 = 0; k2 < 4; ++k2) if (k2 != l && m_FootEase[pAnim][k2].m_Step >= 0) bOtherStep2 = true;
-                                        if (s_StepNotDrag && Str > 0.965f && !bOtherStep2)
+                                        if (s_StepNotDrag && Str > Lim && !bOtherStep2)
                                         {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_bGlued = false; Fe.m_Step = 0; Fe.m_FromOff = Off; Fe.m_FromYaw = Wrap(Fe.m_GlueYawE - YawE);
                                             const float Df = std::clamp(Off.Length() / (0.6f * LegLen), 0.05f, 1.0f); Fe.m_StepDur = 0.3f * (1.55f + (0.85f - 1.55f) * std::min(1.0f, Df * 2.0f)); }
-                                        else if (Str > 0.965f) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
-                                        if (Fe.m_bGlued && Str > 1.05f) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
+                                        else if (Str > Lim) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
+                                        if (Fe.m_bGlued && Str > Rel) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
                                     }
                                 }
                                 if (Fe.m_Step < 0 && Fe.m_bGlued)     // (after the drag above may have let it go)
