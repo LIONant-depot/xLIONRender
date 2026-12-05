@@ -865,7 +865,7 @@ namespace xlionrender
                 // >10 cm jump of a pose already sent to physics came within 2 frames of a clip switch). XLION_ANIM_STEP_COMMIT = s: a new match is taken
                 // only within s of a foot coming down (the step's end) - mid-step it waits for the next plant. Not while no foot plants for 0.8 s (a
                 // stand, a start): then it switches at once. 0: off
-                static const float s_StepCommit = [] { const char* e = xlionrender::Env("XLION_ANIM_STEP_COMMIT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                static const float s_StepCommit = [] { const char* e = xlionrender::Env("XLION_ANIM_STEP_COMMIT"); return e && *e ? float(std::atof(e)) : 0.1f; }();     // (ON, 0.1 s, since 2026-12-05 record 187: leg jerks 36 -> 14 / 24 -> 14 over two runs, hip error inside run-to-run noise)
                 if (bJumped && s_StepCommit > 0 && A.m_PlantAge > s_StepCommit && A.m_PlantAge < 0.8f)
                 {   static unsigned s_nDeferred = 0; if ((++s_nDeferred % 50) == 1) std::printf("[StepCommit] %u matches deferred to the next plant%c", s_nDeferred, 10);
                     A.m_MatchSince = St.m_Since; bJumped = false; goto StepCommitDeferred; }
