@@ -614,6 +614,7 @@ namespace xlionrender
         xmath::fvec3        m_CarrierPredict[4]{};          // (runtime, item 169) the carrier's look-ahead: where it will be in 0.2 / 0.4 / 0.6 / 1.0 s (CharacterController.Predict*)
         bool                m_bCarrierPredict = false;
         xmath::fvec3        m_GroundV{}, m_GroundW{}, m_GroundC{};     // (runtime, item 178: the carrier's ground - its centre's velocity, its spin, its centre: a held foot rides it)
+        xmath::fvec3        m_CarrierPos{};     // (runtime, roadmap item 1: the capsule's world position - the plan's origin)
         float               m_TurnAsk = 0, m_TurnAskAge = 0;     // (runtime, item 179: the asked heading and how long it has been asked - a brief tap does not turn the body)
         xmath::fvec3        m_CarrierVelocity{};            // (runtime, item 170) the carrier's own (physics) velocity - the step poses' root motion on the physics clock    // (runtime) the carrier is crouched: the pelvis goes down by XLION_ANIM_CROUCH_PELVIS (item 140, interim)
         bool                m_bCarriedSliding = false;     // (runtime) the carrier slides on ground too steep to walk: the feet may stand on it

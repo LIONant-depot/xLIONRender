@@ -375,6 +375,7 @@ namespace xlionrender
                     A.m_bCarriedSliding = pCC->m_bSliding;
                     A.m_bCarriedCrouched = pCC->m_bCrouched;
                     for (int k = 0; k < 4; ++k) A.m_CarrierPredict[k] = pCC->m_Predict[k]; A.m_bCarrierPredict = true;
+                    if (pParent) A.m_CarrierPos = xmath::fvec3(pParent->m_WorldPosition[0], pParent->m_WorldPosition[1], pParent->m_WorldPosition[2]);
                     A.m_CarrierVelocity = pCC->m_Velocity; A.m_GroundV = pCC->m_GroundCenterVelocity; A.m_GroundW = pCC->m_GroundSpin; A.m_GroundC = pCC->m_GroundCenter;
                     { static int s_K = 0; static const bool s_T = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }(); if (s_T && (s_K++ % 30) == 0) std::printf("[CarriedState] sliding %d grounded %d move %.2f %.2f vel %.2f %.2f %.2f%c", int(pCC->m_bSliding), int(pCC->m_bGrounded), A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Y, pCC->m_Velocity.m_Z, 10); }     // (on ground too steep to walk the controller slides: the animation does not walk into it - the gym's 50 deg slope, 2026-12-04)
                     // TAKEOFF (2026-12-04, the gym's jump gap: the run cycle went on through the air): the controller leaving the ground going UP plays
@@ -859,7 +860,28 @@ namespace xlionrender
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
-            bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, xanimation::PredictWish(WishNow, Wish, YawAsked), 0, Pm);
+            auto QWish = xanimation::PredictWish(WishNow, Wish, YawAsked);
+            {   // ONE TRAJECTORY (locomotion roadmap item 1, locomotion_roadmap_2026-12-05.md; Unreal CMC / GAS,
+                // o3de): a carried character's query future is the CONTROLLER's own 1 s plan (Predict02..10: its drive, its acceleration cap, its turn),
+                // not the wish run through a 0.2 s spring of our own - two predictors disagreed and the matcher jumped between them. The facing
+                // along it turns toward each point's travel at most the turn rate x t. XLION_ANIM_QUERY_PLAN=1
+                static const bool s_Plan = [] { const char* e = xlionrender::Env("XLION_ANIM_QUERY_PLAN"); return e && *e == '1'; }();
+                static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 150.0f) * 0.01745329f; }();
+                if (s_Plan && A.m_bCarried && A.m_bCarrierPredict && pT)
+                {   const float Ts[5] = { 0.0f, 0.2f, 0.4f, 0.6f, 1.0f }; const xmath::fvec3 Ps[5] = { A.m_CarrierPos, A.m_CarrierPredict[0], A.m_CarrierPredict[1], A.m_CarrierPredict[2], A.m_CarrierPredict[3] };
+                    const auto At = [&](float t) { int k = 0; while (k < 3 && t > Ts[k + 1]) ++k; const float a = std::clamp((t - Ts[k]) / (Ts[k + 1] - Ts[k]), 0.0f, 1.0f); return Ps[k] + (Ps[k + 1] - Ps[k]) * a; };
+                    const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Face = std::atan2(Fw.m_X, Fw.m_Z);
+                    for (int i = 0; i < xanimation::matching_db::traj_count_v; ++i)
+                    {   const float t = xanimation::matching_db::traj_times_v[i]; const auto D = At(t) - A.m_CarrierPos;
+                        const auto Dm = xanimation::details::TurnY(pT->m_Rotation.ConjugateCopy() * xmath::fvec3(D.m_X, 0, D.m_Z), -Yaw0);
+                        QWish.m_Pos[i] = xmath::fvec3(Dm.m_X, 0, Dm.m_Z);
+                        const auto V = At(std::min(1.0f, t + 0.1f)) - At(std::max(0.0f, t - 0.1f));
+                        if (std::hypot(V.m_X, V.m_Z) > 0.02f) { const float d = std::remainder(std::atan2(V.m_X, V.m_Z) - Face, 6.2831853f); QWish.m_Yaw[i] = std::clamp(d, -s_Rate * t, s_Rate * t); }
+                        else QWish.m_Yaw[i] = i ? QWish.m_Yaw[i - 1] : 0.0f;
+                    }
+                }
+            }
+            bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, QWish, 0, Pm);
             A.m_PlantAge += pGame ? pGame->m_Time.m_DeltaTime : 0.0f;
             {   // STEP COMMIT (queue item 2, Tomas's outside review 14:46Z 'phase-dependent commitment; replanning has a cost'; record item 171: every
                 // >10 cm jump of a pose already sent to physics came within 2 frames of a clip switch). XLION_ANIM_STEP_COMMIT = s: a new match is taken
