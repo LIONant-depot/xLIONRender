@@ -349,8 +349,8 @@ namespace xlionrender
             // feet do not walk that part), not at the stick's wish - the capsule's acceleration cap lags the wish, and walking the wish slides the feet
             {
                 // (copied inside the callbacks: a component pointer kept past findEntity crashed ~1 run in 3 at Play start - cdb, 2026-12-04)
-                struct cc_copy { xmath::fvec3 m_Velocity, m_GroundVelocity, m_GroundSpin, m_GroundCenter, m_GroundCenterVelocity; bool m_bPlayer; bool m_bGrounded; bool m_bSliding; bool m_bCrouched; xmath::fvec3 m_Predict[4]; } CC{}; bool bCC = false;
-                const auto Take = [&](const xlioncore::physics::character_controller& C) noexcept { CC = { C.m_Velocity, C.m_GroundVelocity, C.m_GroundAngularVelocity, C.m_GroundCenter, C.m_GroundCenterVelocity, C.m_bPlayer, C.m_bGrounded, C.m_bSliding, C.m_bCrouched, { C.m_Predict02, C.m_Predict04, C.m_Predict06, C.m_Predict10 } }; bCC = true; };
+                struct cc_copy { xmath::fvec3 m_Velocity, m_GroundVelocity, m_GroundSpin, m_GroundCenter, m_GroundCenterVelocity, m_GroundAccel; bool m_bPlayer; bool m_bGrounded; bool m_bSliding; bool m_bCrouched; xmath::fvec3 m_Predict[4]; } CC{}; bool bCC = false;
+                const auto Take = [&](const xlioncore::physics::character_controller& C) noexcept { CC = { C.m_Velocity, C.m_GroundVelocity, C.m_GroundAngularVelocity, C.m_GroundCenter, C.m_GroundCenterVelocity, C.m_GroundAccel, C.m_bPlayer, C.m_bGrounded, C.m_bSliding, C.m_bCrouched, { C.m_Predict02, C.m_Predict04, C.m_Predict06, C.m_Predict10 } }; bCC = true; };
                 if (hasComponents<xlioncore::physics::character_controller>(Ent)) (void)findEntity(Ent, Take);
                 if (!bCC && pParent && hasComponents<xlioncore::physics::character_controller>(pParent->m_Value)) (void)findEntity(pParent->m_Value, Take);
                 const auto* pCC = bCC ? &CC : nullptr;
@@ -371,12 +371,19 @@ namespace xlionrender
                     A.m_bMoveInWorld = true; A.m_bFaceMove = true; A.m_bRootToVelocity = true;
                     A.m_Move = xmath::fvec3(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, 0, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z);
                     if (A.m_Move.Length() < 0.05f) A.m_Move = xmath::fvec3(0, 0, 0);
+                    {   // (HOLD STILL, item 201, Tomas 2026-12-06 02:13 UTC+8 'when the player is not moving the keys and the character is on the moving platform,
+                        //  it should not be triggered to animate every time the platform changes direction'): a player with no move input stands - the
+                        //  capsule's slip against a reversing platform is not a walk. XLION_ANIM_HOLD_STILL=0: off
+                        static const bool s_Hold = [] { const char* e = xlionrender::Env("XLION_ANIM_HOLD_STILL"); return !(e && *e == '0'); }();
+                        const auto& In = pGame->m_Input;
+                        const float Ask = pLoco ? std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) : (In.m_bActive ? std::hypot(In.m_MoveWorld[0], In.m_MoveWorld[1]) : 0.0f);     // (the request: the Locomotion component's Move - the input and the lanes both write it)
+                        if (s_Hold && pCC->m_bPlayer && Ask < 0.1f) A.m_Move = xmath::fvec3(0, 0, 0); }
                     if (pCC->m_bSliding) A.m_Move = xmath::fvec3(0, 0, 0);
                     A.m_bCarriedSliding = pCC->m_bSliding;
                     A.m_bCarriedCrouched = pCC->m_bCrouched;
                     for (int k = 0; k < 4; ++k) A.m_CarrierPredict[k] = pCC->m_Predict[k]; A.m_bCarrierPredict = true;
                     if (pParent) A.m_CarrierPos = xmath::fvec3(pParent->m_WorldPosition[0], pParent->m_WorldPosition[1], pParent->m_WorldPosition[2]);
-                    A.m_CarrierVelocity = pCC->m_Velocity; A.m_GroundV = pCC->m_GroundCenterVelocity; A.m_GroundW = pCC->m_GroundSpin; A.m_GroundC = pCC->m_GroundCenter;
+                    A.m_CarrierVelocity = pCC->m_Velocity; A.m_GroundV = pCC->m_GroundCenterVelocity; A.m_GroundAccel = pCC->m_GroundAccel; A.m_GroundW = pCC->m_GroundSpin; A.m_GroundC = pCC->m_GroundCenter;
                     { static int s_K = 0; static const bool s_T = [] { const char* e = xlionrender::Env("XLION_RAGDOLL_TRACE_BONES"); return e && *e; }(); if (s_T && (s_K++ % 30) == 0) std::printf("[CarriedState] sliding %d grounded %d move %.2f %.2f vel %.2f %.2f %.2f%c", int(pCC->m_bSliding), int(pCC->m_bGrounded), A.m_Move.m_X, A.m_Move.m_Z, pCC->m_Velocity.m_X, pCC->m_Velocity.m_Y, pCC->m_Velocity.m_Z, 10); }     // (on ground too steep to walk the controller slides: the animation does not walk into it - the gym's 50 deg slope, 2026-12-04)
                     // TAKEOFF (2026-12-04, the gym's jump gap: the run cycle went on through the air): the controller leaving the ground going UP plays
                     // the package's jump action once (XLION_ANIM_JUMP_CLIP, a clip with a NoMatch marker; empty: off). A walk off a ledge (going down) is not a jump.
@@ -396,8 +403,49 @@ namespace xlionrender
                     // ORIENT TO MOVEMENT (Unreal CharacterMovement bOrientRotationToMovement, RotationRate; 2026-12-04: with walk/run clips in 8 ways the matcher
                     // played Run_Back for 'go back' - nothing turned the body, our root motion carries no turn and the short turn clips never enter the search):
                     // the carried character turns toward where it goes at XLION_ANIM_TURN_RATE deg/s (0: off - the clips' own way, as before)
+                    {   // TURN IN PLACE TRIGGER (item 202, Tomas 02:30 UTC+8 'no way the character is showing a 180 animation'; clip_story.py: a 180 request
+                        // from a stand played Motion / Walk_ForwardLeft / Walk_Forward - the query's future says 'moving that way' as soon as the arcade
+                        // capsule moves, so the turn clips never win. GAS picks its turn-in-place database by a STATE rule): nearly still (< 0.6 m/s) and
+                        // asked > 100 deg away -> the package's turn clip for the side and angle plays as a one-shot; it turns the body itself (CLIP TURN).
+                        // XLION_ANIM_TIP_TRIGGER=0: off. Clip names: XLION_ANIM_TIP_CLIPS=left90,right90,left180,right180
+                        static const bool s_Tip = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_TRIGGER"); return !(e && *e == '0'); }();
+                        static const std::array<std::string, 4> s_Names = [] { std::array<std::string, 4> v{ "TurnLeft90", "TurnRight90", "TurnLeft180", "TurnRight180" };
+                            if (const char* e = xlionrender::Env("XLION_ANIM_TIP_CLIPS"); e && *e) { std::string s(e); for (int k = 0; k < 4; ++k) { const auto c = s.find(','); v[std::size_t(k)] = s.substr(0, c); if (c == std::string::npos) break; s = s.substr(c + 1); } }
+                            return v; }();
+                        const auto& In = pGame->m_Input;
+                        const xmath::fvec3 AskV = pLoco ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : (In.m_bActive ? xmath::fvec3(In.m_MoveWorld[0], 0, In.m_MoveWorld[1]) : xmath::fvec3(0, 0, 0));
+                        { static const bool s_TipDbg = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_DEBUG"); return e && *e == '1'; }(); static int s_k = 0;
+                          if (s_TipDbg && pT && AskV.Length() > 0.1f && (s_k++ % 20) == 0) { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); std::printf("[TipDbg] ask %.2f %.2f face %.0f sp %.2f oneshot %d%c", AskV.m_X, AskV.m_Z, std::atan2(Fw.m_X, Fw.m_Z) * 57.3f, std::hypot(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z), int(A.m_bOneShot), 10); } }
+                        {   const float Sp0 = std::hypot(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z);
+                            A.m_StillFor = Sp0 < 0.25f && AskV.Length() < 0.1f ? A.m_StillFor + pGame->m_Time.m_DeltaTime : (AskV.Length() < 0.1f ? 0.0f : A.m_StillFor); }     // (v2: stood still >= 0.3 s with no request before this one - a quick tap's reversal is a sidestep, not a turn in place)
+                        if (s_Tip && pT && AskV.Length() > 0.1f && !A.m_bOneShot && A.m_StillFor >= 0.3f
+                            && std::hypot(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z) < 0.6f)
+                        {   const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1);
+                            const float d = std::remainder(std::atan2(AskV.m_X, AskV.m_Z) - std::atan2(Fw.m_X, Fw.m_Z), 6.2831853f);
+                            if (std::fabs(d) > 1.047f)     // (v2: from 60 deg - the 90 deg clips for 60-135, the 180s past 135)
+                            {   static const bool s_Flip = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_FLIP"); return e && *e == '1'; }();     // (which yaw sign is 'left')
+                                const bool bLeft = (d > 0) != s_Flip; const int k = (std::fabs(d) > 2.356f ? 2 : 0) + (bLeft ? 0 : 1);
+                                A.m_ClipName = s_Names[std::size_t(k)]; A.m_bOneShot = true; A.m_RequestHash = 0;
+                                std::printf("[TurnInPlace] %s (asked %.0f deg)%c", s_Names[std::size_t(k)].c_str(), d * 57.29578f, 10); A.m_StillFor = 0; }
+                        }
+                    }
+                    bool bClipTurns = false;
+                    {   // (CLIP TURN, item 201, Tomas 02:13 UTC+8 'if we have a 180 turn there should be little blending needed... a 180 with a 180 animation'): the
+                        //  playing clip's own root turn turns the body (the turn clips turned in place while orient-to-movement turned the body a second
+                        //  time, blended); while the clip turns faster than 30 deg/s the procedural orient waits. XLION_ANIM_CLIP_TURN=0: off
+                        static const bool s_ClipTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_CLIP_TURN"); return !(e && *e == '0'); }();
+                        const std::uint64_t Pk = A.m_Package.empty() ? 0 : A.m_Package.m_Instance.m_Value;
+                        auto* pPk = s_ClipTurn && Pk ? static_cast<xanim_package::anim_package*>(xlioncore::resources::GetResource(anim_package_type_guid_v.m_Value, Pk)) : nullptr;
+                        if (pPk && pT && A.m_Clip >= 0 && A.m_Clip < int(pPk->getClips().size()) && A.m_SpaceB < 0)
+                        {   if (A.m_RTClip == A.m_Clip && A.m_RTMirror == A.m_bMirror && A.m_Time >= A.m_RTTime && A.m_RTTime >= 0 && pGame->m_Time.m_DeltaTime > 0)
+                            {   float d = xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_Time) - xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_RTTime); if (A.m_bMirror) d = -d;
+                                if (std::fabs(d) < 1.0f && std::fabs(d) / pGame->m_Time.m_DeltaTime > 0.5236f)
+                                {   bClipTurns = true; } }     // (v2, item 202: the root motion already turns the body by the clip's turn - applying it here too spun a 180 clip 360+ deg; only the procedural orient waits)
+                            A.m_RTClip = A.m_Clip; A.m_RTTime = A.m_Time; A.m_RTMirror = A.m_bMirror;
+                        }
+                    }
                     { static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 150.0f) * 0.01745329f; }();     // (default 150 deg/s since 2026-12-05, record 186: people turn at p90 104-148 deg/s (human truth, 35 CMU takes); 360 was 3x human; 0: off)
-                      if (pT && s_Rate > 0 && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
+                      if (pT && s_Rate > 0 && !bClipTurns && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
                       { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Cur = std::atan2(Fw.m_X, Fw.m_Z), Want = std::atan2(A.m_Move.m_X, A.m_Move.m_Z);
                         static const float s_RateIdle = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE_IDLE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();     // (item 176: from a stand the body turns at most this fast (deg/s; 0: as moving) - at 360 deg/s it out-turned its own turn steps; blended in under 1 m/s)
                         const float Sp = std::hypot(pCC->m_Velocity.m_X, pCC->m_Velocity.m_Z); float Rate = s_RateIdle > 0 ? s_RateIdle + (s_Rate - s_RateIdle) * std::clamp(Sp, 0.0f, 1.0f) : s_Rate;
@@ -757,6 +805,11 @@ namespace xlionrender
                     {   // (a clip with a "NoMatch" marker is an action, played on request - a kick, a dive - never a matching candidate: no entries)
                         static const std::uint32_t NoMatch = xstrtool::CRC32("NoMatch");
                         for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == NoMatch) Mc.m_Length = 0;
+                        {   // (item 202: the turn-in-place clips are actions too - picked by the TURN IN PLACE TRIGGER's state rule, as GAS's chooser does; in the
+                            //  search they won every stop (near-zero trajectory), turning her 90 deg as she stopped. XLION_ANIM_TIP_NOMATCH=0: they stay candidates)
+                            static const bool s_TipNoMatch = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_NOMATCH"); return !(e && *e == '0'); }();
+                            static const std::array<std::uint32_t, 7> s_Tip = { xstrtool::CRC32("TurnLeft90"), xstrtool::CRC32("TurnRight90"), xstrtool::CRC32("TurnLeft180"), xstrtool::CRC32("TurnRight180"), xstrtool::CRC32("Turn_Left90"), xstrtool::CRC32("Turn_Right90"), xstrtool::CRC32("Turn_180") };
+                            if (s_TipNoMatch && std::find(s_Tip.begin(), s_Tip.end(), Pkg.getClips()[std::size_t(c)].m_NameHash) != s_Tip.end()) Mc.m_Length = 0; }
                     }
                     Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, false, P, Scr); };
                     if (C.m_RootMotionMode != xanim_package::root_motion_mode::NONE) Mc.m_Root = [pPkg = &Pkg, c](float t) { return xanimation::RootMotionAt(*pPkg, c, t); };      // (none: the trajectory from the hips)
@@ -907,6 +960,7 @@ namespace xlionrender
                 }
                 else { A.m_Clip = St.m_Clip; A.m_Time = St.m_Time; A.m_SpaceB = -1; A.m_bMirror = false; }
                 A.m_bPlaying = true;
+                if (bLog) std::printf("[AnimMatchName] %08X%c", A.m_Clip >= 0 && A.m_Clip < int(Pkg.getClips().size()) ? Pkg.getClips()[std::size_t(A.m_Clip)].m_NameHash : 0u, 10);     // (item 202: which clip by name - the CRC32 of its compiled name)
                 if (bLog) std::printf("[AnimMatch] jump %d: clip %d at %.2f s -> clip %d at %.2f s%s\n", St.m_Jumps, FromClip, FromTime, St.m_Clip, St.m_Time
                                      , A.m_SpaceB >= 0 ? std::format(" (motion space: clip {} <-> {} at weight {:.2f})", A.m_Clip, A.m_SpaceB, A.m_SpaceW).c_str() : A.m_bMirror ? " (mirrored)" : "");      // (design item 6: the space and its coordinate inspectable)
             }
@@ -1540,6 +1594,11 @@ namespace xlionrender
                     //  by a real deeper crouch-walk clip - open item for Tomas)
                     static const float s_CrouchDrop = [] { const char* e = xlionrender::Env("XLION_ANIM_CROUCH_PELVIS"); return e && *e ? float(std::atof(e)) : 0.0f; }();
                     const float Want = std::clamp(std::min(St.m_PelvisWant, pAnim->m_bCarriedCrouched && s_CrouchDrop > 0 ? -s_CrouchDrop : 0.0f), -0.35f, 0.0f);
+                    {   // (SHOCK DIP, item 201, Tomas 02:13 UTC+8 'I would expect the character to take in the shock by moving down a bit'): the ground's
+                        //  horizontal jolt (CharacterController.GroundAccel) kicks the pelvis spring downward by XLION_ANIM_SHOCK_DIP x the ground's speed
+                        //  change - the knees give and come back. 0: off
+                        static const float s_Dip = [] { const char* e = xlionrender::Env("XLION_ANIM_SHOCK_DIP"); return e && *e ? float(std::atof(e)) : 0.5f; }();
+                        if (s_Dip > 0 && pAnim->m_bCarried) St.m_PelvisVel -= s_Dip * std::hypot(pAnim->m_GroundAccel.m_X, pAnim->m_GroundAccel.m_Z) * Dt; }
                     St.m_PelvisVel += (s_K * (Want - St.m_PelvisOff) - 2 * std::sqrt(s_K) * St.m_PelvisVel) * Dt; St.m_PelvisOff += St.m_PelvisVel * Dt;
                     St.m_PelvisOff = std::clamp(St.m_PelvisOff, -0.5f, 0.5f);
                     m_PelvisOff = St.m_PelvisOff;
