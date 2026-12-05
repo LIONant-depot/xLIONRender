@@ -2747,7 +2747,8 @@ namespace xlionrender
                         return H; };
                     const auto Hh = Smooth(Heel, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Heel + Up, Down), Heel)), Hb = Smooth(Ball, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Ball + Up, Down), Ball));
                     if (!Hh.m_bHit && !Hb.m_bHit) continue;     // (ponytail: no ground under it, no press relief either)
-                    const float Graw = std::max(Hh.m_bHit ? Hh.m_Point.m_Y : -1e9f, Hb.m_bHit ? Hb.m_Point.m_Y : -1e9f);
+                    static const int s_GrawMode = [] { const char* e = xlionrender::Env("XLION_ANIM_GRAW_MODE"); return e && *e ? std::atoi(e) : 0; }();     // (item 216, stair flips: 0 max of heel/ball; 1 the heel's when it hit; 2 their mean when both hit)
+                    const float Graw = s_GrawMode == 1 && Hh.m_bHit ? Hh.m_Point.m_Y : s_GrawMode == 2 && Hh.m_bHit && Hb.m_bHit ? 0.5f * (Hh.m_Point.m_Y + Hb.m_Point.m_Y) : std::max(Hh.m_bHit ? Hh.m_Point.m_Y : -1e9f, Hb.m_bHit ? Hb.m_Point.m_Y : -1e9f);
                     float G = Graw, Wd = std::clamp(1.0f - (std::min(Heel.m_Y, Ball.m_Y) - Floor) / (0.04f * Scale), 0.0f, 1.0f);
                     xmath::fvec3 AimShift(0, 0, 0);     // (LAND AIM: the foot moved along the facing onto one surface)
                     static const bool s_LandAimOn = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_AIM"); return !(e && *e == '0'); }();     // (ON by default, Tomas 2026-12-03 01:43Z; within the planner's LOD below)
