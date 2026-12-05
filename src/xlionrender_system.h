@@ -440,7 +440,14 @@ namespace xlionrender
                         {   if (A.m_RTClip == A.m_Clip && A.m_RTMirror == A.m_bMirror && A.m_Time >= A.m_RTTime && A.m_RTTime >= 0 && pGame->m_Time.m_DeltaTime > 0)
                             {   float d = xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_Time) - xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_RTTime); if (A.m_bMirror) d = -d;
                                 if (std::fabs(d) < 1.0f && std::fabs(d) / pGame->m_Time.m_DeltaTime > 0.5236f)
-                                {   bClipTurns = true; } }     // (v2, item 202: the root motion already turns the body by the clip's turn - applying it here too spun a 180 clip 360+ deg; only the procedural orient waits)
+                                {   // (v3, item 206, Tomas 04:11 UTC+8 'strange 360 spins'; turn_sense yaw_path: asked 90 deg, turned 200-280: a matched clip with its own turn
+                                    //  (a CMU take, a pivot) turned AGAINST the request and the orient waited for it. A clip turn toward the request leads; one away from
+                                    //  it is cancelled (its root motion's turn undone) and the orient keeps turning)
+                                    const xmath::fvec3 Rq = pLoco ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : A.m_Move;
+                                    const auto Fq = pT->m_Rotation * xmath::fvec3(0, 0, 1);
+                                    const float e = Rq.Length() > 0.1f ? std::remainder(std::atan2(Rq.m_X, Rq.m_Z) - std::atan2(Fq.m_X, Fq.m_Z), 6.2831853f) : 0.0f;
+                                    if (A.m_bOneShot || e * d >= 0 || std::fabs(e) < 0.1745f) bClipTurns = true;
+                                    else pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ -d }) * pT->m_Rotation).NormalizeCopy(); } }
                             A.m_RTClip = A.m_Clip; A.m_RTTime = A.m_Time; A.m_RTMirror = A.m_bMirror;
                         }
                     }
@@ -2600,7 +2607,7 @@ namespace xlionrender
                 // rate is that same acceleration). The turn sensor read chest roll against lateral acceleration at correlation ~0: none. The capsule's
                 // physics velocity, differentiated and smoothed (0.15 s), x XLION_ANIM_LEAN deg per m/s^2 (=k,max deg; 0: off), through a critically damped
                 // spring (0.12 s), shared over the SPINE bones (each turns its share; the chest gets the sum). Before the legs: the feet stay where they are
-                static const std::array<float, 2> s_Lean = [] { std::array<float, 2> v{ 2.5f, 8 }; if (const char* e = xlionrender::Env("XLION_ANIM_LEAN"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                static const std::array<float, 2> s_Lean = [] { std::array<float, 2> v{ 15.0f, 20 }; if (const char* e = xlionrender::Env("XLION_ANIM_LEAN"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
                 if (s_Lean[0] > 0 && pAnim && pAnim->m_bCarried && m_P1.count() == nB && m_P0.count() == nB)
                 {   auto& Ln = m_Lean[pAnim];
                     if (m_bPelvisMeasure)
