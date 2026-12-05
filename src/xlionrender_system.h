@@ -2945,8 +2945,13 @@ namespace xlionrender
                                     if (s_Always)
                                     {   const auto Hip = L2W.TransformPosition(W.m_P[Lg.m_Thigh]); const xmath::fvec3 Tg(Fe.m_GlueP.m_X, AnkW.m_Y, Fe.m_GlueP.m_Z);
                                         const float Str = (Tg - Hip).Length() / std::max(1e-3f, LegLen);
-                                        if (Str > 0.965f) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
-                                        if (Str > 1.05f) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
+                                        static const bool s_StepNotDrag = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_STEP"); return !(e && *e == '0'); }();     // (item 194, Tomas 00:20 'slides his feet a lot when you tap a direction': an over-stretched held foot STEPS to the clip's spot (a lift) instead of being dragged along the floor; the drag stays for when the other leg is stepping)
+                                        bool bOtherStep2 = false; for (std::size_t k2 = 0; k2 < 4; ++k2) if (k2 != l && m_FootEase[pAnim][k2].m_Step >= 0) bOtherStep2 = true;
+                                        if (s_StepNotDrag && Str > 0.965f && !bOtherStep2)
+                                        {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_bGlued = false; Fe.m_Step = 0; Fe.m_FromOff = Off; Fe.m_FromYaw = Wrap(Fe.m_GlueYawE - YawE);
+                                            const float Df = std::clamp(Off.Length() / (0.6f * LegLen), 0.05f, 1.0f); Fe.m_StepDur = 0.3f * (1.55f + (0.85f - 1.55f) * std::min(1.0f, Df * 2.0f)); }
+                                        else if (Str > 0.965f) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
+                                        if (Fe.m_bGlued && Str > 1.05f) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
                                     }
                                 }
                                 if (Fe.m_Step < 0 && Fe.m_bGlued)     // (after the drag above may have let it go)
