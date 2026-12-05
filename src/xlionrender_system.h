@@ -1230,7 +1230,7 @@ namespace xlionrender
         float                                                       m_TimeShift = 0;     // (R135: AnimatedWorlds samples this far from the clock)
         struct reflex_now { xmath::fvec3 m_Threat; float m_Weight = 0, m_WeightPrev = 0; xanimation::reflex_pose_params m_Params; };
         const reflex_now*                                           m_pReflex = nullptr;
-        struct foot_ease { xmath::fvec3 m_LastShift{ 0, 0, 0 };     /* (item 183: the held foot's offset from the clip's, last frame - the hips' centre of mass) */ bool m_bGlued = false; float m_Step = -1, m_StepDur = 0.3f, m_GlueYawE = 0, m_FromYaw = 0, m_RelW = 0, m_RelYaw = 0; xmath::fvec3 m_GlueP{ 0, 0, 0 }, m_FromOff{ 0, 0, 0 }, m_RelOff{ 0, 0, 0 };     /* (TURN GLUE, item 173) */
+        struct foot_ease { float m_LandPrev = 0, m_LandOff = 0; bool m_bLandInit = false;     /* (LAND FADE, item 214) */ xmath::fvec3 m_LastShift{ 0, 0, 0 };     /* (item 183: the held foot's offset from the clip's, last frame - the hips' centre of mass) */ bool m_bGlued = false; float m_Step = -1, m_StepDur = 0.3f, m_GlueYawE = 0, m_FromYaw = 0, m_RelW = 0, m_RelYaw = 0; xmath::fvec3 m_GlueP{ 0, 0, 0 }, m_FromOff{ 0, 0, 0 }, m_RelOff{ 0, 0, 0 };     /* (TURN GLUE, item 173) */
                            bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
                            float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
         std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
@@ -2843,6 +2843,20 @@ namespace xlionrender
                                                 else { if (pP == &m_P1) Fe.m_nReplan = 0; Gland = Fe.m_CommitG; }
                                             }
                                         }
+                                        {   // (LAND FADE, item 214; record 213: on stairs the swing's landing tread flipped from one frame's plan to the next for
+                                            //  ticks already planned - a riser (16-18 cm) in one physics tick, the stair pops. A change of the landing ground over 5 cm
+                                            //  becomes an offset that fades over XLION_ANIM_LAND_FADE s (0: off) instead of a jump; the commit (166) held the first
+                                            //  decision and stood on the wrong tread)
+                                            static const float s_Fade = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_FADE"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+                                            if (s_Fade > 0)
+                                            {   if (m_bPelvisMeasure && pP == &m_P1)
+                                                {   const float dt = std::clamp(m_FlDt, 0.0f, 0.05f);
+                                                    Fe.m_LandOff *= std::exp(-dt / s_Fade);
+                                                    if (Fe.m_bLandInit && std::fabs(Gland - Fe.m_LandPrev) > 0.05f * Scale) Fe.m_LandOff += Fe.m_LandPrev - Gland;
+                                                    Fe.m_LandPrev = Gland; Fe.m_bLandInit = true; }
+                                                Gland += Fe.m_LandOff;
+                                            }
+                                        }
                                         const float Lift = (tOther >= 0 && tOther < 0.5f * Len) ? std::max(0.0f, tOther - 0.1f) : 0.0f;     /* (the other foot's landing more than half a cycle ago is the NEXT one coming: this foot has not lifted yet - toe-off read as 1 s into the swing, the target jumped 63 % of the way to the landing, 2026-12-04) */     // (time since this foot left: ~0.1 s after the other landed)
                                         static const float s_UpLead = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_UP_LEAD"); return e && *e ? float(std::atof(e)) : 1.0f; }();     // (A/B 2026-12-04: a swing UP onto higher ground rises this much sooner - u x lead; 1: as before)
                                         static const bool s_UpStep = [] { const char* e = xlionrender::Env("XLION_ANIM_SWING_UP_STEP"); return e && *e == '1'; }();     // (A/B 2026-12-04 night: the up-lead only where the rise is a STEP - the ground halfway along the swing is near either end's height, not halfway as on a ramp (item 98: the lead helped steps, hurt ramp10))
@@ -2897,7 +2911,7 @@ namespace xlionrender
                     }
                     if (pAnim && m_bPelvisMeasure && pP == &m_P1)
                     {   auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];      // (the ground this foot stood on last while down: where its swing starts)
-                        if (Wd >= 0.5f) { Fe.m_Goff = Graw; Fe.m_bCommit = false; }     // (planted: the next lift-off commits a new landing, item 166)
+                        if (Wd >= 0.5f) { Fe.m_Goff = Graw; Fe.m_bCommit = false; Fe.m_bLandInit = false; Fe.m_LandOff = 0; }     // (planted: the next lift-off commits a new landing, item 166)
                         if (Wd >= 0.5f && !Fe.m_bPlantWas) pAnim->m_PlantAge = 0; Fe.m_bPlantWas = Wd >= 0.5f;     // (item 2: a foot came down - the step's end, where the matcher may change its plan)
                         if (s_LandAimOn) { if (Wd >= 0.5f && !Fe.m_bDownWas) { Fe.m_Aim = Fe.m_AimNext; Fe.m_AimGp = Fe.m_AimG; } if (Wd < 0.5f) Fe.m_Aim = xmath::fvec3(0, 0, 0); Fe.m_bDownWas = Wd >= 0.5f; } }
                     if (s_LandAimOn && s_SwingLand && pAnim && Wd >= 0.5f)
