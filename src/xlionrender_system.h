@@ -446,6 +446,13 @@ namespace xlionrender
                                 if (A.m_bOneShot && A.m_ClipName.rfind("Turn", 0) == 0 && A.m_Time > 0.4f && std::fabs(d) / pGame->m_Time.m_DeltaTime < 0.1745f
                                     && std::fabs(xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_Time) - xanimation::RootTurnAt(*pPk, A.m_Clip, 0)) > 0.85f * std::fabs(xanimation::RootTurnAt(*pPk, A.m_Clip, (float(std::max(1, pPk->getClips()[std::size_t(A.m_Clip)].m_nFrames - 1)) / float(std::max(1, pPk->getClips()[std::size_t(A.m_Clip)].m_FPS)))) - xanimation::RootTurnAt(*pPk, A.m_Clip, 0)))     // (item 208: the turn done (under 10 deg/s after 0.4 s): the clip's 1-2 s standing tail is not played - matching resumes)
                                 {   A.m_bOneShot = false; A.m_ClipName.clear(); A.m_RequestHash = 0; }
+                                // (IDLE NO TURN, item 218: turn_stand180 - standing with NO input the matcher played clips with their own root turn (two CMU
+                                //  'Motion' takes at the stop, then an 'Idle' that turns ~100 deg) and with no request the check below let them turn the
+                                //  body: 0 -> 146 deg with no key pressed. No request and no turn one-shot: the clip's turn is undone. XLION_ANIM_IDLE_NO_TURN=0: off)
+                                static const bool s_IdleNoTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_IDLE_NO_TURN"); return !(e && *e == '0'); }();
+                                const float AskLen = pLoco ? std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) : A.m_Move.Length();
+                                if (s_IdleNoTurn && !A.m_bOneShot && AskLen <= 0.1f && std::fabs(A.m_GroundW.m_Y) < 0.05f && std::fabs(d) < 1.0f)     /* (not on a spinning ground: turntable pops 5 -> 14 / 19 with it) */ pT->m_Rotation = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ -d }) * pT->m_Rotation).NormalizeCopy();
+                                else
                                 if (std::fabs(d) < 1.0f && std::fabs(d) / pGame->m_Time.m_DeltaTime > 0.5236f)
                                 {   // (v3, item 206, Tomas 04:11 UTC+8 'strange 360 spins'; turn_sense yaw_path: asked 90 deg, turned 200-280: a matched clip with its own turn
                                     //  (a CMU take, a pivot) turned AGAINST the request and the orient waited for it. A clip turn toward the request leads; one away from
