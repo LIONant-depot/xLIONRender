@@ -429,6 +429,10 @@ namespace xlionrender
                                 std::printf("[TurnInPlace] %s (asked %.0f deg)%c", s_Names[std::size_t(k)].c_str(), d * 57.29578f, 10); A.m_StillFor = 0; }
                         }
                     }
+                    {   // (TURN FIRST, item 208: a turn in place while the arcade capsule already walks the new way dragged her 1 m in 1.5 s - feet crazy. While a
+                        //  turn-in-place clip plays, the request to the controller is held at XLION_ANIM_TIP_MOVE x itself (0.15; 1: off) - she turns, then goes)
+                        static const float s_TipMove = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_MOVE"); return e && *e ? float(std::atof(e)) : 0.15f; }();
+                        if (pLoco && A.m_bOneShot && A.m_ClipName.rfind("Turn", 0) == 0 && s_TipMove < 1) pLoco->m_Move = pLoco->m_Move * s_TipMove; }
                     bool bClipTurns = false;
                     {   // (CLIP TURN, item 201, Tomas 02:13 UTC+8 'if we have a 180 turn there should be little blending needed... a 180 with a 180 animation'): the
                         //  playing clip's own root turn turns the body (the turn clips turned in place while orient-to-movement turned the body a second
@@ -439,6 +443,9 @@ namespace xlionrender
                         if (pPk && pT && A.m_Clip >= 0 && A.m_Clip < int(pPk->getClips().size()) && A.m_SpaceB < 0)
                         {   if (A.m_RTClip == A.m_Clip && A.m_RTMirror == A.m_bMirror && A.m_Time >= A.m_RTTime && A.m_RTTime >= 0 && pGame->m_Time.m_DeltaTime > 0)
                             {   float d = xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_Time) - xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_RTTime); if (A.m_bMirror) d = -d;
+                                if (A.m_bOneShot && A.m_ClipName.rfind("Turn", 0) == 0 && A.m_Time > 0.4f && std::fabs(d) / pGame->m_Time.m_DeltaTime < 0.1745f
+                                    && std::fabs(xanimation::RootTurnAt(*pPk, A.m_Clip, A.m_Time) - xanimation::RootTurnAt(*pPk, A.m_Clip, 0)) > 0.85f * std::fabs(xanimation::RootTurnAt(*pPk, A.m_Clip, (float(std::max(1, pPk->getClips()[std::size_t(A.m_Clip)].m_nFrames - 1)) / float(std::max(1, pPk->getClips()[std::size_t(A.m_Clip)].m_FPS)))) - xanimation::RootTurnAt(*pPk, A.m_Clip, 0)))     // (item 208: the turn done (under 10 deg/s after 0.4 s): the clip's 1-2 s standing tail is not played - matching resumes)
+                                {   A.m_bOneShot = false; A.m_ClipName.clear(); A.m_RequestHash = 0; }
                                 if (std::fabs(d) < 1.0f && std::fabs(d) / pGame->m_Time.m_DeltaTime > 0.5236f)
                                 {   // (v3, item 206, Tomas 04:11 UTC+8 'strange 360 spins'; turn_sense yaw_path: asked 90 deg, turned 200-280: a matched clip with its own turn
                                     //  (a CMU take, a pivot) turned AGAINST the request and the orient waited for it. A clip turn toward the request leads; one away from
@@ -1538,7 +1545,9 @@ namespace xlionrender
                         auto* pPkg = Pk ? static_cast<xanim_package::anim_package*>(xlioncore::resources::GetResource(anim_package_type_guid_v.m_Value, Pk)) : nullptr;
                         if (pPkg && pAnim->m_Clip >= 0 && pAnim->m_Clip < int(pPkg->getClips().size()))
                         {   auto D = xanimation::RootMotionDelta(*pPkg, pAnim->m_Clip, St.m_RClipT, pAnim->m_Time); D.m_Y = 0;
-                            if (D.Length() < 0.5f) { Clip = St.m_E.m_Q * (D * St.m_Scale); Clip.m_Y = 0; bClip = true; } }
+                            if (D.Length() < 0.5f) { Clip = St.m_E.m_Q * (D * St.m_Scale); Clip.m_Y = 0; bClip = true; }
+                            if (pAnim->m_bOneShot && pAnim->m_ClipName.rfind("Turn", 0) == 0) Clip = xmath::fvec3(0, 0, 0);     // (item 208: the turn-in-place clips' 'root motion' is the pelvis sway - 0.2 m/s for 2.7 s (the pack's own root does not move): a turn in place does not travel)
+                        }
                     }
                     if (St.m_bRO)
                     {   // (v2, Tomas 2026-12-06 00:20 UTC+8 'the moving platform... whenever the platform stops': the platform's own carry is not the
