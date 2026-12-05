@@ -429,6 +429,22 @@ namespace xlionrender
                                 std::printf("[TurnInPlace] %s (asked %.0f deg)%c", s_Names[std::size_t(k)].c_str(), d * 57.29578f, 10); A.m_StillFor = 0; }
                         }
                     }
+                    {   // STOP TRIGGER (item 219, Tomas 00:45 UTC+8 'when the user stops pressing the key the character should stop moving its feet as soon as
+                        //  possible'; tools/stop_slide_split.py: a walk that went straight to Idle slid its feet 17-28 cm (12-15 cm in the TARGET), one that
+                        //  the matcher sent through a stop take 2 cm. GAS picks its stop by a STATE rule too): the request released while moving forward
+                        //  (> 0.8 m/s, within 45 deg of the facing) -> WalkForwardStop, or RunForwardStop over 2.5 m/s, as a one-shot. XLION_ANIM_STOP_TRIGGER=1: on
+                        static const bool s_Stop = [] { const char* e = xlionrender::Env("XLION_ANIM_STOP_TRIGGER"); return e && *e == '1'; }();
+                        const xmath::fvec3 AskS = pLoco ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : xmath::fvec3(0, 0, 0);
+                        const bool bAsk = AskS.Length() > 0.1f;
+                        if (s_Stop && bAsk && A.m_bOneShot && A.m_ClipName.find("Stop") != std::string::npos) { A.m_bOneShot = false; A.m_ClipName.clear(); A.m_RequestHash = 0; }     // (asked again: the stop gives way)
+                        if (s_Stop && pT && pLoco && !bAsk && A.m_bAskWas && !A.m_bOneShot)
+                        {   const xmath::fvec3 Vg(pCC->m_Velocity.m_X - pCC->m_GroundVelocity.m_X, 0, pCC->m_Velocity.m_Z - pCC->m_GroundVelocity.m_Z); const float Sp = Vg.Length();
+                            const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1);
+                            if (Sp > 0.8f && (Vg.m_X * Fw.m_X + Vg.m_Z * Fw.m_Z) > 0.7071f * Sp)
+                            {   static const std::array<std::string, 2> s_StopNames = [] { std::array<std::string, 2> v{ "WalkForwardStop", "RunForwardStop" }; if (const char* e = xlionrender::Env("XLION_ANIM_STOP_CLIPS"); e && *e) { std::string s(e); const auto c = s.find(','); v[0] = s.substr(0, c); if (c != std::string::npos) v[1] = s.substr(c + 1); } return v; }();     // (XLION_ANIM_STOP_CLIPS=walk,run)
+                                A.m_ClipName = Sp > 2.5f ? s_StopNames[1] : s_StopNames[0]; A.m_bOneShot = true; A.m_RequestHash = 0;
+                                std::printf("[StopTrigger] %s (%.2f m/s)%c", A.m_ClipName.c_str(), Sp, 10); } }
+                        A.m_bAskWas = bAsk; }
                     {   // (TURN FIRST, item 208: a turn in place while the arcade capsule already walks the new way dragged her 1 m in 1.5 s - feet crazy. While a
                         //  turn-in-place clip plays, the request to the controller is held at XLION_ANIM_TIP_MOVE x itself (0.15; 1: off) - she turns, then goes)
                         static const float s_TipMove = [] { const char* e = xlionrender::Env("XLION_ANIM_TIP_MOVE"); return e && *e ? float(std::atof(e)) : 0.15f; }();

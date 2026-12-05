@@ -616,6 +616,7 @@ namespace xlionrender
         xmath::fvec3        m_GroundV{}, m_GroundW{}, m_GroundC{};
         xmath::fvec3        m_GroundAccel{};     // (runtime, item 201: the ground's horizontal jolt - the shock dip)     // (runtime, item 178: the carrier's ground - its centre's velocity, its spin, its centre: a held foot rides it)
         float               m_StillFor = 0;     // (runtime, item 202: seconds stood still with no move request)
+        bool                m_bAskWas = false;  // (runtime, item 219: a move request last frame - the stop trigger fires on its release)
         float               m_RTTime = -1; int m_RTClip = -1; bool m_RTMirror = false;     // (runtime, item 201: the clip time the clip's own turn was last taken at)
         xmath::fvec3        m_CarrierPos{};     // (runtime, roadmap item 1: the capsule's world position - the plan's origin)
         float               m_TurnAsk = 0, m_TurnAskAge = 0;     // (runtime, item 179: the asked heading and how long it has been asked - a brief tap does not turn the body)
