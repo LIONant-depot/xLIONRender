@@ -3106,10 +3106,11 @@ namespace xlionrender
                                         const float ClipStr = (AnkW - Hip).Length() / std::max(1e-3f, LegLen), Lim = std::max(0.965f, ClipStr + 0.03f), Rel = std::max(1.05f, ClipStr + 0.1f);     // (item 200: against the CLIP's own leg reach - a standing clip's straight leg is ~0.97 already: the 0.965 rule stepped it in place 5 times in 2 s, forever)
                                         static const bool s_StepNotDrag = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_STEP"); return !(e && *e == '0'); }();     // (item 194, Tomas 00:20 'slides his feet a lot when you tap a direction': an over-stretched held foot STEPS to the clip's spot (a lift) instead of being dragged along the floor; the drag stays for when the other leg is stepping)
                                         bool bOtherStep2 = false; for (std::size_t k2 = 0; k2 < 4; ++k2) if (k2 != l && m_FootEase[pAnim][k2].m_Step >= 0) bOtherStep2 = true;
+                                        static const bool s_NoDrag = [] { const char* e = xlionrender::Env("XLION_ANIM_GLUE_NODRAG"); return e && *e == '1'; }();     // (item 220: stops - glued feet dragged 18-50 cm a stop; =1: hold, the stretch release below still lets go)
                                         if (s_StepNotDrag && Str > Lim && !bOtherStep2)
                                         {   const xmath::fvec3 Off(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_bGlued = false; Fe.m_Step = 0; Fe.m_FromOff = Off; Fe.m_FromYaw = Wrap(Fe.m_GlueYawE - YawE);
                                             const float Df = std::clamp(Off.Length() / (0.6f * LegLen), 0.05f, 1.0f); Fe.m_StepDur = 0.3f * (1.55f + (0.85f - 1.55f) * std::min(1.0f, Df * 2.0f)); }
-                                        else if (Str > Lim) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
+                                        else if (Str > Lim && !s_NoDrag) { const float k = std::min(1.0f, dt * 14.0f); Fe.m_GlueP = Fe.m_GlueP + xmath::fvec3(AnkW.m_X - Fe.m_GlueP.m_X, 0, AnkW.m_Z - Fe.m_GlueP.m_Z) * k; }
                                         if (Fe.m_bGlued && Str > Rel) { Fe.m_bGlued = false; Fe.m_RelW = 1; Fe.m_RelOff = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z); Fe.m_RelYaw = Wrap(Fe.m_GlueYawE - YawE); }
                                     }
                                 }
@@ -3137,6 +3138,8 @@ namespace xlionrender
                                 GlueShift = xmath::fvec3(Fe.m_GlueP.m_X - AnkW.m_X, 0, Fe.m_GlueP.m_Z - AnkW.m_Z) * wT; }
                             else if (Fe.m_RelW > 0) { const float w = Fe.m_RelW * Fe.m_RelW * (3.0f - 2.0f * Fe.m_RelW); GlueShift = Fe.m_RelOff * w; GlueYaw = Fe.m_RelYaw * w; }
                             if (m_bPelvisMeasure && pP == &m_P1) Fe.m_LastShift = Fe.m_Step < 0 && Fe.m_bGlued ? GlueShift : xmath::fvec3(0, 0, 0);
+                            { static const bool s_GT = [] { const char* e = xlionrender::Env("XLION_GLUE_TRACE"); return e && *e == '1'; }();     // (item 220: the glue's state per leg on the frame's own pose)
+                              if (s_GT && m_bPelvisMeasure && pP == &m_P1) std::printf("[Glue] %zu %d %.2f %.2f %.2f %.3f %.3f %.3f %.3f" "\n", l, int(Fe.m_bGlued), Fe.m_Step, Fe.m_RelW, Wd, AnkW.m_X, AnkW.m_Z, GlueShift.m_X, GlueShift.m_Z); }
                             if (GlueYaw != 0) FootW = (xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ GlueYaw }) * FootW).NormalizeCopy();
                         }
                     }
