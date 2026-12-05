@@ -1133,6 +1133,7 @@ namespace xlionrender
             xmath::fvec3                                     m_PinPrev{}; bool m_bPinPrev = false;
             std::vector<xanimation::rigid>                   m_W1Frame;
             xmath::fvec3                                     m_EPrev{}; bool m_bEPrev = false;
+            xmath::fvec3 m_ROff{ 0, 0, 0 }, m_RCapPrev{ 0, 0, 0 }; float m_RClipT = 0; int m_RClip = -1; bool m_bRO = false;     // (ROOT OFFSET, roadmap item 2)
             std::vector<std::array<xmath::fvec3, 3>>         m_StepB, m_StepT;              // (R218 step meter: per body its last three step positions and the targets those steps were given)
             std::vector<xmath::fvec3>                        m_StepTgtSet;                  // (the targets set for the coming step)
             std::uint64_t                                    m_nStepAcc = 0, m_nStepShake = 0, m_nStepShake5 = 0; double m_StepAccSum = 0; float m_StepAccMax = 0; std::array<xmath::fvec3, 2> m_KneeAx{}, m_KneeLong{}; int m_KneeN = 0; int m_StepAccBone = -1; float m_StepAccAge = 0; std::array<std::uint32_t, 20> m_StepShakeHist{}; std::array<std::uint32_t, 64> m_ShakeBone{}, m_ShakeBoneC{}, m_TgtJolt{};     // (step time 3: the capsule's frame last frame)                     // (R218 step time: the last frame's animated pose, unrewound)     // (PuppetMaster pin: the hips target last frame - the animation's velocity)                    // (each foot's eased hold weight)     // (gate 4b: per leg, the toe body's contact points in the toe bone's frame - box bottom corners r 0, spheres)     // (gate 4a: per leg, the foot body's other colliding round shapes - sole spheres, capsule ends - centre in the foot bone's frame, radius)
@@ -1463,7 +1464,31 @@ namespace xlionrender
 
             auto& St = m_State[Ent.m_Value];
             St.m_Age += pGame->m_Time.m_DeltaTime;
-            if (pParent) St.m_E = WorldFrame(T, pParent, St.m_Scale);       // (a child: the animation is played where its parent carries it now)
+            if (pParent) { St.m_E = WorldFrame(T, pParent, St.m_Scale);       // (a child: the animation is played where its parent carries it now)
+            {   // ROOT OFFSET (locomotion roadmap item 2, R228 'GAS way': the capsule stays arcade-fast; the body follows the CLIP's root motion and lags
+                // the capsule, the gap decaying with a half-life and capped - Unreal OffsetRootBone. Record 191: a start reached speed in 0.45 s (human
+                // 1.1-1.4 s) because the hips were held to the capsule, so no start or stop clip could play. XLION_ANIM_ROOT_OFFSET=half-life s,cap m (0: off)
+                static const std::array<float, 2> s_RO = [] { std::array<float, 2> v{ 0.3f, 0.3f }; if (const char* e = xlionrender::Env("XLION_ANIM_ROOT_OFFSET"); e && *e) std::sscanf(e, "%f,%f", &v[0], &v[1]); return v; }();
+                if (s_RO[0] > 0 && pParent && pAnim && pAnim->m_bCarried && pGame->m_Time.m_DeltaTime > 0)
+                {   const float dt = pGame->m_Time.m_DeltaTime; const auto Cap = St.m_E.m_P;
+                    xmath::fvec3 Clip(0, 0, 0); bool bClip = false;
+                    if (St.m_bRO && pAnim->m_Clip == St.m_RClip && pAnim->m_Time >= St.m_RClipT && pAnim->m_bRootMotion)
+                    {   const std::uint64_t Pk = pAnim->m_Package.empty() ? 0 : pAnim->m_Package.m_Instance.m_Value;
+                        auto* pPkg = Pk ? static_cast<xanim_package::anim_package*>(xlioncore::resources::GetResource(anim_package_type_guid_v.m_Value, Pk)) : nullptr;
+                        if (pPkg && pAnim->m_Clip >= 0 && pAnim->m_Clip < int(pPkg->getClips().size()))
+                        {   auto D = xanimation::RootMotionDelta(*pPkg, pAnim->m_Clip, St.m_RClipT, pAnim->m_Time); D.m_Y = 0;
+                            if (D.Length() < 0.5f) { Clip = St.m_E.m_Q * (D * St.m_Scale); Clip.m_Y = 0; bClip = true; } }
+                    }
+                    if (St.m_bRO)
+                    {   const auto CapD = Cap - St.m_RCapPrev;
+                        St.m_ROff = St.m_ROff + (bClip ? Clip : xmath::fvec3(CapD.m_X, 0, CapD.m_Z)) - xmath::fvec3(CapD.m_X, 0, CapD.m_Z);
+                        St.m_ROff = St.m_ROff * std::exp(-0.69314718f * dt / s_RO[0]);
+                        const float L = St.m_ROff.Length(); if (L > s_RO[1]) St.m_ROff = St.m_ROff * (s_RO[1] / L);
+                    }
+                    St.m_bRO = true; St.m_RCapPrev = Cap; St.m_RClip = pAnim->m_Clip; St.m_RClipT = pAnim->m_Time;
+                    St.m_E.m_P = Cap + St.m_ROff;
+                }
+            } }
             else if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide) && R.m_bSupported) St.m_E = xanimation::rigid{ T.m_Position, T.m_Rotation };     // (locomotion gate 3: the capsule leads too - Collide moves the root by the clip's root motion, no IK)     // (R211: the hips are held to the animation - it walks on by its root motion and the bodies follow it there)
             else if (pAnim && pAnim->m_bCollide && !R.m_bSupported && pAnim->m_bPlaying && pAnim->m_bRootMotion)
             {   // GHOST FRAME (2026-12-03 night; PuppetMaster's target character): with the hips NOT held the body moves the entity, so the animation needs
