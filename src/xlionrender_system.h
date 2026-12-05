@@ -1480,13 +1480,17 @@ namespace xlionrender
                             if (D.Length() < 0.5f) { Clip = St.m_E.m_Q * (D * St.m_Scale); Clip.m_Y = 0; bClip = true; } }
                     }
                     if (St.m_bRO)
-                    {   const auto CapD = Cap - St.m_RCapPrev;
+                    {   // (v2, Tomas 2026-12-06 00:20 UTC+8 'the moving platform... whenever the platform stops': the platform's own carry is not the
+                        //  body's walk - the capsule's travel WITH its ground passes straight through; only what it walks against the ground is offset)
+                        const auto Gv = pAnim->m_GroundV + pAnim->m_GroundW.Cross(Cap - pAnim->m_GroundC);
+                        const auto CapD = (Cap - St.m_RCapPrev) - xmath::fvec3(Gv.m_X, 0, Gv.m_Z) * dt;
                         St.m_ROff = St.m_ROff + (bClip ? Clip : xmath::fvec3(CapD.m_X, 0, CapD.m_Z)) - xmath::fvec3(CapD.m_X, 0, CapD.m_Z);
                         St.m_ROff = St.m_ROff * std::exp(-0.69314718f * dt / s_RO[0]);
                         const float L = St.m_ROff.Length(); if (L > s_RO[1]) St.m_ROff = St.m_ROff * (s_RO[1] / L);
                     }
                     St.m_bRO = true; St.m_RCapPrev = Cap; St.m_RClip = pAnim->m_Clip; St.m_RClipT = pAnim->m_Time;
                     St.m_E.m_P = Cap + St.m_ROff;
+                    { static const bool s_Dbg = [] { const char* e = xlionrender::Env("XLION_ROOT_OFFSET_TRACE"); return e && *e == '1'; }(); if (s_Dbg) std::printf("[RootOffset] t %.3f off %.3f %.3f cap %.3f %.3f gv %.3f %.3f%c", St.m_Age, St.m_ROff.m_X, St.m_ROff.m_Z, Cap.m_X, Cap.m_Z, pAnim->m_GroundV.m_X, pAnim->m_GroundV.m_Z, 10); }
                 }
             } }
             else if (pAnim && (pAnim->m_bFullBodyIK || pAnim->m_bCollide) && R.m_bSupported) St.m_E = xanimation::rigid{ T.m_Position, T.m_Rotation };     // (locomotion gate 3: the capsule leads too - Collide moves the root by the clip's root motion, no IK)     // (R211: the hips are held to the animation - it walks on by its root motion and the bodies follow it there)
