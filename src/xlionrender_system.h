@@ -2569,26 +2569,30 @@ namespace xlionrender
             // jump (a new clip, or a new time in it) its targets popped 20-95 cm in one physics step (the target cap's log: 150-300 clips a lane) while
             // the drawn pose eases in over 0.3 s. The same hand-over here: at a jump, the offset from the pose the ragdoll was given to the new one, per
             // bone (rotation and position), fading out over XLION_ANIM_TARGET_INERT s (smootherstep; 0: off) - the targets never jump.
-            {   static const float s_Inert = [] { const char* e = xlionrender::Env("XLION_ANIM_TARGET_INERT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+            {   static const float s_Inert = [] { const char* e = xlionrender::Env("XLION_ANIM_TARGET_INERT"); return e && *e ? float(std::atof(e)) : 0.3f; }();     // (ON, 0.3 s, since 2026-12-06 record 203: target pops on flat 68 -> 8 a minute, buzz 45 -> 7-9)
                 if (s_Inert > 0 && pAnim && m_P1.count() == nB && m_P0.count() == nB)
                 {   auto& In = m_TargetInert[pAnim];
                     const auto Now = std::chrono::steady_clock::now();
-                    const bool bJump = In.m_Last.count() == nB && (pAnim->m_Clip != In.m_Clip || pAnim->m_MatchJumps != In.m_Jumps || pAnim->m_bMirror != In.m_bMirror);
+                    // (v2, item 203: the jump is measured on the frame's OWN pose only (m_bPelvisMeasure) - the 16 step poses of a frame each overwrote m_Last, so
+                    //  the offset was taken against a pose 16 ticks ahead; and each call fades by its own sample time (now + m_TimeShift), not the wall clock)
+                    const bool bMain = m_bPelvisMeasure;
+                    const bool bJump = bMain && In.m_Last.count() == nB && (pAnim->m_Clip != In.m_Clip || pAnim->m_MatchJumps != In.m_Jumps || pAnim->m_bMirror != In.m_bMirror);
                     if (bJump)
                     {   In.m_OffQ.resize(std::size_t(nB)); In.m_OffP.resize(std::size_t(nB));
                         for (int i = 0; i < nB; ++i) { In.m_OffQ[std::size_t(i)] = (In.m_Last.m_Rotation[std::size_t(i)] * m_P1.m_Rotation[std::size_t(i)].ConjugateCopy()).NormalizeSafeCopy(); In.m_OffP[std::size_t(i)] = In.m_Last.m_Position[std::size_t(i)] - m_P1.m_Position[std::size_t(i)]; }
                         In.m_At = Now; In.m_bActive = true; ++In.m_nJumps;
                     }
-                    In.m_Clip = pAnim->m_Clip; In.m_Jumps = pAnim->m_MatchJumps; In.m_bMirror = pAnim->m_bMirror;
+                    if (bMain) { In.m_Clip = pAnim->m_Clip; In.m_Jumps = pAnim->m_MatchJumps; In.m_bMirror = pAnim->m_bMirror; }
                     if (In.m_bActive)
-                    {   const float u = std::min(1.0f, std::chrono::duration<float>(Now - In.m_At).count() / s_Inert), w = 1.0f - u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);
-                        if (u >= 1.0f) In.m_bActive = false;
+                    {   const float Tsamp = std::chrono::duration<float>(Now - In.m_At).count() + m_TimeShift / std::max(0.05f, pAnim->m_Speed);
+                        const float u = std::clamp(Tsamp / s_Inert, 0.0f, 1.0f), w = 1.0f - u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);
+                        if (bMain && std::chrono::duration<float>(Now - In.m_At).count() >= s_Inert) In.m_bActive = false;
                         else for (auto* pP : { &m_P0, &m_P1 })
                             for (int i = 0; i < nB; ++i)
                             {   pP->m_Rotation[std::size_t(i)] = (xmath::fquat::fromIdentity().Slerp(In.m_OffQ[std::size_t(i)], w) * pP->m_Rotation[std::size_t(i)]).NormalizeSafeCopy();
                                 pP->m_Position[std::size_t(i)] = pP->m_Position[std::size_t(i)] + In.m_OffP[std::size_t(i)] * w; }
                     }
-                    In.m_Last = m_P1;
+                    if (bMain) In.m_Last = m_P1;
                 }
             }
             {   // LEAN (Tomas 2026-12-05 01:04 UTC+8 'have the needed leanings... probably procedural'; record item 174; iStep's move leaning, Legs Animator's
