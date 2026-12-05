@@ -1234,6 +1234,9 @@ namespace xlionrender
                            bool m_bPlantWas = false;     /* (item 2: planted last frame) */ float m_CommitG = 0; bool m_bCommit = false; int m_nReplan = 0;     /* (COMMIT, item 166: the landing ground decided at lift-off) */
                            float m_Gf = 0, m_Gv = 0, m_Wf = 0, m_Wv = 0, m_dG = 0, m_Gp = 0, m_Goff = 0, m_AimG = 0, m_AimGp = 0; xmath::fvec3 m_AimNext{ 0, 0, 0 }, m_Aim{ 0, 0, 0 }; bool m_bInit = false, m_bPlanted = false, m_bDownWas = true; float m_PlanG1 = 0, m_PlanG0 = 0; bool m_bPlan1 = false, m_bPlan0 = false; };     // (2026-12-03 night: per character, per leg - the eased ground height and sole-flat weight)
         std::unordered_map<const animation*, std::array<foot_ease, 4>> m_FootEase;
+        struct graw_memo { int m_Clip = -1; bool m_bP1 = false; float m_T = 0, m_G = 0, m_X = 0, m_Z = 0; int m_Seen = 0; };
+        std::unordered_map<const animation*, int> m_GrawMemoFrame;
+        std::unordered_map<const animation*, std::array<std::vector<graw_memo>, 4>> m_GrawMemo;     // (item 217: each planned sample's ground, by anim time)
         struct com_state { xmath::fvec3 m_Off{ 0, 0, 0 }, m_V{ 0, 0, 0 }; };     // (HIPS OVER THE FEET, item 183)
         std::unordered_map<const animation*, com_state> m_Com;
         struct lean_state { xmath::fvec3 m_V{ 0, 0, 0 }, m_A{ 0, 0, 0 }; float m_P = 0, m_R = 0, m_Pv = 0, m_Rv = 0; bool m_bInit = false; };     // (LEAN, item 174)
@@ -2748,7 +2751,26 @@ namespace xlionrender
                     const auto Hh = Smooth(Heel, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Heel + Up, Down), Heel)), Hb = Smooth(Ball, Walk(xlioncore::physics::CastGroundClosest(getGameMgr(), Ball + Up, Down), Ball));
                     if (!Hh.m_bHit && !Hb.m_bHit) continue;     // (ponytail: no ground under it, no press relief either)
                     static const int s_GrawMode = [] { const char* e = xlionrender::Env("XLION_ANIM_GRAW_MODE"); return e && *e ? std::atoi(e) : 0; }();     // (item 216, stair flips: 0 max of heel/ball; 1 the heel's when it hit; 2 their mean when both hit)
-                    const float Graw = s_GrawMode == 1 && Hh.m_bHit ? Hh.m_Point.m_Y : s_GrawMode == 2 && Hh.m_bHit && Hb.m_bHit ? 0.5f * (Hh.m_Point.m_Y + Hb.m_Point.m_Y) : std::max(Hh.m_bHit ? Hh.m_Point.m_Y : -1e9f, Hb.m_bHit ? Hb.m_Point.m_Y : -1e9f);
+                    float Graw = s_GrawMode == 1 && Hh.m_bHit ? Hh.m_Point.m_Y : s_GrawMode == 2 && Hh.m_bHit && Hb.m_bHit ? 0.5f * (Hh.m_Point.m_Y + Hb.m_Point.m_Y) : std::max(Hh.m_bHit ? Hh.m_Point.m_Y : -1e9f, Hb.m_bHit ? Hb.m_Point.m_Y : -1e9f);
+                    int MemoState = -1;     // (the GRAW MEMO's answer for the trace: 0 hit, 1 moved, 2 miss)
+                    {   // (GRAW MEMO, item 217: tools/leg_sample_flips.py - the stair flips were the ground HIT itself (249 of 249), the sample's heel moved
+                        //  under 1 cm and its ball ray crossed a tread edge. A sample of the same anim time as one an earlier frame planned keeps that
+                        //  ground unless the foot moved more than XLION_ANIM_GRAW_MEMO cm (0: off): once planned, a tick stays on its tread)
+                        static const float s_Memo = [] { const char* e = xlionrender::Env("XLION_ANIM_GRAW_MEMO"); return e && *e ? float(std::atof(e)) * 0.01f : 0.0f; }();     // (cm the planned heel may drift before its ground is cast again; 0: off)
+                        if (s_Memo > 0 && pAnim && Graw > -1e8f)
+                        {   auto& V = m_GrawMemo[pAnim][std::min<std::size_t>(l, 3)]; const float Tk = pAnim->m_Time + m_TimeShift;
+                            if (m_bPelvisMeasure && pP == &m_P1)     // (pruned on the frame's own pose only: the samples move m_Time themselves)
+                            {   int& Fr = m_GrawMemoFrame[pAnim]; if (l == 0) ++Fr;
+                                V.erase(std::remove_if(V.begin(), V.end(), [&](const graw_memo& M) { return M.m_Seen < Fr - 8; }), V.end()); }
+                            if (V.size() >= 4096) V.clear();
+                            graw_memo* pM = nullptr; float Best = 0.001f; for (auto& M : V) if (M.m_Clip == pAnim->m_Clip && M.m_bP1 == (pP == &m_P1) && std::fabs(M.m_T - Tk) < Best) { pM = &M; Best = std::fabs(M.m_T - Tk); }
+                            { static int s_N[3] = {}; ++s_N[pM ? (std::hypot(Heel.m_X - pM->m_X, Heel.m_Z - pM->m_Z) < s_Memo * Scale ? 0 : 1) : 2]; if ((s_N[0] + s_N[1] + s_N[2]) % 20000 == 0) std::printf("[GrawMemo] hit %d moved %d miss %d size %zu anim %p" "\n", s_N[0], s_N[1], s_N[2], V.size(), (const void*)pAnim); }
+                            MemoState = pM ? (std::hypot(Heel.m_X - pM->m_X, Heel.m_Z - pM->m_Z) < s_Memo * Scale ? 0 : 1) : 2;
+                            if (pM && std::hypot(Heel.m_X - pM->m_X, Heel.m_Z - pM->m_Z) < s_Memo * Scale) { Graw = pM->m_G; pM->m_Seen = m_GrawMemoFrame[pAnim]; }
+                            else if (pM) { pM->m_Seen = m_GrawMemoFrame[pAnim]; pM->m_G = Graw; pM->m_X = Heel.m_X; pM->m_Z = Heel.m_Z; }
+                            else V.push_back({ pAnim->m_Clip, pP == &m_P1, Tk, Graw, Heel.m_X, Heel.m_Z, m_GrawMemoFrame[pAnim] });
+                        }
+                    }
                     float G = Graw, Wd = std::clamp(1.0f - (std::min(Heel.m_Y, Ball.m_Y) - Floor) / (0.04f * Scale), 0.0f, 1.0f);
                     xmath::fvec3 AimShift(0, 0, 0);     // (LAND AIM: the foot moved along the facing onto one surface)
                     static const bool s_LandAimOn = [] { const char* e = xlionrender::Env("XLION_ANIM_LAND_AIM"); return !(e && *e == '0'); }();     // (ON by default, Tomas 2026-12-03 01:43Z; within the planner's LOD below)
@@ -2922,7 +2944,15 @@ namespace xlionrender
                         if (s_LandAimOn) { if (Wd >= 0.5f && !Fe.m_bDownWas) { Fe.m_Aim = Fe.m_AimNext; Fe.m_AimGp = Fe.m_AimG; } if (Wd < 0.5f) Fe.m_Aim = xmath::fvec3(0, 0, 0); Fe.m_bDownWas = Wd >= 0.5f; } }
                     if (s_LandAimOn && s_SwingLand && pAnim && Wd >= 0.5f)
                     {   const auto& Fe = m_FootEase[pAnim][std::min<std::size_t>(l, 3)];     // (the stance keeps the aimed plant: its shift and that surface's height)
+                        // (AIM AHEAD, item 217: a planned sample (not this frame's own pose) whose foot is already down while the foot is still in the air
+                        //  NOW stood on the old state (no aim) and switched to the aimed tread on the real landing frame - a riser flip for ticks already
+                        //  planned. XLION_ANIM_AIM_AHEAD=1: such a sample takes the planned landing (AimNext, AimG))
+                        static const bool s_AimAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_AIM_AHEAD"); return e && *e == '1'; }();
+                        if (s_AimAhead && !(m_bPelvisMeasure && pP == &m_P1) && !Fe.m_bDownWas) { if (Fe.m_AimNext.LengthSq() > 0) { AimShift = Fe.m_AimNext * wPlan; G = Graw + wPlan * (Fe.m_AimG - Graw); } }
+                        else
                         if (Fe.m_Aim.LengthSq() > 0) { AimShift = Fe.m_Aim * wPlan; G = Graw + wPlan * (Fe.m_AimGp - Graw); } }
+                    { static const bool s_LegT = [] { const char* e = xlionrender::Env("XLION_LEG_SAMPLE_TRACE"); return e && *e == '1'; }();     // (item 217: every sample's per-leg ground decision; tools/leg_sample_flips.py)
+                      if (s_LegT && pAnim) { const auto& Fq = m_FootEase[pAnim][std::min<std::size_t>(l, 3)]; std::printf("[LegS] %d %.4f %zu %d %d %.2f %.4f %.4f %.4f %.4f %.4f %.4f %d" "\n", pAnim->m_Clip, pAnim->m_Time + m_TimeShift, l, int(m_bPelvisMeasure && pP == &m_P1), int(pP == &m_P1), Wd, Graw, G, AimShift.m_X, AimShift.m_Z, Heel.m_X, Heel.m_Z, int(Fq.m_bDownWas) + 10 * MemoState); } }
                     static const float s_HoldRelease = [] { const char* e = xlionrender::Env("XLION_ANIM_PLANT_HOLD_RELEASE"); return e && *e ? float(std::atof(e)) : 0.03f; }();     // (m)
                     static const bool s_PlantHold = [] { const char* e = xlionrender::Env("XLION_ANIM_PLANT_HOLD"); return e && *e == '1'; }();
                     if (s_PlantHold && pAnim)
