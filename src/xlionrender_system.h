@@ -395,7 +395,7 @@ namespace xlionrender
                     // ORIENT TO MOVEMENT (Unreal CharacterMovement bOrientRotationToMovement, RotationRate; 2026-12-04: with walk/run clips in 8 ways the matcher
                     // played Run_Back for 'go back' - nothing turned the body, our root motion carries no turn and the short turn clips never enter the search):
                     // the carried character turns toward where it goes at XLION_ANIM_TURN_RATE deg/s (0: off - the clips' own way, as before)
-                    { static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();
+                    { static const float s_Rate = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE"); return (e && *e ? float(std::atof(e)) : 150.0f) * 0.01745329f; }();     // (default 150 deg/s since 2026-12-05, record 186: people turn at p90 104-148 deg/s (human truth, 35 CMU takes); 360 was 3x human; 0: off)
                       if (pT && s_Rate > 0 && A.m_Move.Length() > 0.1f && pGame->m_Time.m_DeltaTime > 0)
                       { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Cur = std::atan2(Fw.m_X, Fw.m_Z), Want = std::atan2(A.m_Move.m_X, A.m_Move.m_Z);
                         static const float s_RateIdle = [] { const char* e = xlionrender::Env("XLION_ANIM_TURN_RATE_IDLE"); return (e && *e ? float(std::atof(e)) : 0.0f) * 0.01745329f; }();     // (item 176: from a stand the body turns at most this fast (deg/s; 0: as moving) - at 360 deg/s it out-turned its own turn steps; blended in under 1 m/s)
