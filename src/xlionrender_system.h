@@ -1594,7 +1594,10 @@ namespace xlionrender
                 }
             }
             struct pelvis_scope { float& r; ~pelvis_scope() { r = 0; } } PelvisScope{ m_PelvisOff };
-            if (pAnim && pAnim->m_bCollide && !pAnim->m_bFullBodyIK && !pParent)
+            // (item 215: the stair pops - the capsule that carries her steps a riser in one tick, and this block was skipped for every carried
+            //  character (!pParent), so the whole pose jumped with it. XLION_ANIM_PELVIS_CARRIED=1: the pelvis spring runs for a carried one too)
+            static const bool s_PelCar = [] { const char* e = xlionrender::Env("XLION_ANIM_PELVIS_CARRIED"); return e && *e == '1'; }();
+            if (pAnim && pAnim->m_bCollide && !pAnim->m_bFullBodyIK && (!pParent || (s_PelCar && pAnim->m_bCarried)))
             {   // PELVIS (2026-12-03 night; Unreal FootPlacement's pelvis offset and CharacterMovement's mesh smoothing): a capsule step up or down moves
                 // the floor at once - the whole pose stays where it was (offset by the jump) and eases back; and while a down foot's ground is lower
                 // than the capsule's floor (one foot still on the floor below a step), the pelvis goes down so that leg reaches it. A critically damped
@@ -1618,6 +1621,8 @@ namespace xlionrender
                     St.m_PelvisVel += (s_K * (Want - St.m_PelvisOff) - 2 * std::sqrt(s_K) * St.m_PelvisVel) * Dt; St.m_PelvisOff += St.m_PelvisVel * Dt;
                     St.m_PelvisOff = std::clamp(St.m_PelvisOff, -0.5f, 0.5f);
                     m_PelvisOff = St.m_PelvisOff;
+                    { static const bool s_FT = [] { const char* e = xlionrender::Env("XLION_STEP_LIST_TRACE"); return e && *e == '1'; }();     // (item 215: the shared per-frame state next to each [StepList])
+                      if (s_FT) std::printf("[Floor] %.4f %.4f %.4f %.4f" "\n", St.m_E.m_P.m_Y, St.m_PelvisOff, St.m_PelvisWant, St.m_E.m_P.m_Y + St.m_PelvisOff); if (s_FT) std::fflush(stdout); }
                 }
             }
             {   // STAGGER (Manager 2026-12-04 07:27Z, record item 137): the thrown props' impulse her bodies took, its horizontal part x XLION_RAGDOLL_HIT_STAGGER
