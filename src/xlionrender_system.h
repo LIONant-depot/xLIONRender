@@ -168,8 +168,14 @@ namespace xlionrender
             if (!Q.empty() && Now < Q.back().m_T) Q.clear();        // (a new Play)
             if (!D.m_Query.empty())
             {
-                const auto P = A.m_bHasLastWorld ? A.m_LastWorld : pT ? pT->m_Position : xmath::fvec3(0, 0, 0);
-                const auto F = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1);
+                auto P = pT ? pT->m_Position : xmath::fvec3(0, 0, 0); auto F = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1);
+                bool bParentT = false;      // (a character under a mover: the parent's transform carries it - one level, what these rigs use)
+                if (pParent && hasComponents<xlioncore::transform>(pParent->m_Value))
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { P = PT.m_Position + PT.m_Rotation * (P * PT.m_Scale.m_X); F = PT.m_Rotation * F; bParentT = true; });
+                if (A.m_bHasLastWorld) P = A.m_LastWorld;
+                if (Q.empty())
+                    std::printf("[AnimIssue] recording entity %016llX: parent %s, transform from %s, mover %s\n", (unsigned long long)Ent.m_Value, pParent ? std::format("{:016X}", pParent->m_Value.m_Value).c_str() : "none",
+                                bParentT ? "the parent" : "its own", pParent && hasComponents<xlioncore::physics::character_controller>(pParent->m_Value) ? "the parent's controller" : hasComponents<xlioncore::physics::character_controller>(Ent) ? "its own controller" : "none");
                 std::string X = std::format(",\"pos\":[{:.4f},{:.4f},{:.4f}],\"yaw_deg\":{:.2f}", P.m_X, P.m_Y, P.m_Z, std::atan2(F.m_X, F.m_Z) * 57.29578f);
                 const auto Pred = [&](const xlioncore::physics::character_controller& C)
                 {
