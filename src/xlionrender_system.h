@@ -1181,6 +1181,20 @@ namespace xlionrender
 
             auto& St = m_State[Ent.m_Value];
             St.m_Age += pGame->m_Time.m_DeltaTime;
+            {   // R237 live rhythm channels: the Rhythms bones (by name, in its skeleton) to LIONCore; their state back for the Rhythm sensor
+                std::vector<std::string> Names;
+                for (std::size_t a = 0; a <= R.m_Rhythms.size();) { auto b = R.m_Rhythms.find(',', a); if (b == std::string::npos) b = R.m_Rhythms.size(); auto N = R.m_Rhythms.substr(a, b - a); while (!N.empty() && N.front() == ' ') N.erase(0, 1); while (!N.empty() && N.back() == ' ') N.pop_back(); if (!N.empty()) Names.push_back(N); a = b + 1; }
+                if (Names != R.m_RhythmNames || std::ranges::any_of(R.m_RhythmBones, [](int b) { return b < 0; }))     // (unresolved: retried, the skeleton may load late)
+                {
+                    using namespace xlioncore::resources;
+                    auto* pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value));
+                    auto* pSkel = pGeom ? static_cast<const xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr;
+                    std::vector<int> Bones; for (auto& N : Names) Bones.push_back(pSkel ? pSkel->findBoneIndex(xstrtool::CRC32(N)) : -2);     // (-2: no skeleton yet)
+                    if (Names != R.m_RhythmNames || Bones != R.m_RhythmBones) xlioncore::physics::RagdollRhythm(*R.m_pRuntime, Bones);
+                    R.m_RhythmNames = Names; R.m_RhythmBones = std::move(Bones);
+                }
+                R.m_RhythmNow.resize(R.m_RhythmNames.size()); xlioncore::physics::RagdollRhythmState(*R.m_pRuntime, R.m_RhythmNow);
+            }
             if (pParent) St.m_E = WorldFrame(T, pParent, St.m_Scale);       // (a child: the animation is played where its parent carries it now)
             if (bHit)       // (the impulse: LIONCore applies it right before the next step, once per event id - its ledger)
             {

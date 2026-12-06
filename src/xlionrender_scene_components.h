@@ -791,6 +791,12 @@ namespace xlionrender
         float                           m_NvSurprise = 0, m_NvPain = 0, m_NvFall = 0, m_NvDrop = 0;
         const char*                     m_pNvBody  = "none";        // the whole-body reflex running (nervous reflex_names_v)
         const char*                     m_pNvLimbs = "none";        // the limbs' reflex running
+        // R237 live rhythm channels: the bones whose bodies pace the character (its feet, paws); their state copied each frame for the sensor
+        // ponytail: declared here until the Locomotion controller runs in game - then its subject's Rhythms feed RagdollRhythm instead
+        std::string                     m_Rhythms;
+        std::vector<std::string>        m_RhythmNames;              // (runtime: the channels running, by bone name)
+        std::vector<xlioncore::physics::rhythm_state> m_RhythmNow;   // (runtime)
+        std::vector<int>                m_RhythmBones;              // (runtime: each name's bone in the skeleton; -1: not found)
 
         XPROPERTY_DEF
         ( "Ragdoll", ragdoll
@@ -835,6 +841,20 @@ namespace xlionrender
                   : O.m_bReaction ? "Reacting" : "Physical";
             }, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>
             , member_help<"While the game runs, what the body is doing, for gameplay: Animated, Reacting (a hit, it will return), Falling, Down (fallen and still), Getting up (its get-up clip), Physical (active otherwise: limp or tracking)">>
+        , obj_member<"Rhythms", &ragdoll::m_Rhythms, member_help<"While Active: the bones whose bodies pace the character (a foot, a paw), comma separated: LFoot,RFoot. Their touch-downs are found live on the physical body, the same way the Locomotion editor finds them in clips">>
+        , obj_member<"Rhythm", +[](ragdoll& O, bool bRead, std::string& V)
+            {
+                if (!bRead) return;
+                V.clear();
+                for (std::size_t i = 0; i < O.m_RhythmNow.size() && i < O.m_RhythmNames.size(); ++i)
+                {
+                    const auto& S = O.m_RhythmNow[i];
+                    V += (V.empty() ? "" : " | ") + O.m_RhythmNames[i] + (i < O.m_RhythmBones.size() && O.m_RhythmBones[i] < 0 ? (O.m_RhythmBones[i] == -2 ? ": no skeleton" : ": no such bone") : !S.m_bBody ? ": no body" : S.m_Phase < 0 ? std::format(": {} down, no step yet", S.m_nDowns)
+                       : std::format(": phase {:.2f}, step {:.2f} s, {} down, last {:.2f} s ago", S.m_Phase, S.m_Period, S.m_nDowns, S.m_SinceDown));
+                }
+                if (V.empty()) V = O.m_bActive ? "(no Rhythms)" : "(not active)";
+            }, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>
+            , member_help<"While Active: each rhythm channel now - its phase (0 at a touch-down, towards 1 at the next), the last step's length, how many touch-downs">>
         , obj_member<"Nerves", +[](ragdoll& O, bool bRead, std::string& V) { if (bRead) V = std::format("surprise {:.2f} pain {:.2f} | body: {} | limbs: {} (falling {:.1f} m/s, hips {:.0f} % down)", O.m_NvSurprise, O.m_NvPain, O.m_pNvBody, O.m_pNvLimbs, O.m_NvFall, 100 * O.m_NvDrop); }
             , member_flags<flags::SHOW_READONLY>, member_help<"While the game runs: the nervous system now - its drives, the reflex the whole body runs (the hit reaction) and the one the limbs run (catch fall), with what the limbs perceive">>
         )
