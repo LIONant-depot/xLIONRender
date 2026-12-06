@@ -67,6 +67,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <filesystem>
 
 namespace xlionrender
 {
@@ -156,6 +157,43 @@ namespace xlionrender
         struct match_db { std::vector<xanimation::matching_clip> m_Clips; xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
                           int m_nPkg = -1, m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
                           std::vector<int> m_MirSrc, m_MirOf; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
+        // The decision sensor in the game: each character's last 20 s of motion-matching searches (the record DecideMatching fills, the wish,
+        // where it was, its mover's look-ahead); MarkIssue writes them as JSON lines (xanimation::DecisionJson), the bench's own format.
+        struct decision_rec { double m_T; xanimation::matching_decision m_D; xanimation::matching_wish m_W; std::string m_Extra; };
+        std::unordered_map<std::uint64_t, std::deque<decision_rec>> m_Decisions;
+        void RecordDecision(const xecs::component::entity& Ent, animation& A, const xanimation::matching_db& Db, xanimation::matching_decision& D, const xanimation::matching_wish& W,
+                            const xlioncore::transform* pT, const xecs::component::parent* pParent, double Now) noexcept
+        {
+            auto& Q = m_Decisions[Ent.m_Value];
+            if (!Q.empty() && Now < Q.back().m_T) Q.clear();        // (a new Play)
+            if (!D.m_Query.empty())
+            {
+                const auto P = A.m_bHasLastWorld ? A.m_LastWorld : pT ? pT->m_Position : xmath::fvec3(0, 0, 0);
+                const auto F = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1);
+                std::string X = std::format(",\"pos\":[{:.4f},{:.4f},{:.4f}],\"yaw_deg\":{:.2f}", P.m_X, P.m_Y, P.m_Z, std::atan2(F.m_X, F.m_Z) * 57.29578f);
+                const auto Pred = [&](const xlioncore::physics::character_controller& C)
+                {
+                    X += std::format(",\"pred\":[{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f}],\"pred_err10\":{:.4f}", C.m_Predict02.m_X, C.m_Predict02.m_Z, C.m_Predict04.m_X, C.m_Predict04.m_Z,
+                                     C.m_Predict06.m_X, C.m_Predict06.m_Z, C.m_Predict10.m_X, C.m_Predict10.m_Z, C.m_PredictError10);
+                };
+                if (pParent && hasComponents<xlioncore::physics::character_controller>(pParent->m_Value)) (void)findEntity(pParent->m_Value, Pred);
+                else if (hasComponents<xlioncore::physics::character_controller>(Ent)) (void)findEntity(Ent, Pred);
+                Q.push_back({ Now, std::move(D), W, std::move(X) });
+                while (Now - Q.front().m_T > 20.0) Q.pop_front();
+            }
+            if (!A.m_bMarkIssue) return;
+            A.m_bMarkIssue = false;
+            std::error_code E; const auto Dir = std::filesystem::path(getGameMgr().m_SceneMgr.m_ProjectPath) / "Cache" / "Temp" / "AnimIssues"; std::filesystem::create_directories(Dir, E);
+            const auto Path = Dir / std::format("anim_{:016X}_{:.1f}s.decisions.jsonl", Ent.m_Value, Now);
+            if (FILE* f = std::fopen(Path.string().c_str(), "w"))
+            {
+                for (const auto& R : Q) std::fprintf(f, "%s\n", xanimation::DecisionJson(float(R.m_T), R.m_D, R.m_W, Db, R.m_Extra).c_str());
+                std::fclose(f);
+                A.m_IssueFile = Path.string();
+                std::printf("[AnimIssue] %zu searches (%.1f s) written to %s\n", Q.size(), Q.empty() ? 0.0 : Q.back().m_T - Q.front().m_T, A.m_IssueFile.c_str());
+            }
+            else std::printf("[AnimIssue] could not write %s\n", Path.string().c_str());
+        }
         std::unordered_map<const xanim_package::anim_package*, match_db> m_Match;                      // K4: one database per package (ponytail: a reloaded package at the same address keeps its old database until the editor restarts)
 
         void operator()( const xecs::component::entity& Ent, animation& A, const skinned_mesh* pSkin, xlioncore::transform* pT, const xecs::component::parent* pParent ) noexcept
@@ -457,7 +495,7 @@ namespace xlionrender
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
-            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT);     // (an action requested as a one-shot plays out; matching resumes after)
+            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent);     // (an action requested as a one-shot plays out; matching resumes after)
             if (A.m_bFootIK && pT && pSkin) GroundFeet(A, *pSkin, *pT, *pPkg, Length);
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
@@ -519,7 +557,7 @@ namespace xlionrender
         // Motion matching (K4): the package's database (every clip, built the first time), a search every 0.1 s with the wish from Move (in the
         // character's frame: the skeleton's rest forward is its +Z), a jump sets Clip and Time (and counts: the renderer eases it in).
         // ponytail: the wish keeps the rest's facing (no root rotation in our root motion yet); the velocity now is the last Move asked
-        void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT) noexcept
+        void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT, const xecs::component::entity& Ent, const xecs::component::parent* pParent) noexcept
         {
             using namespace xlioncore::resources;
             auto* pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value));
@@ -638,7 +676,10 @@ namespace xlionrender
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
-            const bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, xanimation::PredictWish(WishNow, Wish, YawAsked), 0, Pm);
+            const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked);
+            xanimation::matching_decision Dec;
+            const bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, PW, 0, Pm, nullptr, &Dec);
+            RecordDecision(Ent, A, M.m_Db, Dec, PW, pT, pParent, pGame->m_Time.m_Time);
             if (St.m_Since == 0) ++m_Searches;
             if (bJumped)
             {
