@@ -108,6 +108,21 @@ namespace xlionrender
                 if (La > 0 && Lb > 0 && xanimation::SampleClip(S, *pPkg, m_pOverlayAnim->m_SpaceB, std::fmod(Time / La * Lb + m_pOverlayAnim->m_SpaceOff + 2 * Lb, Lb), bMirror, Pb, m_AnimScratch))
                 { xanimation::Blend(m_AnimPose, Pb, m_pOverlayAnim->m_SpaceW, Mix); m_AnimPose = Mix; }
             }
+            if (bClip && m_pOverlayAnim && m_pOverlayAnim->m_nMix && m_pOverlayAnim->m_Clip == iClip && m_pOverlayAnim->m_Time == Time)
+            {   // a blend space of the Locomotion's States: its other clips at the same phase, mixed in by their weights (a running weighted mean)
+                const auto& Ca = pPkg->getClips()[std::size_t(iClip)]; const float La = Ca.m_FPS > 0 ? float(Ca.m_nFrames) / float(Ca.m_FPS) : 0.0f;
+                float wAcc = 1; for (int k = 0; k < m_pOverlayAnim->m_nMix; ++k) wAcc -= m_pOverlayAnim->m_MixW[std::size_t(k)];
+                wAcc = std::max(0.0f, wAcc);
+                thread_local xanimation::pose Pb, Mix;
+                for (int k = 0; k < m_pOverlayAnim->m_nMix && La > 0; ++k)
+                {
+                    const int c = m_pOverlayAnim->m_MixClip[std::size_t(k)]; const float w = m_pOverlayAnim->m_MixW[std::size_t(k)];
+                    if (c < 0 || c >= int(pPkg->getClips().size()) || w <= 0) continue;
+                    const auto& Cb = pPkg->getClips()[std::size_t(c)]; const float Lb = Cb.m_FPS > 0 ? float(Cb.m_nFrames) / float(Cb.m_FPS) : 0.0f;
+                    if (Lb > 0 && xanimation::SampleClip(S, *pPkg, c, std::fmod(std::fmod(Time, La) / La * Lb, Lb), bMirror, Pb, m_AnimScratch))
+                    { wAcc += w; xanimation::Blend(m_AnimPose, Pb, w / wAcc, Mix); m_AnimPose = Mix; }
+                }
+            }
             if (Entity == 0) { xanimation::ComputeBoneWorlds(S.view(), bClip ? m_AnimPose : S.m_Rest, Out); m_pAnimUsed = bClip ? &m_AnimPose : &S.m_Rest; return; }
             if (!bClip) m_AnimPose = S.m_Rest;
             Transition(Entity, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, &Skel, BlendTime, m_AnimPose);

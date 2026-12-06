@@ -604,6 +604,10 @@ namespace xlionrender
         std::string         m_ClipName;             // a request by name (K1 play): set it and the clip of that name plays (Clip follows); empty: Clip by index
         xrsc::locomotion_controller m_States = {};  // Locomotion States: a Locomotion whose decision table picks the clip (its inputs from the Locomotion component)
         std::string         m_StatesNow;            // (runtime: the active state, its time and exit, the last switch and why; not saved)
+        std::array<std::int16_t, 8> m_MixClip{};    // (runtime, States' blend space: more clips blended with Clip at the same phase; Clip's weight is 1 - theirs; not saved)
+        std::array<float, 8> m_MixW{};
+        std::uint8_t        m_nMix      = 0;
+        float               m_MixLength = 0;        // (the blend's cycle length: Clip's clock runs at Clip's length / this)
         bool                m_bOneShot  = false;    // the requested clip plays once, then the one before it comes back (where it was), both eased in
         bool                m_bFinished = false;    // a one-shot ended THIS frame (the request's result: a game system reads it after the Animation system)
         std::uint32_t       m_RequestHash = 0;      // (the request resolved last; not saved)

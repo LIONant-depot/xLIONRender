@@ -52,6 +52,7 @@
 #include "dependencies/xAnimation/source/motion/xanimation_recovery.h"
 #include "xlionrender_recovery_vs.h"
 #include "dependencies/xAnimation/source/motion/xanimation_distance_match.h"
+#include "dependencies/xAnimation/source/blend/xanimation_blend_space.h"
 #include "dependencies/xAnimation/source/physical/xanimation_get_up.h"
 #include "dependencies/xAnimation/source/motion/xanimation_reflex_pose.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // CastRayClosest (the feet's ground, K3)
@@ -201,20 +202,43 @@ namespace xlionrender
             else std::printf("[AnimIssue] could not write %s\n", Path.string().c_str());
         }
         // Locomotion States in game (the Locomotion editor's decisions, the same table): per entity its table read from the compiled
-        // Locomotion (states.txt), the runtime, the inputs' last snapshot
+        // Locomotion (states.txt), the runtime of its path (sub-states: one level per nested table), the inputs' last snapshot
         struct states_run
         {
             const xlocomotion::controller*  m_pRes = nullptr;
             xlocomotion::states             m_S;
-            xanimation::state::runtime      m_R;
+            xanimation::state::machine      m_R;
             xanimation::state::snapshot     m_Snap;
             std::uint64_t                   m_Tick = 0;
             float                           m_LastTime = 0; double m_GameTime = -1;
             std::string                     m_Last, m_Why;      // the last switch said in words; a table that could not be read
+            std::string                     m_Mix;              // a blend space's weights in words (the sensor)
         };
         std::unordered_map<std::uint64_t, states_run> m_States;
 
-        void RunStates(const xecs::component::entity& Ent, animation& A, const xlioncore::locomotion* pLoco, float Dt, double Now) noexcept
+        // A blend space state: Clip = its first point's clip, the other points mixed in by their weights at the inputs now (the renderer
+        // samples them at Clip's phase; the clock runs at the blend's cycle length)
+        static void StatesMix(animation& A, const xlocomotion::state_play& P, const xanimation::state::snapshot& Snap, const xanim_package::anim_package* pPkg, std::string& Words) noexcept
+        {
+            A.m_nMix = 0; A.m_MixLength = 0; Words.clear();
+            if (P.m_AxisX < 0 || P.m_Points.empty() || !pPkg) return;
+            std::vector<xanimation::blend_space::point> Pt; for (auto& Q : P.m_Points) Pt.push_back({ Q.m_X, Q.m_Y });
+            const auto V = [&](int i) { return i >= 0 && i < int(Snap.m_Values.size()) ? Snap.m_Values[std::size_t(i)] : 0.0f; };
+            std::vector<float> W(Pt.size()); xanimation::blend_space::Weights(Pt, { V(P.m_AxisX), V(P.m_AxisY) }, W);
+            const auto Len = [&](int c) { if (c < 0) return 0.0f; const auto& C = pPkg->getClips()[std::size_t(c)]; return C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f; };
+            const int c0 = pPkg->findClipIndex(xstrtool::CRC32(P.m_Points[0].m_Clip));
+            A.m_MixLength = W[0] * Len(c0);
+            for (std::size_t k = 1; k < W.size(); ++k)
+            {
+                if (W[k] < 1e-3f) continue;
+                const int c = pPkg->findClipIndex(xstrtool::CRC32(P.m_Points[k].m_Clip)); if (c < 0) continue;
+                if (A.m_nMix == A.m_MixClip.size()) break;      // ponytail: 8 clips mixed at once (a 9-point grid gives at most 4)
+                A.m_MixClip[A.m_nMix] = std::int16_t(c); A.m_MixW[A.m_nMix] = W[k]; ++A.m_nMix; A.m_MixLength += W[k] * Len(c);
+            }
+            for (std::size_t k = 0; k < W.size(); ++k) if (W[k] >= 1e-3f) Words += std::format("{}{} {:.0f}%", Words.empty() ? "" : ", ", P.m_Points[k].m_Clip, W[k] * 100);
+        }
+
+        void RunStates(const xecs::component::entity& Ent, animation& A, const xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, float Dt, double Now) noexcept
         {
             auto* pC = static_cast<const xlocomotion::controller*>(xlioncore::resources::GetResource(xrsc::locomotion_controller_type_guid_v.m_Value, A.m_States.m_Instance.m_Value));
             if (!pC) { A.m_StatesNow = "(the Locomotion is not loaded)"; return; }
@@ -223,7 +247,7 @@ namespace xlionrender
             bool bEnter = false;
             if (Now < Run.m_GameTime) Run.m_pRes = nullptr;     // (Play again: the game's clock started over)
             Run.m_GameTime = Now;
-            if (Run.m_pRes != pC)          // (new or recompiled: read its table, start in its initial state)
+            if (Run.m_pRes != pC)          // (new or recompiled: read its table, start in its initial path)
             {
                 Run = {}; Run.m_pRes = pC; Run.m_GameTime = Now; std::string Txt;
                 if (!pC->Read(xlocomotion::states_file_v, Txt)) Run.m_Why = "the Locomotion has no states (compile it again?)";
@@ -232,38 +256,45 @@ namespace xlionrender
             }
             if (!Run.m_Why.empty()) { A.m_StatesNow = Run.m_Why; return; }
             const auto& T = Run.m_S.m_Table;
-            // a named exit opens on its clip event (fired last update); one waiting for a rhythm channel opens at its clip's end until the
-            // channels run in game (ponytail: live channels feed it then - RagdollRhythm)
-            if (const int a = T.Find(Run.m_R.m_Active); a >= 0 && T.m_States[std::size_t(a)].m_Exit == st::exit_kind::named)
+            // a named exit opens on its clip event (fired last update) - at any level of the path; one waiting for a rhythm channel opens at its
+            // clip's end until the channels run in game (ponytail: live channels feed it then - RagdollRhythm)
+            for (std::size_t k = 0; k < Run.m_R.m_Levels.size(); ++k)
             {
-                const auto& P = Run.m_S.m_Play[std::size_t(a)];
+                const auto* pL = Run.m_R.Level(T, k); const int a = pL ? pL->Find(Run.m_R.m_Levels[k].m_Active) : -1;
+                if (a < 0 || pL->m_States[std::size_t(a)].m_Exit != st::exit_kind::named) continue;
+                const auto* pP = Run.m_S.Play(pL->m_States[std::size_t(a)].m_Id);
                 bool bOpen = false;
-                if (P.m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == P.m_ExitEvent; }
+                if (pP && pP->m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == pP->m_ExitEvent; }
                 else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;
-                if (bOpen) Run.m_R.Signal(T, T.m_States[std::size_t(a)].m_ExitMarker);
+                if (bOpen) Run.m_R.m_Levels[k].Signal(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
             }
             Run.m_LastTime = A.m_Time;
             for (std::size_t i = 0; i < T.m_Inputs.size(); ++i) { const float* p = pLoco ? pLoco->Find(T.m_Inputs[i].m_Name) : nullptr; Run.m_Snap.m_Values[i] = p ? *p : T.m_Inputs[i].m_Default; }
-            const auto Before = Run.m_R.m_Active;
+            const auto Before = Run.m_R.Leaf(); const auto PathBefore = Run.m_R.Path(T);
             const auto D = Run.m_R.Decide(T, Run.m_Snap, ++Run.m_Tick);
-            Run.m_R.Advance(T, Dt); Run.m_Snap.Next();
-            const auto Name = [&](std::uint32_t Id) { const int i = T.Find(Id); return i < 0 ? std::string("-") : T.m_States[std::size_t(i)].m_Name; };
-            if (D.m_After != Before || bEnter)
+            Run.m_R.Advance(T, Dt);
+            const auto Leaf = Run.m_R.Leaf();
+            const auto* pPlay = Run.m_S.Play(Leaf);
+            if (Leaf != Before || bEnter)
             {
-                const int s = T.Find(D.m_After);
-                if (s >= 0)
+                if (pPlay)
                 {
-                    const auto& P = Run.m_S.m_Play[std::size_t(s)];
-                    if (!P.m_Clip.empty()) { A.m_ClipName = P.m_Clip; A.m_RequestHash = 0; A.m_RequestStart = 0; A.m_bOneShot = false; A.m_bLoop = P.m_bLoop; A.m_bPlaying = true; }
-                    A.m_BlendTime = bEnter ? 0 : P.m_BlendIn; Run.m_R.m_BlendLeft = A.m_BlendTime;     // (the table's "wait" reads it)
+                    const std::string& Clip = pPlay->m_AxisX >= 0 && !pPlay->m_Points.empty() ? pPlay->m_Points[0].m_Clip : pPlay->m_Clip;
+                    if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = 0; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
+                    A.m_BlendTime = bEnter ? 0 : pPlay->m_BlendIn; Run.m_R.SetBlend(A.m_BlendTime);     // (the table's "wait" reads it)
                     // ponytail: Start "in step" / "pose matched" start the clip at 0 in game until the rhythm channels and pose match run here
                 }
-                Run.m_Last = bEnter ? std::format("started in {}", Name(D.m_After)) : std::format("{} -> {} ({})", Name(Before), Name(D.m_After), st::ReasonName(D.m_Reason));
+                const auto& Last = D.empty() ? st::decision_trace{} : D.back();
+                Run.m_Last = bEnter ? std::format("started in {}", Run.m_R.Path(T)) : std::format("{} -> {} ({})", PathBefore, Run.m_R.Path(T), st::ReasonName(Last.m_Reason));
                 std::printf("[LocoStates] entity 0x%llX: %s\n", (unsigned long long)Ent.m_Value, Run.m_Last.c_str()); std::fflush(stdout);
             }
-            A.m_StatesNow = std::format("{} {:.2f} s, exit {}{}; last: {}", Name(Run.m_R.m_Active), Run.m_R.m_TimeInState, Run.m_R.m_bExitOpen ? "open" : "closed",
-                                        D.m_Reason == st::reason::wait_blend ? " (a switch waits for the blend)" : "", Run.m_Last);
-            if (pLoco) const_cast<xlioncore::locomotion*>(pLoco)->m_State = Name(Run.m_R.m_Active);
+            if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix); else { A.m_nMix = 0; Run.m_Mix.clear(); }
+            Run.m_Snap.Next();
+            const auto& L = Run.m_R.m_Levels.back();
+            const bool bWait = std::any_of(D.begin(), D.end(), [](auto& X) { return X.m_Reason == st::reason::wait_blend; });
+            A.m_StatesNow = std::format("{} {:.2f} s, exit {}{}{}; last: {}", Run.m_R.Path(T), L.m_TimeInState, Run.m_R.ExitOpen(0) ? "open" : "closed",
+                                        bWait ? " (a switch waits for the blend)" : "", Run.m_Mix.empty() ? std::string{} : " [" + Run.m_Mix + "]", Run.m_Last);
+            if (pLoco) const_cast<xlioncore::locomotion*>(pLoco)->m_State = Run.m_R.Path(T);
         }
 
         std::unordered_map<const xanim_package::anim_package*, match_db> m_Match;                      // K4: one database per package (ponytail: a reloaded package at the same address keeps its old database until the editor restarts)
@@ -274,15 +305,16 @@ namespace xlionrender
             xlioncore::locomotion* pLoco = nullptr;             // (G0: the game's Locomotion, on this entity or its parent: it says where to go, its feet's velocity goes back)
             if (hasComponents<xlioncore::locomotion>(Ent)) (void)findEntity(Ent, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });      // (findEntity asserts the entity has them)
             if (!pLoco && pParent && hasComponents<xlioncore::locomotion>(pParent->m_Value)) (void)findEntity(pParent->m_Value, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });
-            if (pGame && !A.m_States.empty()) RunStates(Ent, A, pLoco, pGame->m_Time.m_DeltaTime, pGame->m_Time.m_Time);     // (before the events are cleared: a named exit reads last update's)
-            A.m_nFired = 0; A.m_bFinished = false;              // this frame's events and result only
-            A.m_WarpStride = 1; A.m_WarpAngle = 0;              // (and its warping) A.m_RootVelocity = xmath::fvec3(0, 0, 0);
-            if (pGame == nullptr) return;
             using namespace xlioncore::resources;
             std::uint64_t Pkg = A.m_Package.m_Instance.m_Value;
             if (Pkg == 0 && pSkin && !pSkin->m_Geom.empty())
                 if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value))) Pkg = pGeom->getAnimationRef().m_Instance.m_Value;
             auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
+            if (pGame && !A.m_States.empty()) RunStates(Ent, A, pLoco, pPkg, pGame->m_Time.m_DeltaTime, pGame->m_Time.m_Time);     // (before the events are cleared: a named exit reads last update's)
+            else A.m_nMix = 0;
+            A.m_nFired = 0; A.m_bFinished = false;              // this frame's events and result only
+            A.m_WarpStride = 1; A.m_WarpAngle = 0;              // (and its warping) A.m_RootVelocity = xmath::fvec3(0, 0, 0);
+            if (pGame == nullptr) return;
             // a request by name (K1 play): a new name switches the clip (from its start; the renderer eases it in); a one-shot remembers the way back
             if (pPkg) OverlayEvents(*pPkg, A, pGame->m_Time.m_DeltaTime);     // (the overlay's events, playing or paused below: the overlay has its own clock)
             if (A.m_ClipName.empty()) A.m_RequestHash = 0;     // (cleared: the same name asked again is a new request)
@@ -325,6 +357,7 @@ namespace xlionrender
                 const float Ls = Length + (LenB - Length) * A.m_SpaceW;
                 SpaceRate = Length / std::max(1e-4f, Ls); A.m_Time = Before + (A.m_Time - Before) * SpaceRate;
             }
+            if (A.m_nMix && A.m_MixLength > 1e-4f) A.m_Time = Before + (A.m_Time - Before) * (Length / A.m_MixLength);     // (a States blend space: Clip's clock at the blend's cycle)
             const xanimation::skeleton_data* pSD = nullptr;        // mirrored: the skeleton's mirror table (events' bones, root motion)
             if (A.m_bMirror && pSkin && !pSkin->m_Geom.empty())
                 if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
