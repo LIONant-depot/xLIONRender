@@ -200,13 +200,83 @@ namespace xlionrender
             }
             else std::printf("[AnimIssue] could not write %s\n", Path.string().c_str());
         }
+        // Locomotion States in game (the Locomotion editor's decisions, the same table): per entity its table read from the compiled
+        // Locomotion (states.txt), the runtime, the inputs' last snapshot
+        struct states_run
+        {
+            const xlocomotion::controller*  m_pRes = nullptr;
+            xlocomotion::states             m_S;
+            xanimation::state::runtime      m_R;
+            xanimation::state::snapshot     m_Snap;
+            std::uint64_t                   m_Tick = 0;
+            float                           m_LastTime = 0; double m_GameTime = -1;
+            std::string                     m_Last, m_Why;      // the last switch said in words; a table that could not be read
+        };
+        std::unordered_map<std::uint64_t, states_run> m_States;
+
+        void RunStates(const xecs::component::entity& Ent, animation& A, const xlioncore::locomotion* pLoco, float Dt, double Now) noexcept
+        {
+            auto* pC = static_cast<const xlocomotion::controller*>(xlioncore::resources::GetResource(xrsc::locomotion_controller_type_guid_v.m_Value, A.m_States.m_Instance.m_Value));
+            if (!pC) { A.m_StatesNow = "(the Locomotion is not loaded)"; return; }
+            auto& Run = m_States[Ent.m_Value];
+            namespace st = xanimation::state;
+            bool bEnter = false;
+            if (Now < Run.m_GameTime) Run.m_pRes = nullptr;     // (Play again: the game's clock started over)
+            Run.m_GameTime = Now;
+            if (Run.m_pRes != pC)          // (new or recompiled: read its table, start in its initial state)
+            {
+                Run = {}; Run.m_pRes = pC; Run.m_GameTime = Now; std::string Txt;
+                if (!pC->Read(xlocomotion::states_file_v, Txt)) Run.m_Why = "the Locomotion has no states (compile it again?)";
+                else if (!Run.m_S.FromText(Txt, Run.m_Why)) Run.m_Why = "its states could not be read: " + Run.m_Why;
+                if (Run.m_Why.empty()) { Run.m_R.Begin(Run.m_S.m_Table); Run.m_Snap.Init(Run.m_S.m_Table); bEnter = true; }
+            }
+            if (!Run.m_Why.empty()) { A.m_StatesNow = Run.m_Why; return; }
+            const auto& T = Run.m_S.m_Table;
+            // a named exit opens on its clip event (fired last update); one waiting for a rhythm channel opens at its clip's end until the
+            // channels run in game (ponytail: live channels feed it then - RagdollRhythm)
+            if (const int a = T.Find(Run.m_R.m_Active); a >= 0 && T.m_States[std::size_t(a)].m_Exit == st::exit_kind::named)
+            {
+                const auto& P = Run.m_S.m_Play[std::size_t(a)];
+                bool bOpen = false;
+                if (P.m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == P.m_ExitEvent; }
+                else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;
+                if (bOpen) Run.m_R.Signal(T, T.m_States[std::size_t(a)].m_ExitMarker);
+            }
+            Run.m_LastTime = A.m_Time;
+            for (std::size_t i = 0; i < T.m_Inputs.size(); ++i) { const float* p = pLoco ? pLoco->Find(T.m_Inputs[i].m_Name) : nullptr; Run.m_Snap.m_Values[i] = p ? *p : T.m_Inputs[i].m_Default; }
+            const auto Before = Run.m_R.m_Active;
+            const auto D = Run.m_R.Decide(T, Run.m_Snap, ++Run.m_Tick);
+            Run.m_R.Advance(T, Dt); Run.m_Snap.Next();
+            const auto Name = [&](std::uint32_t Id) { const int i = T.Find(Id); return i < 0 ? std::string("-") : T.m_States[std::size_t(i)].m_Name; };
+            if (D.m_After != Before || bEnter)
+            {
+                const int s = T.Find(D.m_After);
+                if (s >= 0)
+                {
+                    const auto& P = Run.m_S.m_Play[std::size_t(s)];
+                    if (!P.m_Clip.empty()) { A.m_ClipName = P.m_Clip; A.m_RequestHash = 0; A.m_RequestStart = 0; A.m_bOneShot = false; A.m_bLoop = P.m_bLoop; A.m_bPlaying = true; }
+                    A.m_BlendTime = bEnter ? 0 : P.m_BlendIn; Run.m_R.m_BlendLeft = A.m_BlendTime;     // (the table's "wait" reads it)
+                    // ponytail: Start "in step" / "pose matched" start the clip at 0 in game until the rhythm channels and pose match run here
+                }
+                Run.m_Last = bEnter ? std::format("started in {}", Name(D.m_After)) : std::format("{} -> {} ({})", Name(Before), Name(D.m_After), st::ReasonName(D.m_Reason));
+                std::printf("[LocoStates] entity 0x%llX: %s\n", (unsigned long long)Ent.m_Value, Run.m_Last.c_str()); std::fflush(stdout);
+            }
+            A.m_StatesNow = std::format("{} {:.2f} s, exit {}{}; last: {}", Name(Run.m_R.m_Active), Run.m_R.m_TimeInState, Run.m_R.m_bExitOpen ? "open" : "closed",
+                                        D.m_Reason == st::reason::wait_blend ? " (a switch waits for the blend)" : "", Run.m_Last);
+            if (pLoco) const_cast<xlioncore::locomotion*>(pLoco)->m_State = Name(Run.m_R.m_Active);
+        }
+
         std::unordered_map<const xanim_package::anim_package*, match_db> m_Match;                      // K4: one database per package (ponytail: a reloaded package at the same address keeps its old database until the editor restarts)
 
         void operator()( const xecs::component::entity& Ent, animation& A, const skinned_mesh* pSkin, xlioncore::transform* pT, const xecs::component::parent* pParent ) noexcept
         {
+            const auto* pGame = xlioncore::game::From(getGameMgr());
+            xlioncore::locomotion* pLoco = nullptr;             // (G0: the game's Locomotion, on this entity or its parent: it says where to go, its feet's velocity goes back)
+            if (hasComponents<xlioncore::locomotion>(Ent)) (void)findEntity(Ent, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });      // (findEntity asserts the entity has them)
+            if (!pLoco && pParent && hasComponents<xlioncore::locomotion>(pParent->m_Value)) (void)findEntity(pParent->m_Value, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });
+            if (pGame && !A.m_States.empty()) RunStates(Ent, A, pLoco, pGame->m_Time.m_DeltaTime, pGame->m_Time.m_Time);     // (before the events are cleared: a named exit reads last update's)
             A.m_nFired = 0; A.m_bFinished = false;              // this frame's events and result only
             A.m_WarpStride = 1; A.m_WarpAngle = 0;              // (and its warping) A.m_RootVelocity = xmath::fvec3(0, 0, 0);
-            const auto* pGame = xlioncore::game::From(getGameMgr());
             if (pGame == nullptr) return;
             using namespace xlioncore::resources;
             std::uint64_t Pkg = A.m_Package.m_Instance.m_Value;
@@ -263,9 +333,6 @@ namespace xlionrender
                         auto& SD = m_Skeletons[pSkel]; if (SD.m_Parent.size() != pSkel->getBones().size()) SD = xanimation::MakeSkeleton(*pSkel);
                         if (!SD.m_Mirror.empty()) pSD = &SD;
                     }
-            xlioncore::locomotion* pLoco = nullptr;             // (G0: the game's Locomotion, on this entity or its parent: it says where to go, its feet's velocity goes back)
-            if (hasComponents<xlioncore::locomotion>(Ent)) (void)findEntity(Ent, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });      // (findEntity asserts the entity has them)
-            if (!pLoco && pParent && hasComponents<xlioncore::locomotion>(pParent->m_Value)) (void)findEntity(pParent->m_Value, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });
             if (pLoco)
             {
                 A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true;

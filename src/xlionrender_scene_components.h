@@ -602,6 +602,8 @@ namespace xlionrender
         std::uint32_t       m_nEvents   = 0;        // the clip's events fired so far while the game runs (T5; not saved)
         std::uint32_t       m_LastEvent = 0;        // the name hash of the last one
         std::string         m_ClipName;             // a request by name (K1 play): set it and the clip of that name plays (Clip follows); empty: Clip by index
+        xrsc::locomotion_controller m_States = {};  // Locomotion States: a Locomotion whose decision table picks the clip (its inputs from the Locomotion component)
+        std::string         m_StatesNow;            // (runtime: the active state, its time and exit, the last switch and why; not saved)
         bool                m_bOneShot  = false;    // the requested clip plays once, then the one before it comes back (where it was), both eased in
         bool                m_bFinished = false;    // a one-shot ended THIS frame (the request's result: a game system reads it after the Animation system)
         std::uint32_t       m_RequestHash = 0;      // (the request resolved last; not saved)
@@ -629,6 +631,8 @@ namespace xlionrender
         , obj_member<"Time",    &animation::m_Time,    member_help<"Seconds into the clip: the pose drawn. The Animation system moves it on while the game runs">>
         , obj_member<"Speed",   &animation::m_Speed,   member_help<"How fast time moves in the clip: 1 as authored, 0 frozen, negative backwards">>
         , obj_member<"Loop",    &animation::m_bLoop,   member_help<"At the end the clip starts again; off: it stops at its last frame (Playing turns off)">>
+        , obj_member<"States",  &animation::m_States,  member_help<"A Locomotion whose states pick what plays: its decision table runs every frame on the inputs the game (or a visual script) writes into the Locomotion component (Inputs, by name), the same decisions as in the Locomotion editor's preview. Empty: Clip / ClipName as before">>
+        , obj_member<"StatesNow", &animation::m_StatesNow, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"While the game runs: the state its States are in, for how long, whether its exit is open, and the last switch and why">>
         , obj_member<"Playing", &animation::m_bPlaying, member_help<"Whether time moves while the game runs">>
         , obj_member<"Mirror",  &animation::m_bMirror, member_help<"Plays the clip mirrored left/right (a left-foot kick becomes a right-foot one) from the skeleton's mirror table: no second clip, no extra memory. A skeleton with no left/right pairs plays it as authored">>
         , obj_member<"ClipName",  &animation::m_ClipName, member_help<"Plays a clip by its name in the package (a game's request: Run, Kick...): Clip follows it; empty: Clip by index. Resolved while the game runs">>
