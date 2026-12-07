@@ -286,6 +286,7 @@ namespace xlionrender
             // a named exit opens on its clip event (fired last update) - at any level of the path - or at a rhythm channel's touch-down on the
             // clip playing (baked over it, as the editor does; ponytail: live channels from a physical body later - RagdollRhythm)
             Run.m_ExitHow.clear();      // (said only with the switch it lets through this update)
+            for (std::size_t i = 0; i < T.m_Inputs.size(); ++i) { const float* p = pLoco ? pLoco->Find(T.m_Inputs[i].m_Name) : nullptr; Run.m_Snap.m_Values[i] = p ? *p : T.m_Inputs[i].m_Default; }     // (before the exits: a touch-down asks where the switch would go)
             for (std::size_t k = 0; k < Run.m_R.m_Levels.size(); ++k)
             {
                 const auto* pL = Run.m_R.Level(T, k); const int a = pL ? pL->Find(Run.m_R.m_Levels[k].m_Active) : -1;
@@ -297,13 +298,29 @@ namespace xlionrender
                 {   // a touch-down between last update's clip time and this one's (a loop that wrapped: past the last or up to the new); on a
                     // looping clip a moment: closed again first, so the switch happens at a touch-down, not any time after the first
                     if (A.m_bLoop) Run.m_R.m_Levels[k].Rearm(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
-                    for (float d : pTr->m_Down) if (A.m_Time >= Run.m_LastTime ? d > Run.m_LastTime && d <= A.m_Time : d > Run.m_LastTime || d <= A.m_Time) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s", pP->m_ExitBone, d); }
+                    for (std::size_t i = 0; i < pTr->m_Down.size(); ++i)
+                    {
+                        const float d = pTr->m_Down[i];
+                        if (!(A.m_Time >= Run.m_LastTime ? d > Run.m_LastTime && d <= A.m_Time : d > Run.m_LastTime || d <= A.m_Time)) continue;
+                        // R244: only the touch-down that lands the way the next state's clip does - the switch tried on a copy says which state
+                        float Alike = 1; bool bLeave = true;
+                        if (!pTr->m_DownVel.empty())
+                        {
+                            auto Dry = Run.m_R; Dry.m_Levels[k].Signal(*pL, pL->m_States[std::size_t(a)].m_ExitMarker); Dry.Decide(T, Run.m_Snap, Run.m_Tick + 1);
+                            if (const auto* pTo = Dry.Leaf() != Run.m_R.Leaf() ? Run.m_S.Play(Dry.Leaf()) : nullptr)
+                            {
+                                const std::string& Cn = pTo->m_AxisX >= 0 && !pTo->m_Points.empty() ? pTo->m_Points[0].m_Clip : pTo->m_Clip;
+                                const int New = Cn.empty() ? -1 : pPkg->findClipIndex(xstrtool::CRC32(Cn));
+                                if (const auto* pN = New >= 0 ? RhythmOf(*pPkg, *pSkel, New, pP->m_ExitBone) : nullptr) bLeave = pTr->LeaveAt(i, *pN, &Alike);
+                            }
+                        }
+                        if (bLeave) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s, {:.0f} deg off", pP->m_ExitBone, d, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }
+                    }
                 }
                 else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;     // (no channel to bake: at the clip's end)
                 if (bOpen) Run.m_R.m_Levels[k].Signal(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
             }
             Run.m_LastTime = A.m_Time;
-            for (std::size_t i = 0; i < T.m_Inputs.size(); ++i) { const float* p = pLoco ? pLoco->Find(T.m_Inputs[i].m_Name) : nullptr; Run.m_Snap.m_Values[i] = p ? *p : T.m_Inputs[i].m_Default; }
             const auto Before = Run.m_R.Leaf(); const auto PathBefore = Run.m_R.Path(T);
             const auto D = Run.m_R.Decide(T, Run.m_Snap, ++Run.m_Tick);
             Run.m_R.Advance(T, Dt);
@@ -324,7 +341,10 @@ namespace xlionrender
                         if (!pPlay->m_InStepBone.empty())
                             if (const auto *pO = RhythmOf(*pPkg, *pSkel, Old, pPlay->m_InStepBone), *pN = RhythmOf(*pPkg, *pSkel, New, pPlay->m_InStepBone); pO && pN)
                                 if (const float Ph = pO->Phase(A.m_Time); Ph >= 0)
-                                    if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time)); t >= 0) { Start = t; How = std::format(", in step from {:.2f} s", t); }
+                                    {   // R244: the plant that lands the way the old clip's foot did, not only the same phase
+                                        float Alike = 1;
+                                        if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike); t >= 0) { Start = t; How = std::format(", in step from {:.2f} s, {:.0f} deg off", t, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }
+                                    }
                         if (pPlay->m_bPoseMatch)
                             if (const auto *pO = PosesOf(*pPkg, *pSkel, Old), *pN = PosesOf(*pPkg, *pSkel, New); pO && pN)
                             {
