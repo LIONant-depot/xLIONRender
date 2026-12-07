@@ -225,7 +225,7 @@ namespace xlionrender
         // the clips' rhythm channels and grounded poses, baked once (the Locomotion editor's code: xlocomotion::motion) - Start in step, pose
         // matched, an exit at a touch-down (ponytail: a reloaded package at the same address keeps its old bakes until the editor restarts)
         std::map<std::tuple<const void*, int, std::uint32_t>, xanimation::rhythm::track> m_RhythmBakes;
-        std::map<std::pair<const void*, int>, std::vector<std::vector<xmath::fvec3>>>   m_PoseBakes;
+        std::map<std::pair<const void*, int>, xlocomotion::motion::clip_poses>          m_PoseBakes;
         const xanimation::rhythm::track* RhythmOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c, const std::string& Bone) noexcept
         {
             if (c < 0 || c >= int(P.getClips().size()) || Bone.empty() || P.m_nBones != S.getBones().size()) return nullptr;
@@ -234,7 +234,7 @@ namespace xlionrender
             const int b = S.findBoneIndex(H); if (b < 0) return nullptr;
             return &(m_RhythmBakes[Key] = xlocomotion::motion::BakeRhythm(P, S.getBones(), c, b));
         }
-        const std::vector<std::vector<xmath::fvec3>>* PosesOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c) noexcept
+        const xlocomotion::motion::clip_poses* PosesOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c) noexcept
         {
             if (c < 0 || c >= int(P.getClips().size()) || P.m_nBones != S.getBones().size()) return nullptr;
             const auto Key = std::pair<const void*, int>{ &P, c };
