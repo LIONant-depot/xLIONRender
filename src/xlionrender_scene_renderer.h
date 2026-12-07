@@ -661,8 +661,11 @@ namespace xlionrender
             const auto P = L2W.ExtractPosition(); const auto Q = L2W.ExtractRotation().NormalizeSafeCopy();
             const auto Fwd = Q * xmath::fvec3(0, 0, 1);
             const int World = m_Trace.m_Worlds.try_emplace(this, int(m_Trace.m_Worlds.size())).first->second;
-            std::fprintf(&F, "{\"t\":%.4f,\"w\":%d,\"e\":%llu,\"sk\":%d,\"clip\":%d,\"ct\":%.4f,\"jumps\":%u,\"move\":[%.3f,%.3f],\"stride\":%.3f,\"warp\":%.2f,\"pos\":[%.4f,%.4f,%.4f],\"yaw\":%.2f,\"locked\":["
-                , T, World, (unsigned long long)Entity, It->second, A.m_Clip, A.m_Time, A.m_MatchJumps, A.m_Move.m_X, A.m_Move.m_Z, A.m_WarpStride, A.m_WarpAngle * 57.29578f
+            // ("rv": the root motion handed to a game's mover (RootToVelocity, world m/s) - the entity itself stays; a trace reader moves the
+            // body by it, as a game would, or a stop that travels reads as feet sliding in place (2026-12-08))
+            const auto RV = A.m_bRootToVelocity && A.m_bRootMotion ? A.m_RootVelocity : xmath::fvec3(0, 0, 0);
+            std::fprintf(&F, "{\"t\":%.4f,\"w\":%d,\"e\":%llu,\"sk\":%d,\"clip\":%d,\"ct\":%.4f,\"jumps\":%u,\"move\":[%.3f,%.3f],\"rv\":[%.4f,%.4f],\"stride\":%.3f,\"warp\":%.2f,\"pos\":[%.4f,%.4f,%.4f],\"yaw\":%.2f,\"locked\":["
+                , T, World, (unsigned long long)Entity, It->second, A.m_Clip, A.m_Time, A.m_MatchJumps, A.m_Move.m_X, A.m_Move.m_Z, RV.m_X, RV.m_Z, A.m_WarpStride, A.m_WarpAngle * 57.29578f
                 , P.m_X, P.m_Y, P.m_Z, std::atan2(Fwd.m_X, Fwd.m_Z) * 57.29578f);
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
