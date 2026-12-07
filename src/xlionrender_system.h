@@ -338,18 +338,23 @@ namespace xlionrender
                     const int Old = A.m_Clip, New = pPkg && !Clip.empty() ? pPkg->findClipIndex(xstrtool::CRC32(Clip)) : -1;
                     if (!bEnter && pPkg && pSkel && Old >= 0 && New >= 0)
                     {
+                        bool bPoseMatch = pPlay->m_bPoseMatch;
                         if (!pPlay->m_InStepBone.empty())
                             if (const auto *pO = RhythmOf(*pPkg, *pSkel, Old, pPlay->m_InStepBone), *pN = RhythmOf(*pPkg, *pSkel, New, pPlay->m_InStepBone); pO && pN)
                                 if (const float Ph = pO->Phase(A.m_Time); Ph >= 0)
                                     {   // R244: the plant that lands the way the old clip's foot did, not only the same phase
                                         float Alike = 1;
-                                        if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike); t >= 0) { Start = t; How = std::format(", in step from {:.2f} s, {:.0f} deg off", t, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }
+                                        if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike); t >= 0)
+                                        {
+                                            Start = t; How = std::format(", in step from {:.2f} s, {:.0f} deg off", t, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f);
+                                            if (Alike < xlocomotion::motion::in_step_min_alike_v) { bPoseMatch = true; How = std::format(", in step {:.0f} deg off", std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }     // R245 (kept if no pose matches)
+                                        }
                                     }
-                        if (pPlay->m_bPoseMatch)
+                        if (bPoseMatch)
                             if (const auto *pO = PosesOf(*pPkg, *pSkel, Old), *pN = PosesOf(*pPkg, *pSkel, New); pO && pN)
                             {
                                 float Err = -1; const auto& Co = pPkg->getClips()[std::size_t(Old)]; const auto& Cn = pPkg->getClips()[std::size_t(New)];
-                                if (const float t = xlocomotion::motion::PoseMatchStart(*pO, Co.m_FPS, A.m_bLoop, A.m_Time, *pN, Cn.m_FPS, pPlay->m_bLoop, &Err); t >= 0) { Start = t; How = std::format(", pose matched from {:.2f} s, {:.1f} cm off", t, Err * 100); }
+                                if (const float t = xlocomotion::motion::PoseMatchStart(*pO, Co.m_FPS, A.m_bLoop, A.m_Time, *pN, Cn.m_FPS, pPlay->m_bLoop, &Err); t >= 0) { Start = t; How = (pPlay->m_bPoseMatch ? std::string{} : How) + std::format(", pose matched from {:.2f} s, {:.1f} cm off", t, Err * 100); }     // (a fallback says why)
                             }
                     }
                     if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
