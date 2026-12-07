@@ -280,6 +280,7 @@ namespace xlionrender
                 else if (!Run.m_S.FromText(Txt, Run.m_Why)) Run.m_Why = "its states could not be read: " + Run.m_Why;
                 if (Run.m_Why.empty()) { Run.m_R.Begin(Run.m_S.m_Table); Run.m_Snap.Init(Run.m_S.m_Table); bEnter = true; }
             }
+            if (pLoco) const_cast<xlioncore::locomotion*>(pLoco)->m_Events.clear();     // (an event lasts one update)
             if (!Run.m_Why.empty()) { A.m_StatesNow = Run.m_Why; return; }
             const auto& T = Run.m_S.m_Table;
             // a named exit opens on its clip event (fired last update) - at any level of the path - or at a rhythm channel's touch-down on the
@@ -335,8 +336,10 @@ namespace xlionrender
                     A.m_BlendTime = bEnter ? 0 : pPlay->m_BlendIn; Run.m_R.SetBlend(A.m_BlendTime);     // (the table's "wait" reads it)
                     Run.m_StartHow = How;
                 }
+                if (pLoco) const_cast<xlioncore::locomotion*>(pLoco)->m_Events = xlocomotion::StateEvents(bEnter ? std::string{} : PathBefore, Run.m_R.Path(T));
                 const auto& Last = D.empty() ? st::decision_trace{} : D.back();
                 Run.m_Last = bEnter ? std::format("started in {}", Run.m_R.Path(T)) : std::format("{} -> {} ({}{})", PathBefore, Run.m_R.Path(T), st::ReasonName(Last.m_Reason), Run.m_ExitHow + Run.m_StartHow);
+                if (pLoco && !pLoco->m_Events.empty()) { std::string Ev = pLoco->m_Events; Ev.pop_back(); for (std::size_t q; (q = Ev.find('\n')) != std::string::npos;) Ev.replace(q, 1, ", "); Run.m_Last += "; events: " + Ev; }
                 std::printf("[LocoStates] entity 0x%llX: %s\n", (unsigned long long)Ent.m_Value, Run.m_Last.c_str()); std::fflush(stdout);
                 Run.m_ExitHow.clear();
             }
