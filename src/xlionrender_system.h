@@ -338,24 +338,22 @@ namespace xlionrender
                     const int Old = A.m_Clip, New = pPkg && !Clip.empty() ? pPkg->findClipIndex(xstrtool::CRC32(Clip)) : -1;
                     if (!bEnter && pPkg && pSkel && Old >= 0 && New >= 0)
                     {
-                        bool bPoseMatch = pPlay->m_bPoseMatch;
-                        if (!pPlay->m_InStepBone.empty())
+                        // in step with a rhythm channel: R244 the plant that lands the way the old clip's foot did
+                        float TIn = -1, Alike = 1;
+                        if (!pPlay->m_InStepBone.empty() && !pPlay->m_bPoseMatch)
                             if (const auto *pO = RhythmOf(*pPkg, *pSkel, Old, pPlay->m_InStepBone), *pN = RhythmOf(*pPkg, *pSkel, New, pPlay->m_InStepBone); pO && pN)
-                                if (const float Ph = pO->Phase(A.m_Time); Ph >= 0)
-                                    {   // R244: the plant that lands the way the old clip's foot did, not only the same phase
-                                        float Alike = 1;
-                                        if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike); t >= 0)
-                                        {
-                                            Start = t; How = std::format(", in step from {:.2f} s, {:.0f} deg off", t, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f);
-                                            if (Alike < xlocomotion::motion::in_step_min_alike_v) { bPoseMatch = true; How = std::format(", in step {:.0f} deg off", std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }     // R245 (kept if no pose matches)
-                                        }
-                                    }
-                        if (bPoseMatch)
-                            if (const auto *pO = PosesOf(*pPkg, *pSkel, Old), *pN = PosesOf(*pPkg, *pSkel, New); pO && pN)
-                            {
-                                float Err = -1; const auto& Co = pPkg->getClips()[std::size_t(Old)]; const auto& Cn = pPkg->getClips()[std::size_t(New)];
-                                if (const float t = xlocomotion::motion::PoseMatchStart(*pO, Co.m_FPS, A.m_bLoop, A.m_Time, *pN, Cn.m_FPS, pPlay->m_bLoop, &Err); t >= 0) { Start = t; How = (pPlay->m_bPoseMatch ? std::string{} : How) + std::format(", pose matched from {:.2f} s, {:.1f} cm off", t, Err * 100); }     // (a fallback says why)
-                            }
+                                if (const float Ph = pO->Phase(A.m_Time); Ph >= 0) TIn = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike);
+                        // R245: in step unless pose match fits clearly better (the cost of motion matching: positions and where they head)
+                        const auto& Co = pPkg->getClips()[std::size_t(Old)]; const auto& Cn = pPkg->getClips()[std::size_t(New)];
+                        const auto Ch = TIn >= 0 || pPlay->m_bPoseMatch ? xlocomotion::motion::ChooseStart(TIn, pPlay->m_bPoseMatch, PosesOf(*pPkg, *pSkel, Old), Co.m_FPS, A.m_bLoop, A.m_Time, PosesOf(*pPkg, *pSkel, New), Cn.m_FPS, pPlay->m_bLoop) : xlocomotion::motion::start_choice{};
+                        const int Deg = int(std::lround(std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f));
+                        if (Ch.m_Time >= 0)
+                        {
+                            Start = Ch.m_Time;
+                            if (!Ch.m_bPoseMatched) How = std::format(", in step from {:.2f} s, {} deg off{}", Start, Deg, Ch.m_InStepError >= 0 ? std::format(", {:.1f} cm", Ch.m_InStepError * 100) : std::string{});
+                            else if (TIn >= 0) How = std::format(", in step {:.1f} cm off: pose matched from {:.2f} s, {:.1f} cm off", Ch.m_InStepError * 100, Start, Ch.m_PoseError * 100);
+                            else How = std::format(", pose matched from {:.2f} s, {:.1f} cm off", Start, Ch.m_PoseError * 100);
+                        }
                     }
                     if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
                     A.m_BlendTime = bEnter ? 0 : pPlay->m_BlendIn; Run.m_R.SetBlend(A.m_BlendTime);     // (the table's "wait" reads it)
