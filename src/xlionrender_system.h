@@ -59,6 +59,9 @@
 #include "dependencies/xstrtool/source/xstrtool.h"           // (a clip requested by name: its hash, as the compiler makes it)
 #include "plugins/xragdoll.plugin/source/xragdoll_body_graph.h"
 #include "plugins/xlocomotion.plugin/source/xlocomotion.h"
+#include "plugins/xlocomotion.plugin/source/xlocomotion_motion.h"     // rhythm channels and pose match over clips: the Locomotion editor's code
+#include <map>
+#include <tuple>
 #include <cstring>
 #include <format>
 #include <functional>
@@ -213,8 +216,29 @@ namespace xlionrender
             float                           m_LastTime = 0; double m_GameTime = -1;
             std::string                     m_Last, m_Why;      // the last switch said in words; a table that could not be read
             std::string                     m_Mix;              // a blend space's weights in words (the sensor)
+            std::string                     m_StartHow;         // how the last clip started (in step / pose matched), in words
+            std::string                     m_ExitHow;          // a touch-down that opened an exit (said with the switch it lets through)
         };
         std::unordered_map<std::uint64_t, states_run> m_States;
+        // the clips' rhythm channels and grounded poses, baked once (the Locomotion editor's code: xlocomotion::motion) - Start in step, pose
+        // matched, an exit at a touch-down (ponytail: a reloaded package at the same address keeps its old bakes until the editor restarts)
+        std::map<std::tuple<const void*, int, std::uint32_t>, xanimation::rhythm::track> m_RhythmBakes;
+        std::map<std::pair<const void*, int>, std::vector<std::vector<xmath::fvec3>>>   m_PoseBakes;
+        const xanimation::rhythm::track* RhythmOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c, const std::string& Bone) noexcept
+        {
+            if (c < 0 || c >= int(P.getClips().size()) || Bone.empty() || P.m_nBones != S.getBones().size()) return nullptr;
+            const auto H = xstrtool::CRC32(Bone); const auto Key = std::tuple<const void*, int, std::uint32_t>{ &P, c, H };
+            if (auto it = m_RhythmBakes.find(Key); it != m_RhythmBakes.end()) return &it->second;
+            const int b = S.findBoneIndex(H); if (b < 0) return nullptr;
+            return &(m_RhythmBakes[Key] = xlocomotion::motion::BakeRhythm(P, S.getBones(), c, b));
+        }
+        const std::vector<std::vector<xmath::fvec3>>* PosesOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c) noexcept
+        {
+            if (c < 0 || c >= int(P.getClips().size()) || P.m_nBones != S.getBones().size()) return nullptr;
+            const auto Key = std::pair<const void*, int>{ &P, c };
+            if (auto it = m_PoseBakes.find(Key); it != m_PoseBakes.end()) return &it->second;
+            return &(m_PoseBakes[Key] = xlocomotion::motion::GroundedPoses(P, S.getBones(), c));
+        }
 
         // A blend space state: Clip = its first point's clip, the other points mixed in by their weights at the inputs now (the renderer
         // samples them at Clip's phase; the clock runs at the blend's cycle length)
@@ -238,7 +262,7 @@ namespace xlionrender
             for (std::size_t k = 0; k < W.size(); ++k) if (W[k] >= 1e-3f) Words += std::format("{}{} {:.0f}%", Words.empty() ? "" : ", ", P.m_Points[k].m_Clip, W[k] * 100);
         }
 
-        void RunStates(const xecs::component::entity& Ent, animation& A, const xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, float Dt, double Now) noexcept
+        void RunStates(const xecs::component::entity& Ent, animation& A, const xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xskeleton::skeleton* pSkel, float Dt, double Now) noexcept
         {
             auto* pC = static_cast<const xlocomotion::controller*>(xlioncore::resources::GetResource(xrsc::locomotion_controller_type_guid_v.m_Value, A.m_States.m_Instance.m_Value));
             if (!pC) { A.m_StatesNow = "(the Locomotion is not loaded)"; return; }
@@ -256,8 +280,9 @@ namespace xlionrender
             }
             if (!Run.m_Why.empty()) { A.m_StatesNow = Run.m_Why; return; }
             const auto& T = Run.m_S.m_Table;
-            // a named exit opens on its clip event (fired last update) - at any level of the path; one waiting for a rhythm channel opens at its
-            // clip's end until the channels run in game (ponytail: live channels feed it then - RagdollRhythm)
+            // a named exit opens on its clip event (fired last update) - at any level of the path - or at a rhythm channel's touch-down on the
+            // clip playing (baked over it, as the editor does; ponytail: live channels from a physical body later - RagdollRhythm)
+            Run.m_ExitHow.clear();      // (said only with the switch it lets through this update)
             for (std::size_t k = 0; k < Run.m_R.m_Levels.size(); ++k)
             {
                 const auto* pL = Run.m_R.Level(T, k); const int a = pL ? pL->Find(Run.m_R.m_Levels[k].m_Active) : -1;
@@ -265,7 +290,11 @@ namespace xlionrender
                 const auto* pP = Run.m_S.Play(pL->m_States[std::size_t(a)].m_Id);
                 bool bOpen = false;
                 if (pP && pP->m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == pP->m_ExitEvent; }
-                else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;
+                else if (const auto* pTr = pP && pPkg && pSkel ? RhythmOf(*pPkg, *pSkel, A.m_Clip, pP->m_ExitBone) : nullptr)
+                {   // a touch-down between last update's clip time and this one's (a loop that wrapped: past the last or up to the new)
+                    for (float d : pTr->m_Down) if (A.m_Time >= Run.m_LastTime ? d > Run.m_LastTime && d <= A.m_Time : d > Run.m_LastTime || d <= A.m_Time) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s", pP->m_ExitBone, d); }
+                }
+                else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;     // (no channel to bake: at the clip's end)
                 if (bOpen) Run.m_R.m_Levels[k].Signal(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
             }
             Run.m_LastTime = A.m_Time;
@@ -277,16 +306,35 @@ namespace xlionrender
             const auto* pPlay = Run.m_S.Play(Leaf);
             if (Leaf != Before || bEnter)
             {
+                Run.m_StartHow.clear();
                 if (pPlay)
                 {
                     const std::string& Clip = pPlay->m_AxisX >= 0 && !pPlay->m_Points.empty() ? pPlay->m_Points[0].m_Clip : pPlay->m_Clip;
-                    if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = 0; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
+                    // where the new clip starts: in step with a rhythm channel (the phase the clip playing had on it), pose matched (its frame
+                    // nearest the pose now and where it heads), else at 0 - the editor's rules, xlocomotion::motion
+                    float Start = 0; std::string How;
+                    const int Old = A.m_Clip, New = pPkg && !Clip.empty() ? pPkg->findClipIndex(xstrtool::CRC32(Clip)) : -1;
+                    if (!bEnter && pPkg && pSkel && Old >= 0 && New >= 0)
+                    {
+                        if (!pPlay->m_InStepBone.empty())
+                            if (const auto *pO = RhythmOf(*pPkg, *pSkel, Old, pPlay->m_InStepBone), *pN = RhythmOf(*pPkg, *pSkel, New, pPlay->m_InStepBone); pO && pN)
+                                if (const float Ph = pO->Phase(A.m_Time); Ph >= 0)
+                                    if (const float t = pN->TimeInStep(Ph, pO->Period(A.m_Time)); t >= 0) { Start = t; How = std::format(", in step from {:.2f} s", t); }
+                        if (pPlay->m_bPoseMatch)
+                            if (const auto *pO = PosesOf(*pPkg, *pSkel, Old), *pN = PosesOf(*pPkg, *pSkel, New); pO && pN)
+                            {
+                                float Err = -1; const auto& Co = pPkg->getClips()[std::size_t(Old)]; const auto& Cn = pPkg->getClips()[std::size_t(New)];
+                                if (const float t = xlocomotion::motion::PoseMatchStart(*pO, Co.m_FPS, A.m_bLoop, A.m_Time, *pN, Cn.m_FPS, pPlay->m_bLoop, &Err); t >= 0) { Start = t; How = std::format(", pose matched from {:.2f} s, {:.1f} cm off", t, Err * 100); }
+                            }
+                    }
+                    if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
                     A.m_BlendTime = bEnter ? 0 : pPlay->m_BlendIn; Run.m_R.SetBlend(A.m_BlendTime);     // (the table's "wait" reads it)
-                    // ponytail: Start "in step" / "pose matched" start the clip at 0 in game until the rhythm channels and pose match run here
+                    Run.m_StartHow = How;
                 }
                 const auto& Last = D.empty() ? st::decision_trace{} : D.back();
-                Run.m_Last = bEnter ? std::format("started in {}", Run.m_R.Path(T)) : std::format("{} -> {} ({})", PathBefore, Run.m_R.Path(T), st::ReasonName(Last.m_Reason));
+                Run.m_Last = bEnter ? std::format("started in {}", Run.m_R.Path(T)) : std::format("{} -> {} ({}{})", PathBefore, Run.m_R.Path(T), st::ReasonName(Last.m_Reason), Run.m_ExitHow + Run.m_StartHow);
                 std::printf("[LocoStates] entity 0x%llX: %s\n", (unsigned long long)Ent.m_Value, Run.m_Last.c_str()); std::fflush(stdout);
+                Run.m_ExitHow.clear();
             }
             if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix); else { A.m_nMix = 0; Run.m_Mix.clear(); }
             Run.m_Snap.Next();
@@ -310,7 +358,12 @@ namespace xlionrender
             if (Pkg == 0 && pSkin && !pSkin->m_Geom.empty())
                 if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value))) Pkg = pGeom->getAnimationRef().m_Instance.m_Value;
             auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
-            if (pGame && !A.m_States.empty()) RunStates(Ent, A, pLoco, pPkg, pGame->m_Time.m_DeltaTime, pGame->m_Time.m_Time);     // (before the events are cleared: a named exit reads last update's)
+            if (pGame && !A.m_States.empty())
+            {
+                const xskeleton::skeleton* pSkel = nullptr;         // (Start in step / pose matched / a touch-down exit bake over its bones)
+                if (pSkin && !pSkin->m_Geom.empty()) if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value))) pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value));
+                RunStates(Ent, A, pLoco, pPkg, pSkel, pGame->m_Time.m_DeltaTime, pGame->m_Time.m_Time);
+            }     // (before the events are cleared: a named exit reads last update's)
             else A.m_nMix = 0;
             A.m_nFired = 0; A.m_bFinished = false;              // this frame's events and result only
             A.m_WarpStride = 1; A.m_WarpAngle = 0;              // (and its warping) A.m_RootVelocity = xmath::fvec3(0, 0, 0);
