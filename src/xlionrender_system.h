@@ -218,6 +218,8 @@ namespace xlionrender
             std::string                     m_Mix;              // a blend space's weights in words (the sensor)
             std::string                     m_StartHow;         // how the last clip started (in step / pose matched), in words
             std::string                     m_ExitHow;          // a touch-down that opened an exit (said with the switch it lets through)
+            xanimation::blend_space::smoother m_Sm;             // a blend space's sample, following its inputs over the state's AxisSmoothing
+            std::uint32_t                   m_SmState = 0;      // the blend space state m_Sm follows (another: it lands on the inputs again)
         };
         std::unordered_map<std::uint64_t, states_run> m_States;
         // the clips' rhythm channels and grounded poses, baked once (the Locomotion editor's code: xlocomotion::motion) - Start in step, pose
@@ -242,13 +244,13 @@ namespace xlionrender
 
         // A blend space state: Clip = its first point's clip, the other points mixed in by their weights at the inputs now (the renderer
         // samples them at Clip's phase; the clock runs at the blend's cycle length)
-        static void StatesMix(animation& A, const xlocomotion::state_play& P, const xanimation::state::snapshot& Snap, const xanim_package::anim_package* pPkg, std::string& Words) noexcept
+        static void StatesMix(animation& A, const xlocomotion::state_play& P, const xanimation::state::snapshot& Snap, const xanim_package::anim_package* pPkg, std::string& Words, xanimation::blend_space::smoother& Sm, float Dt) noexcept
         {
             A.m_nMix = 0; A.m_MixLength = 0; Words.clear();
             if (P.m_AxisX < 0 || P.m_Points.empty() || !pPkg) return;
             std::vector<xanimation::blend_space::point> Pt; for (auto& Q : P.m_Points) Pt.push_back({ Q.m_X, Q.m_Y });
             const auto V = [&](int i) { return i >= 0 && i < int(Snap.m_Values.size()) ? Snap.m_Values[std::size_t(i)] : 0.0f; };
-            std::vector<float> W(Pt.size()); xanimation::blend_space::Weights(Pt, { V(P.m_AxisX), V(P.m_AxisY) }, W);
+            std::vector<float> W(Pt.size()); xanimation::blend_space::Weights(Pt, Sm.Step({ V(P.m_AxisX), V(P.m_AxisY) }, Dt, P.m_AxisSmoothing), W);
             const auto Len = [&](int c) { if (c < 0) return 0.0f; const auto& C = pPkg->getClips()[std::size_t(c)]; return C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f; };
             const int c0 = pPkg->findClipIndex(xstrtool::CRC32(P.m_Points[0].m_Clip));
             A.m_MixLength = W[0] * Len(c0);
@@ -291,7 +293,9 @@ namespace xlionrender
                 bool bOpen = false;
                 if (pP && pP->m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == pP->m_ExitEvent; }
                 else if (const auto* pTr = pP && pPkg && pSkel ? RhythmOf(*pPkg, *pSkel, A.m_Clip, pP->m_ExitBone) : nullptr)
-                {   // a touch-down between last update's clip time and this one's (a loop that wrapped: past the last or up to the new)
+                {   // a touch-down between last update's clip time and this one's (a loop that wrapped: past the last or up to the new); on a
+                    // looping clip a moment: closed again first, so the switch happens at a touch-down, not any time after the first
+                    if (A.m_bLoop) Run.m_R.m_Levels[k].Rearm(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
                     for (float d : pTr->m_Down) if (A.m_Time >= Run.m_LastTime ? d > Run.m_LastTime && d <= A.m_Time : d > Run.m_LastTime || d <= A.m_Time) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s", pP->m_ExitBone, d); }
                 }
                 else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;     // (no channel to bake: at the clip's end)
@@ -336,7 +340,8 @@ namespace xlionrender
                 std::printf("[LocoStates] entity 0x%llX: %s\n", (unsigned long long)Ent.m_Value, Run.m_Last.c_str()); std::fflush(stdout);
                 Run.m_ExitHow.clear();
             }
-            if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix); else { A.m_nMix = 0; Run.m_Mix.clear(); }
+            if (pPlay && pPlay->m_State != Run.m_SmState) { Run.m_SmState = pPlay->m_State; Run.m_Sm.Reset(); }
+            if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix, Run.m_Sm, Dt); else { A.m_nMix = 0; Run.m_Mix.clear(); Run.m_SmState = 0; }
             Run.m_Snap.Next();
             const auto& L = Run.m_R.m_Levels.back();
             const bool bWait = std::any_of(D.begin(), D.end(), [](auto& X) { return X.m_Reason == st::reason::wait_blend; });
