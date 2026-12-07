@@ -220,6 +220,9 @@ namespace xlionrender
             std::string                     m_ExitHow;          // a touch-down that opened an exit (said with the switch it lets through)
             xanimation::blend_space::smoother m_Sm;             // a blend space's sample, following its inputs over the state's AxisSmoothing
             std::uint32_t                   m_SmState = 0;      // the blend space state m_Sm follows (another: it lands on the inputs again)
+            int                             m_Main = -1;        // a blend space's heaviest clip (its rhythm and pose are read, as the editor's ClipOf); -1: the clip playing
+            float                           m_MainScale = 1;    // its length over the clip playing's (the first point's): A.m_Time * this = its time
+            std::string                     m_MainName;         // its name (the log says which clip a switch read)
         };
         std::unordered_map<std::uint64_t, states_run> m_States;
         // the clips' rhythm channels and grounded poses, baked once (the Locomotion editor's code: xlocomotion::motion) - Start in step, pose
@@ -242,16 +245,33 @@ namespace xlionrender
             return &(m_PoseBakes[Key] = xlocomotion::motion::GroundedPoses(P, S.getBones(), c));
         }
 
-        // A blend space state: Clip = its first point's clip, the other points mixed in by their weights at the inputs now (the renderer
-        // samples them at Clip's phase; the clock runs at the blend's cycle length)
-        static void StatesMix(animation& A, const xlocomotion::state_play& P, const xanimation::state::snapshot& Snap, const xanim_package::anim_package* pPkg, std::string& Words, xanimation::blend_space::smoother& Sm, float Dt) noexcept
+        static float ClipLen(const xanim_package::anim_package& Pkg, int c) noexcept { if (c < 0) return 0.0f; const auto& C = Pkg.getClips()[std::size_t(c)]; return C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f; }
+        // A blend space's weights at a sample (the axis inputs, or the smoother's)
+        static std::vector<float> SpaceWeights(const xlocomotion::state_play& P, xanimation::blend_space::point At) noexcept
         {
-            A.m_nMix = 0; A.m_MixLength = 0; Words.clear();
-            if (P.m_AxisX < 0 || P.m_Points.empty() || !pPkg) return;
             std::vector<xanimation::blend_space::point> Pt; for (auto& Q : P.m_Points) Pt.push_back({ Q.m_X, Q.m_Y });
+            std::vector<float> W(Pt.size()); xanimation::blend_space::Weights(Pt, At, W); return W;
+        }
+        // A blend space's heaviest point: its clip, that clip's length over the first point's (the clock the renderer runs the space on), its
+        // point index; { -1, 1, 0 }: none
+        struct heaviest { int m_Clip = -1; float m_Scale = 1; std::size_t m_Point = 0; };
+        static heaviest Heaviest(const xlocomotion::state_play& P, const std::vector<float>& W, const xanim_package::anim_package& Pkg) noexcept
+        {
+            if (W.empty() || W.size() != P.m_Points.size()) return {};
+            const auto k = std::size_t(std::max_element(W.begin(), W.end()) - W.begin());
+            const int c = Pkg.findClipIndex(xstrtool::CRC32(P.m_Points[k].m_Clip)); const float L0 = ClipLen(Pkg, Pkg.findClipIndex(xstrtool::CRC32(P.m_Points[0].m_Clip)));
+            return { c, c >= 0 && L0 > 0 ? ClipLen(Pkg, c) / L0 : 1.0f, k };
+        }
+        // A blend space state: Clip = its first point's clip, the other points mixed in by their weights at the inputs now (the renderer
+        // samples them at Clip's phase; the clock runs at the blend's cycle length). Main / Scale: its heaviest clip (Heaviest)
+        static void StatesMix(animation& A, const xlocomotion::state_play& P, const xanimation::state::snapshot& Snap, const xanim_package::anim_package* pPkg, std::string& Words, xanimation::blend_space::smoother& Sm, float Dt, states_run& Run) noexcept
+        {
+            A.m_nMix = 0; A.m_MixLength = 0; Words.clear(); Run.m_Main = -1; Run.m_MainScale = 1; Run.m_MainName.clear();
+            if (P.m_AxisX < 0 || P.m_Points.empty() || !pPkg) return;
             const auto V = [&](int i) { return i >= 0 && i < int(Snap.m_Values.size()) ? Snap.m_Values[std::size_t(i)] : 0.0f; };
-            std::vector<float> W(Pt.size()); xanimation::blend_space::Weights(Pt, Sm.Step({ V(P.m_AxisX), V(P.m_AxisY) }, Dt, P.m_AxisSmoothing), W);
-            const auto Len = [&](int c) { if (c < 0) return 0.0f; const auto& C = pPkg->getClips()[std::size_t(c)]; return C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f; };
+            const auto W = SpaceWeights(P, Sm.Step({ V(P.m_AxisX), V(P.m_AxisY) }, Dt, P.m_AxisSmoothing));
+            if (const auto H = Heaviest(P, W, *pPkg); H.m_Clip >= 0) { Run.m_Main = H.m_Clip; Run.m_MainScale = H.m_Scale; Run.m_MainName = P.m_Points[H.m_Point].m_Clip; }
+            const auto Len = [&](int c) { return ClipLen(*pPkg, c); };
             const int c0 = pPkg->findClipIndex(xstrtool::CRC32(P.m_Points[0].m_Clip));
             A.m_MixLength = W[0] * Len(c0);
             for (std::size_t k = 1; k < W.size(); ++k)
@@ -286,7 +306,22 @@ namespace xlionrender
             // a named exit opens on its clip event (fired last update) - at any level of the path - or at a rhythm channel's touch-down on the
             // clip playing (baked over it, as the editor does; ponytail: live channels from a physical body later - RagdollRhythm)
             Run.m_ExitHow.clear();      // (said only with the switch it lets through this update)
+            // the clip the rhythm and the pose are read off: a blend space's heaviest (at its own time, by the shared phase), else the clip playing
+            const int Cp = Run.m_Main >= 0 ? Run.m_Main : A.m_Clip; const float Sc = Run.m_Main >= 0 ? Run.m_MainScale : 1.0f;
+            const std::string CpOf = Run.m_Main >= 0 && Run.m_Main != A.m_Clip ? ", read off " + Run.m_MainName : std::string{};
             for (std::size_t i = 0; i < T.m_Inputs.size(); ++i) { const float* p = pLoco ? pLoco->Find(T.m_Inputs[i].m_Name) : nullptr; Run.m_Snap.m_Values[i] = p ? *p : T.m_Inputs[i].m_Default; }     // (before the exits: a touch-down asks where the switch would go)
+            // the clip a state starts from: its clip, or a blend space's heaviest at the inputs now (m_Scale: its length over the first point's)
+            const auto StartClip = [&](const xlocomotion::state_play& P) -> heaviest
+            {
+                if (!pPkg) return {};
+                const auto In = [&](int i) { return i >= 0 && i < int(Run.m_Snap.m_Values.size()) ? Run.m_Snap.m_Values[std::size_t(i)] : 0.0f; };
+                if (P.m_AxisX >= 0 && !P.m_Points.empty())
+                {
+                    if (const auto H = Heaviest(P, SpaceWeights(P, { In(P.m_AxisX), In(P.m_AxisY) }), *pPkg); H.m_Clip >= 0) return H;
+                    return { pPkg->findClipIndex(xstrtool::CRC32(P.m_Points[0].m_Clip)), 1.0f, 0 };
+                }
+                return { P.m_Clip.empty() ? -1 : pPkg->findClipIndex(xstrtool::CRC32(P.m_Clip)), 1.0f, 0 };
+            };
             for (std::size_t k = 0; k < Run.m_R.m_Levels.size(); ++k)
             {
                 const auto* pL = Run.m_R.Level(T, k); const int a = pL ? pL->Find(Run.m_R.m_Levels[k].m_Active) : -1;
@@ -294,14 +329,15 @@ namespace xlionrender
                 const auto* pP = Run.m_S.Play(pL->m_States[std::size_t(a)].m_Id);
                 bool bOpen = false;
                 if (pP && pP->m_ExitEvent) { for (int i = 0; i < int(A.m_nFired); ++i) bOpen |= A.m_Fired[std::size_t(i)].m_NameHash == pP->m_ExitEvent; }
-                else if (const auto* pTr = pP && pPkg && pSkel ? RhythmOf(*pPkg, *pSkel, A.m_Clip, pP->m_ExitBone) : nullptr)
+                else if (const auto* pTr = pP && pPkg && pSkel ? RhythmOf(*pPkg, *pSkel, Cp, pP->m_ExitBone) : nullptr)
                 {   // a touch-down between last update's clip time and this one's (a loop that wrapped: past the last or up to the new); on a
                     // looping clip a moment: closed again first, so the switch happens at a touch-down, not any time after the first
                     if (A.m_bLoop) Run.m_R.m_Levels[k].Rearm(*pL, pL->m_States[std::size_t(a)].m_ExitMarker);
+                    const float tNow = A.m_Time * Sc, tLast = Run.m_LastTime * Sc;
                     for (std::size_t i = 0; i < pTr->m_Down.size(); ++i)
                     {
                         const float d = pTr->m_Down[i];
-                        if (!(A.m_Time >= Run.m_LastTime ? d > Run.m_LastTime && d <= A.m_Time : d > Run.m_LastTime || d <= A.m_Time)) continue;
+                        if (!(tNow >= tLast ? d > tLast && d <= tNow : d > tLast || d <= tNow)) continue;
                         // R244: only the touch-down that lands the way the next state's clip does - the switch tried on a copy says which state
                         float Alike = 1; bool bLeave = true;
                         if (!pTr->m_DownVel.empty())
@@ -309,12 +345,11 @@ namespace xlionrender
                             auto Dry = Run.m_R; Dry.m_Levels[k].Signal(*pL, pL->m_States[std::size_t(a)].m_ExitMarker); Dry.Decide(T, Run.m_Snap, Run.m_Tick + 1);
                             if (const auto* pTo = Dry.Leaf() != Run.m_R.Leaf() ? Run.m_S.Play(Dry.Leaf()) : nullptr)
                             {
-                                const std::string& Cn = pTo->m_AxisX >= 0 && !pTo->m_Points.empty() ? pTo->m_Points[0].m_Clip : pTo->m_Clip;
-                                const int New = Cn.empty() ? -1 : pPkg->findClipIndex(xstrtool::CRC32(Cn));
+                                const int New = StartClip(*pTo).m_Clip;
                                 if (const auto* pN = New >= 0 ? RhythmOf(*pPkg, *pSkel, New, pP->m_ExitBone) : nullptr) bLeave = pTr->LeaveAt(i, *pN, &Alike);
                             }
                         }
-                        if (bLeave) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s, {:.0f} deg off", pP->m_ExitBone, d, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }
+                        if (bLeave) { bOpen = true; Run.m_ExitHow = std::format(", exit at the {} touch-down {:.2f} s{}, {:.0f} deg off", pP->m_ExitBone, d, CpOf, std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f); }
                     }
                 }
                 else bOpen = A.m_Time < Run.m_LastTime || !A.m_bPlaying;     // (no channel to bake: at the clip's end)
@@ -335,17 +370,20 @@ namespace xlionrender
                     // where the new clip starts: in step with a rhythm channel (the phase the clip playing had on it), pose matched (its frame
                     // nearest the pose now and where it heads), else at 0 - the editor's rules, xlocomotion::motion
                     float Start = 0; std::string How;
-                    const int Old = A.m_Clip, New = pPkg && !Clip.empty() ? pPkg->findClipIndex(xstrtool::CRC32(Clip)) : -1;
+                    // the clips compared (the editor's ClipOf): the one the old state's rhythm and pose are read off, and the one the new state
+                    // starts from (a blend space: its heaviest; its start goes to the first point's clock by the shared phase)
+                    const auto Nw = StartClip(*pPlay); const int Old = Cp, New = Nw.m_Clip;
                     if (!bEnter && pPkg && pSkel && Old >= 0 && New >= 0)
                     {
+                        const float OldT = A.m_Time * Sc;
                         // in step with a rhythm channel: R244 the plant that lands the way the old clip's foot did
                         float TIn = -1, Alike = 1;
                         if (!pPlay->m_InStepBone.empty() && !pPlay->m_bPoseMatch)
                             if (const auto *pO = RhythmOf(*pPkg, *pSkel, Old, pPlay->m_InStepBone), *pN = RhythmOf(*pPkg, *pSkel, New, pPlay->m_InStepBone); pO && pN)
-                                if (const float Ph = pO->Phase(A.m_Time); Ph >= 0) TIn = pN->TimeInStep(Ph, pO->Period(A.m_Time), 0, pO->DownVelAt(A.m_Time), &Alike);
+                                if (const float Ph = pO->Phase(OldT); Ph >= 0) TIn = pN->TimeInStep(Ph, pO->Period(OldT), 0, pO->DownVelAt(OldT), &Alike);
                         // R245: in step unless pose match fits clearly better (the cost of motion matching: positions and where they head)
                         const auto& Co = pPkg->getClips()[std::size_t(Old)]; const auto& Cn = pPkg->getClips()[std::size_t(New)];
-                        const auto Ch = TIn >= 0 || pPlay->m_bPoseMatch ? xlocomotion::motion::ChooseStart(TIn, pPlay->m_bPoseMatch, PosesOf(*pPkg, *pSkel, Old), Co.m_FPS, A.m_bLoop, A.m_Time, PosesOf(*pPkg, *pSkel, New), Cn.m_FPS, pPlay->m_bLoop) : xlocomotion::motion::start_choice{};
+                        const auto Ch = TIn >= 0 || pPlay->m_bPoseMatch ? xlocomotion::motion::ChooseStart(TIn, pPlay->m_bPoseMatch, PosesOf(*pPkg, *pSkel, Old), Co.m_FPS, A.m_bLoop, OldT, PosesOf(*pPkg, *pSkel, New), Cn.m_FPS, pPlay->m_bLoop) : xlocomotion::motion::start_choice{};
                         const int Deg = int(std::lround(std::acos(std::clamp(Alike, -1.0f, 1.0f)) * 57.2958f));
                         if (Ch.m_Time >= 0)
                         {
@@ -353,6 +391,9 @@ namespace xlionrender
                             if (!Ch.m_bPoseMatched) How = std::format(", in step from {:.2f} s, {} deg off{}", Start, Deg, Ch.m_InStepError >= 0 ? std::format(", {:.1f} cm", Ch.m_InStepError * 100) : std::string{});
                             else if (TIn >= 0) How = std::format(", in step {:.1f} cm off: pose matched from {:.2f} s, {:.1f} cm off", Ch.m_InStepError * 100, Start, Ch.m_PoseError * 100);
                             else How = std::format(", pose matched from {:.2f} s, {:.1f} cm off", Start, Ch.m_PoseError * 100);
+                            if (Nw.m_Point) How += ", started off " + pPlay->m_Points[Nw.m_Point].m_Clip;
+                            if (Nw.m_Scale > 0) Start /= Nw.m_Scale;
+                            How += CpOf;
                         }
                     }
                     if (!Clip.empty()) { A.m_ClipName = Clip; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = false; A.m_bLoop = pPlay->m_bLoop; A.m_bPlaying = true; }
@@ -367,7 +408,7 @@ namespace xlionrender
                 Run.m_ExitHow.clear();
             }
             if (pPlay && pPlay->m_State != Run.m_SmState) { Run.m_SmState = pPlay->m_State; Run.m_Sm.Reset(); }
-            if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix, Run.m_Sm, Dt); else { A.m_nMix = 0; Run.m_Mix.clear(); Run.m_SmState = 0; }
+            if (pPlay) StatesMix(A, *pPlay, Run.m_Snap, pPkg, Run.m_Mix, Run.m_Sm, Dt, Run); else { A.m_nMix = 0; Run.m_Mix.clear(); Run.m_SmState = 0; Run.m_Main = -1; Run.m_MainScale = 1; Run.m_MainName.clear(); }
             Run.m_Snap.Next();
             const auto& L = Run.m_R.m_Levels.back();
             const bool bWait = std::any_of(D.begin(), D.end(), [](auto& X) { return X.m_Reason == st::reason::wait_blend; });
