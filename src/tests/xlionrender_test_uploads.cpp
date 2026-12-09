@@ -143,7 +143,8 @@ int main()
         xlionrender::render_view View;
         CHECK(!Renderer.CreateView(View, { .m_Width = 16, .m_Height = 16 }), "CreateView");
         xgpu::tools::view Camera;
-        for (int f = 0; f < 4; ++f) CHECK(App.RenderFrame(Empty, View, Camera), "frames before counting");
+        // (16, not 4: the earlier sections' destroys still retire at the 5th frame - 148 ranges at frames 2-4, 143 from frame 5 on, 2026-12-09)
+        for (int f = 0; f < 16; ++f) CHECK(App.RenderFrame(Empty, View, Camera), "frames before counting");
         const auto Before = Device.getMemoryStats();
         std::vector<xgpu::texture> Many(200);
         for (auto& T : Many) CHECK(MakeTexture(T, 128, 7), "block texture");
@@ -160,21 +161,22 @@ int main()
         CHECK(Device.getMemoryStats().m_nBlocks == Full.m_nBlocks, "Made again: %d blocks, was %d (the freed ranges reused)", Device.getMemoryStats().m_nBlocks, Full.m_nBlocks);
         for (auto& T : Many) Device.Destroy(std::move(T));
 
-        // Blocks that empty go back to the driver but one spare (a texture moving to fewer mips gives its memory back): 48 textures of
-        // 4 MB fill 3+ new blocks; destroyed, at most one more block than before is left
+        // Blocks that empty go back to the driver but one spare (a texture moving to fewer mips gives its memory back): 64 textures of
+        // 3.8 MB (1000 x 1000: under vram_dedicated_image_v, the 4 MB from which an image takes an allocation of its own - 1024 x 1024 never
+        // reached a block) fill 3+ new blocks; destroyed, at most one more block than before is left
         for (int f = 0; f < 4; ++f) CHECK(App.RenderFrame(Empty, View, Camera), "frames for the destroys above to retire");
         const auto Before2 = Device.getMemoryStats();
-        std::vector<xgpu::texture> Large(48);
-        for (auto& T : Large) CHECK(MakeTexture(T, 1024, 33), "4 MB texture");
+        std::vector<xgpu::texture> Large(64);
+        for (auto& T : Large) CHECK(MakeTexture(T, 1000, 33), "3.8 MB texture");
         const auto Full2 = Device.getMemoryStats();
-        CHECK(Full2.m_nBlocks >= Before2.m_nBlocks + 3 && Full2.m_nDedicated == Before2.m_nDedicated, "48 textures of 4 MB: %d blocks more, %d of their own more", Full2.m_nBlocks - Before2.m_nBlocks, Full2.m_nDedicated - Before2.m_nDedicated);
+        CHECK(Full2.m_nBlocks >= Before2.m_nBlocks + 3 && Full2.m_nDedicated == Before2.m_nDedicated, "64 textures of 3.8 MB: %d blocks more, %d of their own more", Full2.m_nBlocks - Before2.m_nBlocks, Full2.m_nDedicated - Before2.m_nDedicated);
         for (auto& T : Large) { Device.Destroy(std::move(T)); T.m_Private.reset(); }
         for (int f = 0; f < 4; ++f) CHECK(App.RenderFrame(Empty, View, Camera), "frames for the destroys to retire");
         const auto Freed2 = Device.getMemoryStats();
-        std::printf("VRAM: %d blocks -> %d with the 4 MB textures -> %d destroyed\n", Before2.m_nBlocks, Full2.m_nBlocks, Freed2.m_nBlocks);
+        std::printf("VRAM: %d blocks -> %d with the 3.8 MB textures -> %d destroyed\n", Before2.m_nBlocks, Full2.m_nBlocks, Freed2.m_nBlocks);
         CHECK(Freed2.m_nRanges == Before2.m_nRanges && Freed2.m_nBlocks <= Before2.m_nBlocks + 1, "Destroyed: %d blocks left (were %d before, %d full)", Freed2.m_nBlocks, Before2.m_nBlocks, Full2.m_nBlocks);
-        for (auto& T : Large) CHECK(MakeTexture(T, 1024, 34), "4 MB texture again (released slots reused)");
-        CHECK(Device.getMemoryStats().m_nRanges == Before2.m_nRanges + 48, "made again: %d ranges more", Device.getMemoryStats().m_nRanges - Before2.m_nRanges);
+        for (auto& T : Large) CHECK(MakeTexture(T, 1000, 34), "3.8 MB texture again (released slots reused)");
+        CHECK(Device.getMemoryStats().m_nRanges == Before2.m_nRanges + 64, "made again: %d ranges more", Device.getMemoryStats().m_nRanges - Before2.m_nRanges);
         for (auto& T : Large) Device.Destroy(std::move(T));
         Renderer.DestroyView(View);
     }
