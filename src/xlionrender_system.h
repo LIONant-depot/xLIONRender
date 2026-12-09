@@ -2170,7 +2170,8 @@ namespace xlionrender
         {
             xlioncore::PropagateHierarchy(*this);       // the world pose of every child, from the Transforms as they are now (this is after everything that moves things)
             CollectText(View, pRoles);
-            if (m_PrimitivesInScene.second == View && m_Frame - m_PrimitivesInScene.first <= 3) return;     // (the scene of this view draws them: RenderScene, a Collect or two ago - views collect in turn)
+            const bool bRoles = pRoles && pRoles->m_nContext > 0;      // a context to fade: its Primitives are drawn here, by the roles (RenderScene leaves them out)
+            if (!bRoles && m_PrimitivesInScene.second == View && m_Frame - m_PrimitivesInScene.first <= 3) return;     // (the scene of this view draws them: RenderScene, a Collect or two ago - views collect in turn)
             xecs::query::instance Query;
             Query.m_Must.AddFromComponents<xlioncore::transform, primitive>();
             LeaveOut(Query, View);
@@ -2277,7 +2278,9 @@ namespace xlionrender
                     R.AddMesh(C, pMaterial, L2W, Ent.m_Value);
                 });
             }
-            {   // the Primitives, as Meshes of this scene (one depth with everything else); Collect leaves them out of the old overlay for this view
+            if (!(pRoles && pRoles->m_nContext > 0))
+            {   // the Primitives, as Meshes of this scene (one depth with everything else); Collect leaves them out of the old overlay for this view.
+                // Not with a context (editing in context): the overlay draws them by role - the context, the fade over it, the document over the fade (xlionrender::roles)
                 xecs::query::instance Query;
                 Query.m_Must.AddFromComponents<xlioncore::transform, primitive>();
                 LeaveOut(Query, View);
