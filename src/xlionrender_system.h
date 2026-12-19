@@ -75,6 +75,9 @@
 
 namespace xlionrender
 {
+    // R228 root offset (FollowParent with RootLag): where the drawn body is off its capsule, world - added where it is posed and drawn
+    inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
+
     // The Animation system: while the game runs, each playing Animation's time moves on by the frame's game time x its speed - wrapped into its
     // clip when it loops, stopped at an end when it does not (Playing off). The clip's length from its package as loaded (the Animation's, else
     // its Skinned Mesh's geometry's own); not loaded yet: the time just moves. The pose is the renderer's (scene_renderer::AddSkinnedMesh)
@@ -128,7 +131,7 @@ namespace xlionrender
                 }
                 const auto T = xlioncore::WorldOf(Local, pParent, pRender, Interpolate);
                 if (!T.m_Scale.isFinite() || T.m_Scale.m_X == 0.0f || T.m_Scale.m_Y == 0.0f || T.m_Scale.m_Z == 0.0f) return;
-                xmath::fmat4 L2W; L2W.setupSRT(T.m_Scale, T.m_Rotation, T.m_Position);
+                xmath::fmat4 L2W; L2W.setupSRT(T.m_Scale, T.m_Rotation, T.m_Position + RootOffsetOf(A));
                 const std::uint64_t Pkg = A.m_Package.empty() ? pGeom->getAnimationRef().m_Instance.m_Value : A.m_Package.m_Instance.m_Value;
                 auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
                 const bool bClip = pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getBoneNameHashes().size() == pSkel->getBones().size();
@@ -526,6 +529,31 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
+                if (A.m_RootLag > 0 && pT && pGame->m_Time.m_DeltaTime > 0)
+                {   // ROOT OFFSET (R228, locomotion roadmap item 2; the same mechanism and defaults as the Player Gym's ragdoll path on anim/frame-loop,
+                    // 7de40d1 + 8950025 - the two must become one when that branch lands): the capsule stays game-fast; the drawn body moves as its clip
+                    // walks (the warped root motion, RootToVelocity) and the capsule's own move is taken back, the gap closing with a half-life (RootLag),
+                    // at most RootLagCatchUp x the capsule's speed or of the body's own steps, the faster (a stopped capsule and a standing body: the planted feet are not dragged; a 0.1 m/s floor glided 3 s after a jog stop),
+                    // capped (RootLagCap). Lesson 5: the capsule turned 90 deg in 0.13 s and the body's travel with it, before the head could lead
+                    const float Dt = pGame->m_Time.m_DeltaTime;
+                    // (the capsule where it is DRAWN (W, smooth); the offset is world and is added where the body is posed and drawn - written into the
+                    // child's local position it came back through the hierarchy and the fixed-step capsule: the body zigzagged, the feet skated 0.7 m/s)
+                    xmath::fquat Rp = xmath::fquat::fromIdentity(); const xmath::fvec3 Pc = W;
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
+                    if (A.m_bRootOff)
+                    {
+                        auto CapD = Pc - A.m_RootOffCap; CapD.m_Y = 0;
+                        // (the body: as its clip walks, warped - the eased warp turns it later than the capsule; standing: nothing)
+                        auto Body = (Rp * (pT->m_Rotation * A.m_ClipVel)) * Dt; Body.m_Y = 0;     // (Move's units: world)
+                        if (Body.Length() > 0.5f) Body = CapD;                      // (a teleport, a jump: no offset from it)
+                        A.m_RootOff = A.m_RootOff + Body - CapD;
+                        const auto Want = A.m_RootOff * (1.0f - std::exp(-0.69314718f * Dt / A.m_RootLag));
+                        const float Mx = A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();
+                        A.m_RootOff = A.m_RootOff - (Lw > Mx ? Want * (Mx / Lw) : Want);
+                        if (const float L = A.m_RootOff.Length(); L > A.m_RootLagCap) A.m_RootOff = A.m_RootOff * (A.m_RootLagCap / L);
+                    }
+                    A.m_bRootOff = true; A.m_RootOffCap = Pc;
+                }
                 static const bool s_NoAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();   // (experiments: off)
                 if (A.m_bLookAhead && !s_NoAhead && pT)
                 {   // look first (Tomas 2026-12-19): the head turns toward the INTENT - the parent's Locomotion Move, which the game sets now - while the
@@ -634,13 +662,13 @@ namespace xlionrender
             // stride and orientation warping (K2): the game asks a velocity (Move), the clip walks at its own; the clip's time runs at the Rate,
             // its root motion turns by the Angle and stretches by the Stride, and the renderer warps the pose the same way (the feet stay planted)
             xanimation::warp_params Wp;
-            xmath::fvec3 ClipDir(0, 0, 0);                      // (the clip's travel, unit, before the turn: the eased turn is applied to it below)
+            xmath::fvec3 ClipDir(0, 0, 0); float ClipSpeed = 0;  // (the clip's travel, unit, before the turn: the eased turn is applied to it below)
             if (pT && (A.m_bRootMotion || A.m_bFollowParent) && A.m_Speed > 0 && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0))
             {
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
                 Wp = xanimation::WarpFor(CV, A.m_Move);
-                if (const float L = CV.Length(); L > 1e-4f) ClipDir = CV * (1.0f / L);
+                if (const float L = CV.Length(); L > 1e-4f) { ClipDir = CV * (1.0f / L); ClipSpeed = L; }
                 A.m_Time = Before + pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate * Wp.m_Rate * SpaceRate;
             }
             // (eased, not snapped: a matching jump changes the clip's travel and with it the angle - up to 90 deg in a frame swung the legs:
@@ -654,6 +682,7 @@ namespace xlionrender
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
                 if (ClipDir.LengthSq() > 0) Wp.m_Dir = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Wp.m_Angle) * ClipDir;
                 A.m_WarpStride = Wp.m_Stride; A.m_WarpAngle = Wp.m_Angle; A.m_WarpDir = Wp.m_Dir;
+                A.m_ClipVel = ClipDir.LengthSq() > 0 ? Wp.m_Dir * (ClipSpeed * Wp.m_Stride * Wp.m_Rate) : xmath::fvec3(0, 0, 0);
             }
             // U1 distance matching (motion/xanimation_distance_match.h): the time where the clip's root has as far left to go (a stop) or has gone
             // as far (a start) as the body has to or from Target, on the ground plane; the clip's root motion is the distance curve
@@ -2344,6 +2373,7 @@ namespace xlionrender
                 {
                     xmath::fmat4 L2W;
                     if (Hidden(Ent.m_Value) || !L2WOf(Local, pParent, pRender, L2W)) return;
+                    if (pAnim) if (const auto Ro = RootOffsetOf(*pAnim); Ro.LengthSq() > 0) L2W = xmath::fmat4::fromTranslation(Ro) * L2W;     // (R228: the body off its capsule)
                     R.AddSkinnedMesh(C, pAnim, L2W, Ent.m_Value, pRagdoll && pRagdoll->m_bActive ? pRagdoll->m_pRuntime : nullptr, Alpha);
                 });
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();

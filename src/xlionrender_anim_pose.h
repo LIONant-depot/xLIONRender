@@ -228,6 +228,12 @@ namespace xlionrender
                                     {   // (quick: the head is there in ~0.1 s; weight 0 when there is nothing to look at - the clip's own head comes back)
                                         xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f;
                                         const float Yw = m_pSpringAnim->m_AheadYaw;
+                                        {   // (the head eased in the WORLD: as the body turns under it, its angle off the body is taken back by as much - eased
+                                            // off the body, it lagged the body's turn and looked ~10 deg past the new direction)
+                                            const auto F = pL2W->ExtractRotation() * xmath::fvec3(0, 0, 1); const float By = std::atan2(F.m_X, F.m_Z);
+                                            if (Tr.m_bAheadBody && Tr.m_Look.m_bInit) Tr.m_Look.m_Yaw -= std::remainder(By - Tr.m_AheadBody, 6.2831853f);
+                                            Tr.m_AheadBody = By; Tr.m_bAheadBody = true;
+                                        }
                                         xanimation::LookAtAngles(S.view(), S.m_LookAt, m_AnimPose, Yw, 0.0f, std::fabs(Yw) > 0.05f ? 1.0f : 0.0f, Dt, Tr.m_Look, Lp);
                                     }
                                     else if (m_pSpringAnim && m_pSpringAnim->m_bLookAngles)
@@ -579,6 +585,7 @@ namespace xlionrender
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};
+            float                                   m_AheadBody = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
             float                                   m_ForceBlend = 0, m_StartDt = 0;    // (HandOver: the next transition's blend and its poses' spacing)
             xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
             std::uint32_t                           m_OvPlay = 0;
