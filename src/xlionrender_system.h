@@ -529,6 +529,8 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
+                A.m_CourseItem = -1;
+                (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (!L.m_Course.empty() && L.m_CourseT >= 0) A.m_CourseItem = L.m_CourseI; });
                 if (A.m_RootLag > 0 && pT && pGame->m_Time.m_DeltaTime > 0)
                 {   // ROOT OFFSET (R228, locomotion roadmap item 2; the same mechanism and defaults as the Player Gym's ragdoll path on anim/frame-loop,
                     // 7de40d1 + 8950025 - the two must become one when that branch lands): the capsule stays game-fast; the drawn body moves as its clip

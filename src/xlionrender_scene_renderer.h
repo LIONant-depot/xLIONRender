@@ -674,7 +674,8 @@ namespace xlionrender
                 , P.m_X, P.m_Y, P.m_Z, std::atan2(Fwd.m_X, Fwd.m_Z) * 57.29578f);
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
-            std::fprintf(&F, "],\"events\":[");
+            if (A.m_CourseItem >= 0) std::fprintf(&F, "],\"ci\":%d,\"events\":[", A.m_CourseItem);      // (the Locomotion.Course item it walks: a turn sensor knows each change's time)
+            else std::fprintf(&F, "],\"events\":[");
             for (int i = 0; i < A.m_nFired; ++i) std::fprintf(&F, i ? ",[%d,%d,%u]" : "[%d,%d,%u]", int(A.m_Fired[std::size_t(i)].m_Kind), int(A.m_Fired[std::size_t(i)].m_Bone), A.m_Fired[std::size_t(i)].m_NameHash);
             std::fprintf(&F, "]");
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && SI->second.m_LookAt.valid() && int(m_PoseWorlds.size()) > SI->second.m_LookAt.m_Head)
