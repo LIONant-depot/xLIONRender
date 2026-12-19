@@ -55,6 +55,7 @@ namespace xlionrender
     struct scene_renderer : anim_poser       // (K0c: the poser is shared with the Animation system, which poses once per update; this one poses what it did not)
     {
         const anim_poser*                               m_pUpdated = nullptr;           // (K0c: the world's Animation system's poser, set by the render system each frame)
+        const std::uint64_t                             m_Serial = [] { static std::atomic<std::uint64_t> N{0}; return ++N; }();   // (this renderer's own number: the trace's world; an address is reused by the next world)
         instance                                        m_Renderer;
         render_view                                     m_View;
         scene                                           m_Scene;
@@ -624,7 +625,7 @@ namespace xlionrender
         // fired, the warp. A reader turns it into numbers (slides, pops) and pictures (onion skins, foot paths).
         // One trace per process, shared by every renderer (the edit world and each Play copy draw through their own renderer): "w" tells
         // the worlds apart, "e" is the entity's handle in its world.
-        struct anim_trace { std::mutex m_Lock; std::FILE* m_pFile = nullptr; bool m_bTried = false; std::unordered_map<const void*, int> m_Skeletons, m_Worlds; std::chrono::steady_clock::time_point m_T0; std::uint64_t m_Lines = 0; };
+        struct anim_trace { std::mutex m_Lock; std::FILE* m_pFile = nullptr; bool m_bTried = false; std::unordered_map<const void*, int> m_Skeletons; std::unordered_map<std::uint64_t, int> m_Worlds; std::chrono::steady_clock::time_point m_T0; std::uint64_t m_Lines = 0; };
         static anim_trace& AnimTrace() noexcept { static anim_trace T; return T; }
         void TraceAnimation(std::uint64_t Entity, const xskeleton::skeleton& Skel, const animation& A, const xmath::fmat4& L2W) noexcept
         {
@@ -660,12 +661,16 @@ namespace xlionrender
             const float T = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_Trace.m_T0).count();
             const auto P = L2W.ExtractPosition(); const auto Q = L2W.ExtractRotation().NormalizeSafeCopy();
             const auto Fwd = Q * xmath::fvec3(0, 0, 1);
-            const int World = m_Trace.m_Worlds.try_emplace(this, int(m_Trace.m_Worlds.size())).first->second;
+            // a world is its renderer's serial number, not its address: the edit world is freed for Play and Play's copy took its address,
+            // so both came out as one "w" with shifted handles (2026-12-19, animcheck's gate read the edit world's still characters as Play's
+            // frozen ones, 1 run in 6). "pu": 1 = posed by that world's update (K0c), 0 = posed here (no update posed it this frame)
+            const bool  bByUpdate = m_pUpdated && m_pUpdated->Posed(Entity);
+            const int   World     = m_Trace.m_Worlds.try_emplace(m_Serial, int(m_Trace.m_Worlds.size())).first->second;
             // ("rv": the root motion handed to a game's mover (RootToVelocity, world m/s) - the entity itself stays; a trace reader moves the
             // body by it, as a game would, or a stop that travels reads as feet sliding in place (2026-12-08))
             const auto RV = A.m_bRootToVelocity && A.m_bRootMotion ? A.m_RootVelocity : xmath::fvec3(0, 0, 0);
-            std::fprintf(&F, "{\"t\":%.4f,\"w\":%d,\"e\":%llu,\"sk\":%d,\"clip\":%d,\"ct\":%.4f,\"jumps\":%u,\"move\":[%.3f,%.3f],\"rv\":[%.4f,%.4f],\"stride\":%.3f,\"warp\":%.2f,\"pos\":[%.4f,%.4f,%.4f],\"yaw\":%.2f,\"locked\":["
-                , T, World, (unsigned long long)Entity, It->second, A.m_Clip, A.m_Time, A.m_MatchJumps, A.m_Move.m_X, A.m_Move.m_Z, RV.m_X, RV.m_Z, A.m_WarpStride, A.m_WarpAngle * 57.29578f
+            std::fprintf(&F, "{\"t\":%.4f,\"w\":%d,\"e\":%llu,\"pu\":%d,\"sk\":%d,\"clip\":%d,\"ct\":%.4f,\"jumps\":%u,\"move\":[%.3f,%.3f],\"rv\":[%.4f,%.4f],\"stride\":%.3f,\"warp\":%.2f,\"pos\":[%.4f,%.4f,%.4f],\"yaw\":%.2f,\"locked\":["
+                , T, World, (unsigned long long)Entity, int(bByUpdate), It->second, A.m_Clip, A.m_Time, A.m_MatchJumps, A.m_Move.m_X, A.m_Move.m_Z, RV.m_X, RV.m_Z, A.m_WarpStride, A.m_WarpAngle * 57.29578f
                 , P.m_X, P.m_Y, P.m_Z, std::atan2(Fwd.m_X, Fwd.m_Z) * 57.29578f);
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
