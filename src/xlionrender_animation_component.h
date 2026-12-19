@@ -88,6 +88,10 @@ namespace xlionrender
         bool                m_bFootIK   = false;
         xmath::fvec3        m_LookAt    {0, 0, 0};  // K3: a world point the head turns toward (spine, neck, head share it; limits 70 deg either side, 35 up, 45 down)
         float               m_LookAtWeight = 0;     //   0: off (eases out), 1: full
+        bool                m_bLookAhead = false;   // look first, then move (Tomas 2026-12-19): on a change of direction the head (then the chest: the look-at chain)
+                                                    // turns toward where it is asked to go before the body turns; the body's turn eases in after it
+        float               m_AheadYaw = 0;         // (LookAhead: the head's yaw asked this update, radians off the body's facing; not saved)
+        float               m_AheadT = 0, m_TurnRamp = 0;   // (LookAhead: how long the facing has had a gap to close, s; the body's turn rate 0..1; not saved)
         bool                m_bPlayer   = false;    // K4: the player drives it (the game's input: Move in the world, FaceMove) - ponytail: game logic in the animation component, until a controller component exists
         bool                m_bFollowParent = false; // G0: the character is the look of a parent that something else moves (a physics body): Move is the parent's own velocity, it turns toward where it goes, no root motion
         bool                m_bMarkIssue = false;   // while the game runs: the last 20 s of motion matching's decisions go to a file, then it clears (not saved)
@@ -238,6 +242,7 @@ namespace xlionrender
         , obj_member<"Player",    &animation::m_bPlayer, member_help<"While the game runs the player drives this character: the left stick / WASD (camera-relative, from the Play view) is the Move in the world, Shift or a full stick runs; it faces where it goes. Use with RootMotion + MotionMatching (+ FootLock, Collide)">>
         , obj_member<"PlayerSpeed", &animation::m_PlayerSpeed, member_help<"Player: the walking speed at full stick (units per second)">>
         , obj_member<"PlayerRunSpeed", &animation::m_PlayerRunSpeed, member_help<"Player: the speed with Run held (Shift, or the pad's stick pushed fully)">>
+        , obj_member<"LookAhead", &animation::m_bLookAhead, member_help<"Look first, then move: when it is asked to go another way (a turn, a start toward a side) the head turns there first, the chest with it, then the hips and the feet - the body's turn eases in behind the head (the look-at chain, 70 deg either side). Off: the body turns as one piece. LookAtWeight above 0 wins">>
         , obj_member<"LookAtWeight", &animation::m_LookAtWeight, member_help<"How much the head turns toward LookAt: 0 off (eases back to the clip's own head), 1 full">>
         , obj_member<"FootIK",    &animation::m_bFootIK, member_help<"While the game runs the feet stand on the physics ground under them (stairs, slopes, kerbs): a ray down at each foot, each foot up or down by its ground, the hips follow the lowest, planted feet tilt to the slope. Off: the clip's flat floor">>
         , obj_scope<"Springs"

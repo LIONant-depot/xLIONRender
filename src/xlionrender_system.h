@@ -526,6 +526,17 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
+                static const bool s_NoAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();   // (experiments: off)
+                if (A.m_bLookAhead && !s_NoAhead && pT)
+                {   // look first (Tomas 2026-12-19): the head turns toward the INTENT - the parent's Locomotion Move, which the game sets now - while the
+                    // body (its facing, below) follows the velocity the controller builds up: the gaze leads the hips, the feet and the travel
+                    xmath::fvec3 Want(0, 0, 0);
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Want = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                    if (Want.Length() < 0.1f) Want = A.m_MoveAhead.Length() > 0.3f ? A.m_MoveAhead : xmath::fvec3(0, 0, 0);
+                    float Yaw = 0;
+                    if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = std::atan2(F.m_X, F.m_Z); }
+                    A.m_AheadYaw = std::clamp(Yaw, -1.2217305f, 1.2217305f);        // (the look-at chain's 70 deg)
+                }
             }
             // Smart Primitive step 5: an interaction asked (Interact): an accepted entry chosen, walked to by locomotion (Move/Face, world), its
             // take then the interaction clip played as one-shots chained through the one-shot's way back; never a snap. ponytail: the nearest entry,
@@ -722,7 +733,20 @@ namespace xlionrender
             if (pT && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s)
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
-                const float Err = std::atan2(F.m_X, F.m_Z), Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
+                const float Err = std::atan2(F.m_X, F.m_Z); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
+                static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
+                if (A.m_bLookAhead && !s_NoAheadTurn)
+                {   // look first: the body starts turning once the head has had LookLead to lead, then its rate eases in over TurnEase (the head's
+                    // look-at closes 63 % of its gap in 0.06 s); a small correction (< 10 deg) turns at once. 100STYLE: when the head leads, by 0.23 s at p50.
+                    // The body then turns up to 270 deg/s, not 180: the wait is made up (a turn-around waited and walked sideways, the warp at 64 deg)
+                    constexpr float LookLead = 0.08f, TurnEase = 0.15f;
+                    Max *= 1.5f;
+                    const float Dt = pGame->m_Time.m_DeltaTime;
+                    if (std::fabs(Err) > 0.1745f) A.m_AheadT += Dt; else { A.m_AheadT = 0; A.m_TurnRamp = 1; }
+                    if (A.m_AheadT > 0 && A.m_AheadT <= Dt * 1.5f) A.m_TurnRamp = 0;                   // (a new gap: the body waits for the head)
+                    if (A.m_AheadT > LookLead) A.m_TurnRamp = std::min(1.0f, A.m_TurnRamp + Dt / TurnEase);
+                    Max *= A.m_TurnRamp * A.m_TurnRamp * (3 - 2 * A.m_TurnRamp);
+                }
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }

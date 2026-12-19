@@ -202,7 +202,8 @@ namespace xlionrender
                             if (bClip && pL2W && S.m_LookAt.valid())  // look-at: after the feet (the chain is above the hips), toward a world point in the entity's frame
                             {
                                 auto& Tr = m_Tracks[Entity];
-                                if (LookAtWeight > 0 || Tr.m_Look.m_W > 0)
+                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead;     // (look first: the intent's yaw)
+                                if (LookAtWeight > 0 || Tr.m_Look.m_W > 0 || bAhead)
                                 {
                                     const auto Now = std::chrono::steady_clock::now();
                                     const float Dt = Tr.m_LookT.time_since_epoch().count() ? Elapsed(Tr.m_LookT, Now) : 0.0f;
@@ -223,7 +224,13 @@ namespace xlionrender
                                         }
                                         if (Tr.m_AimChain.valid()) pChain = &Tr.m_AimChain;
                                     }
-                                    if (m_pSpringAnim && m_pSpringAnim->m_bLookAngles)
+                                    if (bAhead)
+                                    {   // (quick: the head is there in ~0.1 s; weight 0 when there is nothing to look at - the clip's own head comes back)
+                                        xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f;
+                                        const float Yw = m_pSpringAnim->m_AheadYaw;
+                                        xanimation::LookAtAngles(S.view(), S.m_LookAt, m_AnimPose, Yw, 0.0f, std::fabs(Yw) > 0.05f ? 1.0f : 0.0f, Dt, Tr.m_Look, Lp);
+                                    }
+                                    else if (m_pSpringAnim && m_pSpringAnim->m_bLookAngles)
                                         xanimation::LookAtAngles(S.view(), *pChain, m_AnimPose, m_pSpringAnim->m_LookYaw * 0.017453293f, m_pSpringAnim->m_LookPitch * 0.017453293f, LookAtWeight, Dt, Tr.m_Look);
                                     else
                                         xanimation::LookAt(S.view(), *pChain, m_AnimPose, Inv * LookAt, LookAtWeight, Dt, Tr.m_Look);
