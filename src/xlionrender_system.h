@@ -856,6 +856,22 @@ namespace xlionrender
                 for (std::size_t i = 0; i < M.m_Db.m_TravelYaws.size(); ++i) std::printf(" %.0f@%.2f", M.m_Db.m_TravelYaws[i] * 57.29578f, M.m_Db.m_TravelSpeeds[i]);
                 std::printf("\n");
                 for (int c = 0; c < int(Pkg.m_nClips); ++c) { const auto& C = Pkg.getClips()[std::size_t(c)]; std::printf("[AnimMatch]   clip %d: %.2f m/s at %.0f deg, turning %.0f deg/s, %.2f s%s\n", c, C.m_Speed, C.m_Direction, C.m_TurnRate, float(C.m_nFrames) / float(std::max<int>(1, C.m_FPS)), C.m_bLoop ? " loop" : ""); }
+                // the sensor (animation sensors, 2026-12-19): each matching clip as the database reads it - its entries' trajectory 1 s ahead,
+                // raw (the stored value / scale + mean), averaged: the travel the matcher will look for. A clip whose root motion goes straight
+                // ahead but whose database travel is off by tens of degrees is warped by that much at run time (the lesson 5 humanoid: 90 deg)
+                for (int c = 0; c + 1 < int(M.m_Db.m_ClipFirst.size()); ++c)
+                {
+                    const int a0 = M.m_Db.m_ClipFirst[std::size_t(c)], a1 = M.m_Db.m_ClipFirst[std::size_t(c) + 1]; if (a1 <= a0) continue;
+                    const int j = M.m_Db.TrajPos() + 2 * (xanimation::matching_db::traj_count_v - 1); float X = 0, Z = 0, Lo = 1e9f, Hi = -1e9f;
+                    for (int i = a0; i < a1; ++i)
+                    {
+                        const float* F = M.m_Db.At(i); auto Raw = [&](int d) { const float Sc = M.m_Db.m_Scale[std::size_t(d)]; return (std::abs(Sc) > 1e-12f ? F[d] / Sc : 0.0f) + M.m_Db.m_Mean[std::size_t(d)]; };
+                        const float x = Raw(j), z = Raw(j + 1); X += x; Z += z; if (x * x + z * z > 0.09f) { const float y = std::atan2(x, z) * 57.29578f; Lo = std::min(Lo, y); Hi = std::max(Hi, y); }
+                    }
+                    const float n = float(a1 - a0);
+                    std::printf("[AnimMatch]   db clip %d%s: %d entries, travel %.2f m/s at %.0f deg (entries %.0f..%.0f deg)\n", c, c < int(M.m_MirSrc.size()) && M.m_MirSrc[std::size_t(c)] >= 0 ? " (mirrored)" : "", a1 - a0,
+                                std::hypot(X, Z) / n, std::atan2(X, Z) * 57.29578f, Lo < 1e8f ? Lo : 0.0f, Hi > -1e8f ? Hi : 0.0f);
+                }
             }
             if (M.m_Db.m_Entries.empty()) return;
             const auto* pGame = xlioncore::game::From(getGameMgr());
