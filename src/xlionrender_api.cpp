@@ -98,6 +98,10 @@ namespace xlionrender
             {
                 if (auto* pSystem = FindSystem(pWorld)) pSystem->BlitScene(CmdBuffer);
             }
+            void          ReleaseScene(const void* pWorld) noexcept override
+            {
+                if (auto* pSystem = FindSystem(pWorld)) pSystem->ReleaseScene();
+            }
             int           DescribeScene(const void* pWorld, char* pOut, int Capacity) noexcept override
             {
                 auto* pSystem = FindSystem(pWorld);

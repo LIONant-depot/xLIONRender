@@ -2142,6 +2142,7 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, cached_text>  m_Texts;
         int                                             m_Frame = 0;
         std::pair<int, view>                            m_PrimitivesInScene{ -1, view::SCENE };     // (the frame and view whose RenderScene drew the Primitives: Collect leaves them out)
+        int                                             m_nScenesMade = 0;      // (how many times m_pScene was made: > 1 after a ReleaseScene)
         std::unique_ptr<scene_renderer>                 m_pScene;       // the forward renderer of this world (Meshes, lights, Environment), made the first time it is asked to render
         view_options                                    m_ViewOptions;  // the editor's viewing choices (xRenderEditor::SetViewOptions): on top of the Environment, never saved
 
@@ -2293,6 +2294,15 @@ namespace xlionrender
             });
         }
 
+        // Gives the scene renderer's GPU memory back (the device defers each free past the frames still using it); the next RenderScene makes it
+        // again. The Primitives go back to Collect meanwhile.
+        void ReleaseScene() noexcept
+        {
+            if (!m_pScene) return;
+            m_pScene.reset();
+            m_PrimitivesInScene = { -1, view::SCENE };
+        }
+
         // The world's Meshes, lights and Environment as this frame's scene, rendered into the world's view (xlionrender_scene_renderer.h); the host
         // blits it (BlitScene). Called while the frame is built, before the UI is rendered: it records render passes.
         void RenderScene(xgpu::window& Window, xgpu::tools::view& Camera, int W, int H, view View, scene_renderer::overlay_fn pOverlay, void* pUser, const roles* pRoles) noexcept
@@ -2301,7 +2311,11 @@ namespace xlionrender
             if (!pDevice) return;
             xlioncore::resources::Initialize(*pDevice, getGameMgr().m_SceneMgr.m_ProjectPath.c_str());
             XPROFILE_MEM_OWNER("LIONRender: a world's scene renderer");        // (the profiler's memory map: its views, GI, meshes, shadows...)
-            if (!m_pScene) m_pScene = std::make_unique<scene_renderer>();
+            // (a renderer made again after ReleaseScene - a hidden Level shown again: how long its first frame takes, the hitch the user sees)
+            struct made_report { std::chrono::steady_clock::time_point m_T0; int m_nMade; bool m_bOn = false;
+                ~made_report() { if (m_bOn) std::printf("SCENE RENDERER %s: its first frame took %.1f ms\n", m_nMade > 1 ? "made again" : "made",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m_T0).count()), std::fflush(stdout); } } Made{ std::chrono::steady_clock::now(), m_nScenesMade + 1 };
+            if (!m_pScene) { m_pScene = std::make_unique<scene_renderer>(); ++m_nScenesMade; Made.m_bOn = true; }
             auto& R = *m_pScene;
             if (!R.Init(*pDevice)) return;
             { auto* pAnimSys = findSystem<animation_system>(); R.m_pUpdated = pAnimSys ? &pAnimSys->m_Poser : nullptr; }     // (K0c: the poses the update made)
