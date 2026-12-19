@@ -520,6 +520,27 @@ namespace xlionrender
                 A.m_LastWorld = W; A.m_bHasLastWorld = true;
                 A.m_bMoveInWorld = true; A.m_bFaceMove = false; A.m_Move = V;
                 if (V.Length() > 0.3f) FollowFace = V;
+                A.m_bLeadHold = false;
+                {   // Locomotion.LookLead (R253 look first, then move): a start from standing toward a side - the CAPSULE goes at once (the player's
+                    // control has no lag), the DRAWN body waits LookLead (its clip stays, it does not turn, the root offset takes the capsule's move
+                    // up to RootLagCap) while LookAhead turns the head toward the asked Move; then it catches up. 92e93a9 held the capsule: input lag
+                    float Lead = 0; xmath::fvec3 Ask(0, 0, 0);
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Lead = L.m_LookLead; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                    if (Lead > 0 && pT)
+                    {
+                        if (Ask.Length() < 0.1f) { A.m_LeadT = -1; A.m_bLeadStand = true; }
+                        else
+                        {
+                            if (A.m_bLeadStand)
+                            {
+                                const auto F = pT->m_Rotation.ConjugateCopy() * Ask;
+                                if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 0.5236f) A.m_LeadT = Lead;
+                                A.m_bLeadStand = false;
+                            }
+                            if (A.m_LeadT > 0) { A.m_LeadT -= pGame->m_Time.m_DeltaTime; A.m_bLeadHold = true; A.m_Move = xmath::fvec3(0, 0, 0); FollowFace = xmath::fvec3(0, 0, 0); }
+                        }
+                    }
+                }
                 {   // (where the velocity is heading: matching searched with the velocity now only and the clip lagged the body's starts and
                     // brakes - SoccerAnim feet ~130 cm/s; Fable's order: an acceleration-aware wish first)
                     const float Dt = pGame->m_Time.m_DeltaTime, K = 1.0f - std::exp(-Dt / 0.1f);
@@ -550,7 +571,7 @@ namespace xlionrender
                         if (Body.Length() > 0.5f) Body = CapD;                      // (a teleport, a jump: no offset from it)
                         A.m_RootOff = A.m_RootOff + Body - CapD;
                         const auto Want = A.m_RootOff * (1.0f - std::exp(-0.69314718f * Dt / A.m_RootLag));
-                        const float Mx = A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();
+                        const float Mx = A.m_bLeadHold ? 0.0f : A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();      // (LookLead: the body waits)
                         A.m_RootOff = A.m_RootOff - (Lw > Mx ? Want * (Mx / Lw) : Want);
                         if (const float L = A.m_RootOff.Length(); L > A.m_RootLagCap) A.m_RootOff = A.m_RootOff * (A.m_RootLagCap / L);
                     }
@@ -778,6 +799,7 @@ namespace xlionrender
                     if (A.m_AheadT > LookLead) A.m_TurnRamp = std::min(1.0f, A.m_TurnRamp + Dt / TurnEase);
                     Max *= A.m_TurnRamp * A.m_TurnRamp * (3 - 2 * A.m_TurnRamp);
                 }
+                if (A.m_bLeadHold) Max = 0;                         // (LookLead: the body waits for the head)
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }

@@ -94,6 +94,8 @@ namespace xlionrender
         float               m_AheadT = 0, m_TurnRamp = 0;   // (LookAhead: how long the facing has had a gap to close, s; the body's turn rate 0..1; not saved)
         float               m_RootLag = 0.3f, m_RootLagCap = 0.3f, m_RootLagCatchUp = 0.5f;  // R228 root offset (FollowParent): half-life s (0 off), cap m, catch-up x the capsule's speed
         xmath::fvec3        m_RootOff {0, 0, 0}, m_RootOffCap {0, 0, 0}; bool m_bRootOff = false;
+        float               m_LeadT = -1;           // (Locomotion.LookLead: the drawn body's wait left, s; -1 none; not saved)
+        bool                m_bLeadStand = true, m_bLeadHold = false;   // (it stood last frame; the body waits this frame - no clip move, no catch-up, no turn)
         int                 m_CourseItem = -1;      // (FollowParent: the item of its parent's Locomotion.Course playing now, -1 none - the trace says it; not saved)
         xmath::fvec3        m_ClipVel {0, 0, 0};    // (the clip's own velocity as warped and eased, the character's frame, units/s: where its feet carry it; not saved)   // (the body's offset from the capsule, world; the capsule last update; not saved)
         bool                m_bPlayer   = false;    // K4: the player drives it (the game's input: Move in the world, FaceMove) - ponytail: game logic in the animation component, until a controller component exists
