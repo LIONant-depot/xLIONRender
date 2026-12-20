@@ -638,7 +638,7 @@ namespace xlionrender
                 if (const char* pPath = xlionrender::Env("XLION_ANIM_TRACE"); pPath && *pPath)
                 {
                     m_Trace.m_pFile = xlionrender::Open(pPath, "w");
-                    m_Trace.m_T0 = std::chrono::steady_clock::now();
+                    m_Trace.m_T0 = xlioncore::test_clock::Now();
                     if (m_Trace.m_pFile) std::fprintf(m_Trace.m_pFile, "{\"format\":\"xlion.animtrace\",\"version\":1,\"up\":\"+Y\",\"units\":\"m\",\"roles\":[\"none\",\"root\",\"hips\",\"spine\",\"neck\",\"head\",\"clavicle\",\"upperarm\",\"lowerarm\",\"hand\",\"thigh\",\"calf\",\"foot\",\"toe\"]}\n");
                 }
             }
@@ -658,7 +658,7 @@ namespace xlionrender
                 for (std::size_t i = 0; i < Bones.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", Roles.size() == Bones.size() ? int(Roles[i]) : 0);
                 std::fprintf(&F, "]}\n");
             }
-            const float T = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_Trace.m_T0).count();
+            const float T = std::chrono::duration<float>(xlioncore::test_clock::Now() - m_Trace.m_T0).count();
             const auto P = L2W.ExtractPosition(); const auto Q = L2W.ExtractRotation().NormalizeSafeCopy();
             const auto Fwd = Q * xmath::fvec3(0, 0, 1);
             // a world is its renderer's serial number, not its address: the edit world is freed for Play and Play's copy took its address,

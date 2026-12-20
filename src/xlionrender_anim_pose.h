@@ -16,6 +16,7 @@
 #include "dependencies/xAnimation/source/ik/xanimation_spline_ik.h"
 #include "dependencies/xstrtool/source/xstrtool.h"       // (the overlay's FromBone by name)
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"
+#include <functional>
 #include "xlionrender_env.h"                      // (the environment switches: xlionrender::Env)
 #include "dependencies/xLIONCore/src/game/xlioncore_game.h"     // (the feel switch's bits)
 #include "xlionrender_scene_components.h"      // (the Animation component the pose reads)
@@ -126,7 +127,11 @@ namespace xlionrender
             }
             if (Entity == 0) { xanimation::ComputeBoneWorlds(S.view(), bClip ? m_AnimPose : S.m_Rest, Out); m_pAnimUsed = bClip ? &m_AnimPose : &S.m_Rest; return; }
             if (!bClip) m_AnimPose = S.m_Rest;
-            Transition(Entity, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, &Skel, BlendTime, m_AnimPose);
+            // (the incoming clip one frame earlier: its own velocity at the switch - without it the inertializer took the new source as standing
+            // still, the old pose's velocity was ADDED to the new one's and every matcher jump moved the bones about twice as fast for the
+            // blend's first frames: 7-13 m/s pose pops within 0.1 s of a jump, 39 of 56 in a Lesson 5 course, 2026-12-21)
+            const auto NewPrev = [&](float Dt, xanimation::pose& Q) noexcept { return bClip && Dt > 0 && xanimation::SampleClip(S, *pPkg, iClip, Time - Dt, bMirror, Q, m_AnimScratch); };
+            Transition(Entity, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, &Skel, BlendTime, m_AnimPose, NewPrev);
             // KU3 step 1 (areas/animation/plans/fixup_stack_as_data.md): the fix-ups run from an ordered stack - the built-in one is exactly the order
             // they always ran in (equivalence first); a recipe resource will give another order and several instances (step 2)
             for (const fixup F : m_Stack.empty() ? std::span<const fixup>(builtin_stack_v) : std::span<const fixup>(m_Stack))
@@ -190,9 +195,17 @@ namespace xlionrender
                                         }
                                     }
                                 }
+                                // (the blend's hold on each foot, model space: the settle plans against the pose the blend is going to)
+                                std::array<xmath::fvec3, 8> BlendOff{}; std::size_t nOff = 0;
+                                if (Tr.m_bInPair && Tr.m_In.m_bActive && Tr.m_InPre.count() == m_AnimPose.count() && Tr.m_InPost.count() == m_AnimPose.count())
+                                {
+                                    thread_local xanimation::details::rigid_worlds Wa, Wb;
+                                    xanimation::details::Worlds(S.view(), Tr.m_InPre, Wa); xanimation::details::Worlds(S.view(), Tr.m_InPost, Wb);
+                                    for (; nOff < S.m_Warp.m_Legs.size() && nOff < BlendOff.size(); ++nOff) { const int f = S.m_Warp.m_Legs[nOff].m_Foot; BlendOff[nOff] = Wb.m_P[f] - Wa.m_P[f]; }
+                                }
                                 const int nStepsBefore = Tr.m_Lock.m_nSteps;
                                 xanimation::LockFeet(S.view(), S.m_Warp, m_AnimPose, pLockL2W->ExtractPosition(), pLockL2W->ExtractRotation().NormalizeSafeCopy(), pLockL2W->ExtractScale(), S.m_FootHeights, Dt, Tr.m_Lock, LockPm
-                                                    , std::span<const std::uint8_t>(Down.data(), nDown));
+                                                    , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff));
                                 if (Tr.m_Lock.m_nSteps != nStepsBefore) { std::printf("[AnimSteps] entity %llu: step %d%c", (unsigned long long)Entity, Tr.m_Lock.m_nSteps, 10); std::fflush(stdout); }
                             }
                     break;
@@ -585,6 +598,7 @@ namespace xlionrender
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
+            xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};
@@ -622,7 +636,7 @@ namespace xlionrender
         };
         std::unordered_map<std::uint64_t, anim_track>   m_Tracks;
 
-        void Transition(std::uint64_t Entity, std::uint64_t Source, const void* pSkel, float BlendTime, xanimation::pose& P)
+        void Transition(std::uint64_t Entity, std::uint64_t Source, const void* pSkel, float BlendTime, xanimation::pose& P, const std::function<bool(float, xanimation::pose&)>& NewPrevOf = {})
         {
             if (m_Tracks.size() > 4096) m_Tracks.clear();       // ponytail: entities that went away are forgotten in bulk; a per-frame sweep if levels spawn that many
             auto& Tr = m_Tracks[Entity];
@@ -642,14 +656,23 @@ namespace xlionrender
                     if (Ro.size() == Bn.size() && Bn.size() == Hs.size())
                         for (int i = 0; i < int(Hs.size()); ++i) for (int j = i; j >= 0; j = Bn[std::size_t(j)].m_iParent) { const int r = int(Ro[std::size_t(j)]); if (r >= 10) { Tr.m_In.m_KeepShort[std::size_t(i)] = 1; break; } if (r >= 1) break; }
                 }
-                Tr.m_In.Start(Tr.m_Cur, Tr.m_Prev, P, P, Tr.m_StartDt > 0.0f ? Tr.m_StartDt : Dt, BlendTime * 0.25f);     // (a half-life of a quarter of the blend time: ~94 % gone by its end)
+                {
+                    const float Sd = Tr.m_StartDt > 0.0f ? Tr.m_StartDt : Dt;
+                    thread_local xanimation::pose Np;
+                    const bool bNp = NewPrevOf && NewPrevOf(Sd, Np) && Np.count() == P.count();
+                    static const float s_Hl = [] { const char* e = xlionrender::Env("XLION_ANIM_INERT_HL"); return e && *e ? float(std::atof(e)) : 0.0f; }();     // (the half-life sweep, 2026-12-21: removed with its verdict)
+                    Tr.m_In.Start(Tr.m_Cur, Tr.m_Prev, P, bNp ? Np : P, Sd, s_Hl > 0 ? s_Hl : BlendTime * 0.25f);
+                }     // (a half-life of a quarter of the blend time: ~94 % gone by its end)
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 if (bLog) { float W = 0; for (const auto& R : Tr.m_In.m_RotX) W = std::max(W, std::sqrt(R.Dot(R))); std::printf("[AnimBlend] entity %llu: a new source eases in over %.2f s (largest turn to absorb %.1f deg)\n", (unsigned long long)Entity, BlendTime, W * 57.29578f); }
             }
             const bool bHandOver = Tr.m_ForceBlend > 0.0f && bHad;
             float RawJump = 0;
             if (bHandOver) for (int i = 0; i < P.count(); ++i) RawJump = std::max(RawJump, 2 * std::acos(std::min(1.0f, std::abs(P.m_Rotation[i].Dot(Tr.m_Cur.m_Rotation[i])))));
+            Tr.m_bInPair = bHad && Tr.m_In.m_bActive;
+            if (Tr.m_bInPair) Tr.m_InPre = P;
             if (bHad) Tr.m_In.Apply(P, Dt); else Tr.m_In.m_bActive = false;
+            if (Tr.m_bInPair) Tr.m_InPost = P;
             if (bHandOver)      // (R3b' AN10: how far the first animated pose is from the last ragdoll pose, with the blend and without it)
             {
                 float Jump = 0; int iJ = -1;

@@ -844,7 +844,7 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, mover_info> m_Movers;      // (by entity: the component handed to operator() may not keep its address)
         xmath::fvec3 Collide(std::uint64_t Entity, const animation& A, const xlioncore::transform& T, const xmath::fvec3& Step, bool bProbe = false) noexcept      // (bProbe: only asks, nothing recorded)
         {
-            const auto Now = std::chrono::steady_clock::now();
+            const auto Now = xlioncore::test_clock::Now();
             std::vector<xlioncore::physics::mover_plane> Planes;
             {
                 std::scoped_lock Lk(m_MoversLock);
