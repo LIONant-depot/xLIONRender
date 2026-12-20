@@ -810,7 +810,7 @@ namespace xlionrender
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
-            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent);     // (an action requested as a one-shot plays out; matching resumes after)
+            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_bFollowParent && (RestoreFace.b || (RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0)));     // (an action requested as a one-shot plays out; matching resumes after)
             if (A.m_bFootIK && pT && pSkin) GroundFeet(A, *pSkin, *pT, *pPkg, Length);
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
@@ -872,7 +872,7 @@ namespace xlionrender
         // Motion matching (K4): the package's database (every clip, built the first time), a search every 0.1 s with the wish from Move (in the
         // character's frame: the skeleton's rest forward is its +Z), a jump sets Clip and Time (and counts: the renderer eases it in).
         // ponytail: the wish keeps the rest's facing (no root rotation in our root motion yet); the velocity now is the last Move asked
-        void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT, const xecs::component::entity& Ent, const xecs::component::parent* pParent) noexcept
+        void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT, const xecs::component::entity& Ent, const xecs::component::parent* pParent, bool bFaceIsTravel = false) noexcept
         {
             using namespace xlioncore::resources;
             auto* pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value));
@@ -973,7 +973,12 @@ namespace xlionrender
                 const auto M = xanimation::details::TurnY(A.m_Move, -Yaw0); Wish = xmath::fvec3(M.m_X, 0, M.m_Z);
                 YawAsked = std::atan2(M.m_X, M.m_Z);
             }
-            if (pT && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))     // Face wins: the move as it is in the character's frame, the facing asked
+            // bFaceIsTravel (a FollowParent character with no Face asked by the game: the Face is only where it goes, and operator() turns the entity toward
+            // it in place - no clip does that turn): the ask stays straight ahead at the speed asked, no facing. Asked the move as it is in its
+            // frame instead, the half second of the turn read as 'walk sideways and turn': on an 8-way set a strafe or a sideways stop won it and
+            // then stayed, the legs warped 60-86 deg (SmokeTests PlayerRig, 2026-12-21: the pelvis over 45 deg off the travel on 27 % of the
+            // moving frames, 23 crossed legs, a facing overshoot of 83 deg; straight ahead: 2 %, 0, 37 deg, and Lesson 5 unchanged)
+            if (!bFaceIsTravel && pT && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))     // Face wins: the move as it is in the character's frame, the facing asked
             {
                 const auto M = xanimation::details::TurnY(A.m_Move, -Yaw0); Wish = xmath::fvec3(M.m_X, 0, M.m_Z);
                 const auto F = xanimation::details::TurnY(pT->m_Rotation.ConjugateCopy() * A.m_Face, -Yaw0);
@@ -983,7 +988,7 @@ namespace xlionrender
             if (A.m_bFollowParent && pT)
             {
                 const auto Ah = xanimation::details::TurnY(pT->m_Rotation.ConjugateCopy() * A.m_MoveAhead, -Yaw0);
-                Wish = xmath::fvec3(Ah.m_X, 0, Ah.m_Z);
+                Wish = bFaceIsTravel ? xmath::fvec3(0, 0, std::hypot(Ah.m_X, Ah.m_Z)) : xmath::fvec3(Ah.m_X, 0, Ah.m_Z);
                 WishNow = xanimation::ReachableWish(M.m_Db, WishNow);
             }
             {   // R114 (XLION_ANIM_VEHICLE=1): the request held to what the body can do, from where it goes now - the intent follows the body
