@@ -166,14 +166,18 @@ namespace xlionrender
                                 std::array<std::uint8_t, 8> Down{}; std::size_t nDown = 0;
                                 // (a paused clip is a standing pose: its events say nothing about which feet are down now - the speed test decides; KS5's turn on
                                 // the spot found it: paused on a frame between steps, no foot ever locked)
-                                if (!bMirror && (m_pSpringAnim == nullptr || m_pSpringAnim->m_bPlaying))
+                                // (a MIRRORED clip's events name the other side's foot: this leg's foot is drawn from its mirror partner, so that partner's events
+                                // are its contacts. Before 2026-12-21 a mirrored clip's events were skipped and the speed test never locked a running foot:
+                                // SmokeTests rig R2d, Run_Forward mirrored - its left contacts slid 55 cm/s unlocked, the tail of the skate p90)
+                                const auto EvFoot = [&](std::size_t l) { const int f = S.m_Warp.m_Legs[l].m_Foot; return bMirror && f >= 0 && std::size_t(f) < S.m_Mirror.m_Bones.size() && S.m_Mirror.m_Bones[std::size_t(f)].m_Src >= 0 ? int(S.m_Mirror.m_Bones[std::size_t(f)].m_Src) : f; };
+                                if (m_pSpringAnim == nullptr || m_pSpringAnim->m_bPlaying)
                                 {
                                     const auto Ev = pPkg->getClipEvents(iClip);
                                     bool bAny = false;
                                     for (const auto& E : Ev) bAny |= E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT;
                                     if (bAny) for (; nDown < S.m_Warp.m_Legs.size() && nDown < Down.size(); ++nDown)
                                         for (const auto& E : Ev)
-                                            if (E.m_iBone == S.m_Warp.m_Legs[nDown].m_Foot && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT)
+                                            if (E.m_iBone == EvFoot(nDown) && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT)
                                                 && Time >= E.m_Time && Time <= E.m_Time + E.m_Duration) Down[nDown] = 1;
                                 }
                                 // (a motion space: a foot is down only when BOTH loops have it down at their phases - one sample planting while the other
@@ -190,7 +194,7 @@ namespace xlionrender
                                         for (std::size_t l = 0; l < nDown; ++l)
                                         {
                                             bool bB = false;
-                                            for (const auto& E : EvB) if (E.m_iBone == S.m_Warp.m_Legs[l].m_Foot && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && Tb >= E.m_Time && Tb <= E.m_Time + E.m_Duration) bB = true;
+                                            for (const auto& E : EvB) if (E.m_iBone == EvFoot(l) && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && Tb >= E.m_Time && Tb <= E.m_Time + E.m_Duration) bB = true;
                                             Down[l] = Down[l] && bB;
                                         }
                                     }

@@ -548,6 +548,20 @@ namespace xlionrender
                     const auto Ac = A.m_bHasLastWorld ? (V - A.m_LastVel) * (1.0f / Dt) : xmath::fvec3(0, 0, 0);
                     A.m_Accel = A.m_Accel + (Ac - A.m_Accel) * K; A.m_LastVel = V;
                     auto Ahead = V + A.m_Accel * 0.5f; Ahead.m_Y = 0;
+                    // (a parent with a Locomotion says where its velocity is heading: its asked Move. The extrapolation goes from the velocity now
+                    // TOWARD that ask and never past it. Before 2026-12-21 a brake overshot zero - V + 0.5 s of a 25 m/s2 stop points backward, and
+                    // a FollowParent character asks the LENGTH: a run stopped read 3.8, 1.3, 1.5, 3.2, 4.4, 2.5, 0.9 m/s, a
+                    // walk stop bounced to 2.95, and a start to 3.77 asked 6.0. SmokeTests rig: stops settle in 0.94 s instead of 1.24)
+                    {
+                        bool bAsk = false; xmath::fvec3 Ask(0, 0, 0);
+                        (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { bAsk = true; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                        if (bAsk)
+                        {
+                            const auto To = Ask - V, Step = A.m_Accel * 0.5f; const float L2 = To.m_X * To.m_X + To.m_Z * To.m_Z;
+                            const float t = L2 > 1e-6f ? std::clamp((Step.m_X * To.m_X + Step.m_Z * To.m_Z) / L2, 0.0f, 1.0f) : 0.0f;
+                            Ahead = V + To * t; Ahead.m_Y = 0;
+                        }
+                    }
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
@@ -811,11 +825,16 @@ namespace xlionrender
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_bFollowParent && (RestoreFace.b || (RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0)));     // (an action requested as a one-shot plays out; matching resumes after)
-            if (A.m_bFootIK && pT && pSkin) GroundFeet(A, *pSkin, *pT, *pPkg, Length);
+            // (Match may have jumped: the clip is another one and the time is the matcher's entry in it - from here on its OWN length. With the
+            // length of the clip it left, a jump to a time past that length played the new clip somewhere else: Run_Forward (0.77 s) to
+            // Walk_Forward at 1.03 s played it at 0.27 s, the opposite leg, and the walk (1.13 s) to Idle at 2.80 s played 0.53 s -
+            // SmokeTests rig 2026-12-21: the lifted foot slammed down at 12-14 m/s on stops from a run, a toe 8 cm under the floor)
+            const float LengthNow = [&] { if (A.m_Clip < 0 || A.m_Clip >= int(pPkg->getClips().size())) return Length; const auto& Cn = pPkg->getClips()[std::size_t(A.m_Clip)]; return Cn.m_FPS > 0 && Cn.m_nFrames > 0 ? float(Cn.m_nFrames) / float(Cn.m_FPS) : Length; }();
+            if (A.m_bFootIK && pT && pSkin) GroundFeet(A, *pSkin, *pT, *pPkg, LengthNow);
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
             {
-                if (A.m_Time >= Length || A.m_Time < 0)
+                if (A.m_Time >= LengthNow || A.m_Time < 0)
                 {
                     A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
                     A.m_bOneShot = false; A.m_ClipName.clear(); A.m_RequestHash = 0; A.m_bFinished = true;
@@ -825,15 +844,15 @@ namespace xlionrender
             if (A.m_bLoop)
             {
                 const float Prev = A.m_Time;
-                A.m_Time = std::fmod(A.m_Time, Length); if (A.m_Time < 0) A.m_Time += Length;
-                if (A.m_bResetPushed && A.m_nPushed && A.m_Time < Prev - 0.5f * Length)       // (the clip started again: a drill's pushed bodies go back)
+                A.m_Time = std::fmod(A.m_Time, LengthNow); if (A.m_Time < 0) A.m_Time += LengthNow;
+                if (A.m_bResetPushed && A.m_nPushed && A.m_Time < Prev - 0.5f * LengthNow)       // (the clip started again: a drill's pushed bodies go back)
                 {
                     for (int k = 0; k < A.m_nPushed; ++k)
                         { xecs::component::entity E; E.m_Value = A.m_Pushed[std::size_t(k)].m_Entity; xlioncore::physics::TeleportDynamicBody(getGameMgr(), E, A.m_Pushed[std::size_t(k)].m_Position, A.m_Pushed[std::size_t(k)].m_Rotation); }
                     A.m_nPushed = 0;
                 }
             }
-            else if (A.m_Time >= Length || A.m_Time < 0) { A.m_Time = std::clamp(A.m_Time, 0.0f, Length); A.m_bPlaying = false; }
+            else if (A.m_Time >= LengthNow || A.m_Time < 0) { A.m_Time = std::clamp(A.m_Time, 0.0f, LengthNow); A.m_bPlaying = false; }
         }
 
         // Collide (plan 13.4): the root motion's world step through Box3D's character mover (LIONCore MoveCapsule), with the other colliding
