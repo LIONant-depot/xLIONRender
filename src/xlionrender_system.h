@@ -76,7 +76,7 @@
 namespace xlionrender
 {
     // R228 root offset (FollowParent with RootLag): where the drawn body is off its capsule, world - added where it is posed and drawn
-    inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff && !(xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
+    inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
 
     // The Animation system: while the game runs, each playing Animation's time moves on by the frame's game time x its speed - wrapped into its
     // clip when it loops, stopped at an end when it does not (Playing off). The clip's length from its package as loaded (the Animation's, else
@@ -577,6 +577,12 @@ namespace xlionrender
                         if (const float L = A.m_RootOff.Length(); L > A.m_RootLagCap) A.m_RootOff = A.m_RootOff * (A.m_RootLagCap / L);
                     }
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
+                }
+                else if ((xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) && A.m_bRootOff && pGame && pGame->m_Time.m_DeltaTime > 0)
+                {   // (the feel switch turned the root offset off: it eases out, 0.1 s half-life - no jump of its own; and the capsule's last position
+                    // follows it, else turning it back on took the whole walk since as one frame's capsule move - a 90 m/s pop, f8_check 2026-12-20)
+                    A.m_RootOff = A.m_RootOff * std::exp(-0.69314718f * pGame->m_Time.m_DeltaTime / 0.1f);
+                    A.m_RootOffCap = W;
                 }
                 static const bool s_NoAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();   // (experiments: off)
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAhead && pT)

@@ -154,7 +154,7 @@ namespace xlionrender
                                 xanimation::foot_lock_params LockPm; if (Tr.m_In.m_bActive) LockPm.m_MaxPull = 0.6f; { static const bool s_Ease = [] { const char* e = xlionrender::Env("XLION_ANIM_EASEENGAGE"); return e && *e == '1'; }(); LockPm.m_bEaseEngage = s_Ease; }   // (E71 experiment)
                                 if (m_pSpringAnim && m_pSpringAnim->m_bFootSteps) LockPm.m_StepAt = 0.12f;      // (KS5: model units; Lilly's metres)
                                 if (xlionrender::FeelOff() & xlioncore::game::feel_off_settle) LockPm.m_bSettle = false;        // (the feel switch: the stop planner's settle steps off)
-                                if (xlionrender::FeelOff() & xlioncore::game::feel_off_soft_ik) LockPm.m_SoftReach = 0.0f;      // (and the soft reach)
+                                if (xlionrender::FeelOff() & xlioncore::game::feel_off_soft_ik) LockPm.m_bSoftOff = true;       // (and the soft reach - eased out, no pop of its own)
                                 { static const float s_StepAt = [] { const char* e = xlionrender::Env("XLION_ANIM_STEPAT"); return e && *e ? float(std::atof(e)) : -1.0f; }(); if (s_StepAt >= 0) LockPm.m_StepAt = s_StepAt; }   // (E71: LAFAN1 bench, steps at 0.2 m pull: slide p95 ~3.8 cm)
                                 // (the clip's own Footstep/Contact events say which feet are down: a foot locks when it lands, however fast the body goes - by
                                 // world speed alone a foot that landed while the body moved never locked; clips without such events keep the speed test)
