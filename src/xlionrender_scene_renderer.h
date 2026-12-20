@@ -675,6 +675,21 @@ namespace xlionrender
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
             std::fprintf(&F, "]");
+            if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end())
+            {   // ("lk" per leg - the pop explainer's signals, 2026-12-20): stepping, settle step, weight, the pose's foot to the pin (cm, ground plane),
+                // the release offset still eased (cm), the drawn foot to the pose's foot (cm, 3D), the soft reach; "pose_foot" world (m); "inr": the
+                // pose inertializer active and its elapsed time
+                const auto& Tk = TI->second;
+                std::fprintf(&F, ",\"lk\":[");
+                for (std::size_t i = 0; i < Tk.m_Lock.m_Legs.size(); ++i)
+                {
+                    const auto& Lg = Tk.m_Lock.m_Legs[i];
+                    std::fprintf(&F, "%s[%d,%d,%.3f,%.2f,%.2f,%.2f,%.3f,%.4f,%.4f,%.4f]", i ? "," : "", int(Lg.m_bStepping), int(Lg.m_bSettleStep), Lg.m_W
+                        , 100 * std::hypot(Lg.m_Last.m_X - Lg.m_Pin.m_X, Lg.m_Last.m_Z - Lg.m_Pin.m_Z), 100 * Lg.m_Off.Length(), 100 * (Lg.m_Drawn - Lg.m_Last).Length(), Lg.m_Soft
+                        , Lg.m_Last.m_X, Lg.m_Last.m_Y, Lg.m_Last.m_Z);
+                }
+                std::fprintf(&F, "],\"inr\":[%d,%.3f]", int(Tk.m_In.m_bActive), Tk.m_In.m_Elapsed);
+            }
             if (A.m_CourseItem >= 0) std::fprintf(&F, ",\"ci\":%d", A.m_CourseItem);      // (the Locomotion.Course item it walks: a turn sensor knows each change's time)
             if (A.m_bRootOff) std::fprintf(&F, ",\"cap\":[%.4f,%.4f]", A.m_RootOffCap.m_X, A.m_RootOffCap.m_Z);     // (the capsule - the player's control - where it is drawn: its response to input is judged, not the body's)
             std::fprintf(&F, ",\"events\":[");
