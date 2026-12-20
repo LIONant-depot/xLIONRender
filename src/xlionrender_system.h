@@ -76,7 +76,7 @@
 namespace xlionrender
 {
     // R228 root offset (FollowParent with RootLag): where the drawn body is off its capsule, world - added where it is posed and drawn
-    inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
+    inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff && !(xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
 
     // The Animation system: while the game runs, each playing Animation's time moves on by the frame's game time x its speed - wrapped into its
     // clip when it loops, stopped at an end when it does not (Playing off). The clip's length from its package as loaded (the Animation's, else
@@ -425,6 +425,7 @@ namespace xlionrender
         void operator()( const xecs::component::entity& Ent, animation& A, const skinned_mesh* pSkin, xlioncore::transform* pT, const xecs::component::parent* pParent ) noexcept
         {
             const auto* pGame = xlioncore::game::From(getGameMgr());
+            if (pGame) xlionrender::FeelOff() = pGame->m_FeelOff;      // (the feel switch: what the host turned off this frame)
             xlioncore::locomotion* pLoco = nullptr;             // (G0: the game's Locomotion, on this entity or its parent: it says where to go, its feet's velocity goes back)
             if (hasComponents<xlioncore::locomotion>(Ent)) (void)findEntity(Ent, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });      // (findEntity asserts the entity has them)
             if (!pLoco && pParent && hasComponents<xlioncore::locomotion>(pParent->m_Value)) (void)findEntity(pParent->m_Value, [&](xlioncore::locomotion& L) noexcept { pLoco = &L; });
@@ -496,7 +497,7 @@ namespace xlionrender
                     }
             if (pLoco)
             {
-                A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true;
+                A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true; A.m_Ask = A.m_Move;
                 if (pLoco->m_Action.empty()) A.m_LocoAction.clear();       // (an action asked once by the game: a one-shot by clip name; asked again after it was cleared)
                 else if (pLoco->m_Action != A.m_LocoAction) { A.m_LocoAction = pLoco->m_Action; A.m_ClipName = pLoco->m_Action; A.m_bOneShot = true; A.m_RequestHash = 0; }
                 if (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0) { A.m_Face = pLoco->m_Face; A.m_bFaceMove = false; } else { A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = true; }
@@ -525,7 +526,7 @@ namespace xlionrender
                     // control has no lag), the DRAWN body waits LookLead (its clip stays, it does not turn, the root offset takes the capsule's move
                     // up to RootLagCap) while LookAhead turns the head toward the asked Move; then it catches up. 92e93a9 held the capsule: input lag
                     float Lead = 0; xmath::fvec3 Ask(0, 0, 0);
-                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Lead = L.m_LookLead; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Lead = (xlionrender::FeelOff() & xlioncore::game::feel_off_look_lead) ? 0.0f : L.m_LookLead; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
                     if (Lead > 0 && pT)
                     {
                         if (Ask.Length() < 0.1f) { A.m_LeadT = -1; A.m_bLeadStand = true; }
@@ -552,7 +553,7 @@ namespace xlionrender
                 }
                 A.m_CourseItem = -1;
                 (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (!L.m_Course.empty() && L.m_CourseT >= 0) A.m_CourseItem = L.m_CourseI; });
-                if (A.m_RootLag > 0 && pT && pGame->m_Time.m_DeltaTime > 0)
+                if (A.m_RootLag > 0 && !(xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) && pT && pGame->m_Time.m_DeltaTime > 0)
                 {   // ROOT OFFSET (R228, locomotion roadmap item 2; the same mechanism and defaults as the Player Gym's ragdoll path on anim/frame-loop,
                     // 7de40d1 + 8950025 - the two must become one when that branch lands): the capsule stays game-fast; the drawn body moves as its clip
                     // walks (the warped root motion, RootToVelocity) and the capsule's own move is taken back, the gap closing with a half-life (RootLag),
@@ -578,7 +579,7 @@ namespace xlionrender
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
                 static const bool s_NoAhead = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();   // (experiments: off)
-                if (A.m_bLookAhead && !s_NoAhead && pT)
+                if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAhead && pT)
                 {   // look first (Tomas 2026-12-19): the head turns toward the INTENT - the parent's Locomotion Move, which the game sets now - while the
                     // body (its facing, below) follows the velocity the controller builds up: the gaze leads the hips, the feet and the travel
                     xmath::fvec3 Want(0, 0, 0);
@@ -787,7 +788,7 @@ namespace xlionrender
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
                 const float Err = std::atan2(F.m_X, F.m_Z); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
                 static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
-                if (A.m_bLookAhead && !s_NoAheadTurn)
+                if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAheadTurn)
                 {   // look first: the body starts turning once the head has had LookLead to lead, then its rate eases in over TurnEase (the head's
                     // look-at closes 63 % of its gap in 0.06 s); a small correction (< 10 deg) turns at once. 100STYLE: when the head leads, by 0.23 s at p50.
                     // The body then turns up to 270 deg/s, not 180: the wait is made up (a turn-around waited and walked sideways, the warp at 64 deg)

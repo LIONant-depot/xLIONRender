@@ -1,11 +1,15 @@
 #pragma once
 // The environment's switches (XLION_...): one place reads them. std::getenv is the standard's and safe here (read-only, at startup or once into a static);
 // MSVC deprecates it (C4996, getenv_s instead), so its warning is answered once, here, instead of at every switch
+#include <cstdint>
 #include <cstdlib>
 #include <cstdio>
 
 namespace xlionrender
 {
+    // The feel switch's bits this frame (xlioncore::game::m_FeelOff, copied by the animation system at the start of its update; the poser reads it)
+    inline std::uint32_t& FeelOff() noexcept { static std::uint32_t s = 0; return s; }
+
     inline const char* Env( const char* pName ) noexcept
     {
 #if defined(_MSC_VER)
