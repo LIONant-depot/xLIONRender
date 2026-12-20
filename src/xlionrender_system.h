@@ -955,8 +955,10 @@ namespace xlionrender
             const auto* pGame = xlioncore::game::From(getGameMgr());
             const float Dt = pGame ? pGame->m_Time.m_DeltaTime * std::max(0.0f, A.m_Speed) : 0.0f;
             const float Yaw0 = xanimation::details::Yaw(M.m_Db.m_RestForward);
-            // the wish is the speed asked, straight ahead: the direction is orientation warping's (up to 90 deg) - our root motion carries no
-            // turn yet, so a turning clip cannot turn the entity
+            // the wish is the speed asked, straight ahead: the direction is orientation warping's (up to 90 deg). (A clip's root motion DOES carry
+            // its turn - the compiler takes the root yaw out with XZ Only / XYZ, RootTurnAt - and FaceMove uses it below; a FollowParent character
+            // (Lesson 5: the capsule owns the facing) asks straight ahead, so its turning clips are matched as if they went straight - stage 2,
+            // xLION_Docs areas/animation/plans/turning_clips_root_yaw_2026-12-20.md)
             // FaceMove: the whole move in the character's frame and a facing asked toward it (the turn clips win; their root turn turns it)
             xmath::fvec3 Wish(0, 0, std::hypot(A.m_Move.m_X, A.m_Move.m_Z));
             float YawAsked = 0;
