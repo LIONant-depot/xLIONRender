@@ -1145,6 +1145,7 @@ namespace xlionrender
                 static const float ER = [] { const char* e = xlionrender::Env("XLION_ANIM_ENTRYRATIO"); return e && *e ? float(std::atof(e)) : -1.0f; }();   // (E71: the entry check, R112)
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
+            if (A.m_bFollowParent && !bFaceIsTravel && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0)) Pm.m_TurnCost = 4.0f;     // (a lock-on: the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
             const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked);
             xanimation::matching_decision Dec;
