@@ -709,7 +709,21 @@ namespace xlionrender
                         A.m_RootOff = A.m_RootOff + Body - CapD;
                         const auto Want = A.m_RootOff * (1.0f - std::exp(-0.69314718f * Dt / A.m_RootLag));
                         const float Mx = A.m_bLeadHold || A.m_bTip ? 0.0f : A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();      // (LookLead: the body waits)
-                        A.m_RootOff = A.m_RootOff - (Lw > Mx ? Want * (Mx / Lw) : Want);
+                        // (the catch-up is a velocity of the drawn body: it changes at a person's acceleration, not at once - a turn into a walk left the
+                        // body 30 cm behind and the full catch-up came in one frame: the body lurched to 1.9 m/s, 0.9 g where people start at under 0.3 g;
+                        // the weight sensors, 2026-12-21. XLION_ANIM_CATCHACCEL: m/s2, 0 = at once as before)
+                        static const float s_CatchAcc = [] { const char* e = xlionrender::Env("XLION_ANIM_CATCHACCEL"); return e && *e ? float(std::atof(e)) : 2.5f; }();
+                        const auto Take = Lw > Mx ? Want * (Mx / Lw) : Want;
+                        if (s_CatchAcc > 0)
+                        {
+                            const auto Vw = Take * (1.0f / Dt); auto dV = Vw - A.m_RootCatchV; dV.m_Y = 0;
+                            const float Mdv = s_CatchAcc * (pT ? pT->m_Scale.m_X : 1.0f) * Dt, L = dV.Length();
+                            A.m_RootCatchV = A.m_RootCatchV + (L > Mdv ? dV * (Mdv / L) : dV);
+                            auto Step = A.m_RootCatchV * Dt;
+                            if (Step.Dot(A.m_RootOff) > A.m_RootOff.LengthSq()) { Step = A.m_RootOff; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }     // (never past the capsule)
+                            A.m_RootOff = A.m_RootOff - Step;
+                        }
+                        else A.m_RootOff = A.m_RootOff - Take;
                         if (A.m_bTipStart) A.m_TipCap = 1.2f;       // (a turn into a start: the body turns where it stands while the capsule goes; after it the cap comes
                                                                     // down only as the catch-up closes the gap - snapped back to RootLagCap it was a 15-19 cm hips pop at every hand-over, R2tt)
                         if (const float L = A.m_RootOff.Length(), Cap = std::max(A.m_RootLagCap, A.m_TipCap); L > Cap) A.m_RootOff = A.m_RootOff * (Cap / L);
