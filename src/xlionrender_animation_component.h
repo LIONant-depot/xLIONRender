@@ -209,6 +209,7 @@ namespace xlionrender
             bool            m_bMayTipStart  = false;    // a Move asked behind may start a turn into a start (not under a Face: a lock-on backs up)
             bool            m_bFaceIsTravel = false;    // the matcher is asked straight ahead (the facing is only where it goes)
             float           m_TurnCost      = 0;        // the matcher's cost of the warp's turn (a lock-on: the body may not turn, the legs would)
+            float           m_MaxTurn       = 0;        // the matcher's most warp turn, rad (0: any) - a lock-on: past it the legs twist under the chest
         };
         facing_plan         m_FacePlan;
         float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
