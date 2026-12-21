@@ -193,6 +193,8 @@ namespace xlionrender
         float               m_ReturnTime = 0;
         bool                m_bTip = false, m_bTipMirrorWas = false;    // (turn in place playing: its one-shot, the mirror to give back; not saved)
         float               m_TipScale = 1;         // (turn in place: the clip's root turn scaled to land on the facing asked; not saved)
+        float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
+                                                    //  sensor checks the body made the turn its feet step through; not saved)
         // Smart Primitive step 5: "use that interaction" - the package's interaction by name, placed at a pivot in the world (a level instance's
         // Transform: At, Yaw). Locomotion walks to an accepted entry, then its take and the interaction clip play as one committed sequence; never a snap
         std::string         m_Interact;             // empty: none (clearing it ends the request; a new name is a new request)

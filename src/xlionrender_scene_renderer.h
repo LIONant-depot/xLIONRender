@@ -691,6 +691,7 @@ namespace xlionrender
                 std::fprintf(&F, "],\"inr\":[%d,%.3f]", int(Tk.m_In.m_bActive), Tk.m_In.m_Elapsed);
             }
             std::fprintf(&F, ",\"ask\":[%.3f,%.3f],\"fo\":%u", A.m_Ask.m_X, A.m_Ask.m_Z, xlionrender::FeelOff());      // (the game's asked move: the input the body answers - feelcheck)
+            std::fprintf(&F, ",\"face\":[%.3f,%.3f],\"ctd\":%.3f", A.m_Face.m_X, A.m_Face.m_Z, A.m_ClipTurnDt * 57.29578f);     // (the facing asked, world; the clip's root turn this frame, deg: animcheck's turn sensors)
             if (A.m_CourseItem >= 0) std::fprintf(&F, ",\"ci\":%d", A.m_CourseItem);      // (the Locomotion.Course item it walks: a turn sensor knows each change's time)
             if (A.m_bRootOff) std::fprintf(&F, ",\"cap\":[%.4f,%.4f]", A.m_RootOffCap.m_X, A.m_RootOffCap.m_Z);     // (the capsule - the player's control - where it is drawn: its response to input is judged, not the body's)
             std::fprintf(&F, ",\"events\":[");

@@ -811,6 +811,13 @@ namespace xlionrender
                 if (A.m_bTip) Turn *= A.m_TipScale;                     // (turn in place: the clip's turn made the one asked)
                 if (std::abs(Turn) > 1e-6f && std::abs(Turn) < 1.0f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (< 57 deg a frame: a time that wrapped is not a turn)
             }
+            A.m_ClipTurnDt = 0;                                 // (the clip's root turn this frame, for the trace's turn sensor: what the feet step through)
+            if (Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE)
+            {
+                const float Ta = Clip.m_bLoop ? A.m_Time : std::clamp(A.m_Time, 0.0f, Length), Tb = Clip.m_bLoop ? Before : std::clamp(Before, 0.0f, Length);
+                const float d = xanimation::RootTurnAt(*pPkg, A.m_Clip, Ta) - xanimation::RootTurnAt(*pPkg, A.m_Clip, Tb);
+                if (std::abs(d) < 1.0f) A.m_ClipTurnDt = pSD ? -d : d;
+            }
             // turn in place (Unreal Lyra's TurnInPlace: a turn animation chosen by the angle, its rotation landing on the yaw asked): a FollowParent
             // matching character standing, asked to face more than 60 deg off its body (Locomotion.Face), plays the package's turn clip that fits
             // best - a clip that does not loop, travels under 0.5 m/s and turns more than 57 deg, or its mirror - as a one-shot whose root turn is
