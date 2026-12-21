@@ -193,6 +193,9 @@ namespace xlionrender
         float               m_ReturnTime = 0;
         bool                m_bTip = false, m_bTipMirrorWas = false;    // (turn in place playing: its one-shot, the mirror to give back; not saved)
         float               m_TipScale = 1;         // (turn in place: the clip's root turn scaled to land on the facing asked; not saved)
+        float               m_TipRate = 1;          // (turn in place: its clip's playback rate - a turn into a start goes quicker; not saved)
+        float               m_TipCap = 0;           // (after a turn into a start: the root offset's cap, coming down as the body closes the gap - no snap; not saved)
+        bool                m_bTipStart = false;    // (turn in place into a start: a move asked behind the body; the move does not end it; not saved)
         float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
                                                     //  sensor checks the body made the turn its feet step through; not saved)
         // Smart Primitive step 5: "use that interaction" - the package's interaction by name, placed at a pivot in the world (a level instance's

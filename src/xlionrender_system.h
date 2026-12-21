@@ -465,7 +465,7 @@ namespace xlionrender
                 return;
             }
             const float Before = A.m_Time;
-            A.m_Time += pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate;
+            A.m_Time += pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate * (A.m_bTip ? A.m_TipRate : 1.0f);
             if (pPkg == nullptr || A.m_Clip < 0 || A.m_Clip >= int(pPkg->getClips().size())) return;
             const auto& Clip = pPkg->getClips()[std::size_t(A.m_Clip)];
             const float Length = Clip.m_FPS > 0 ? float(Clip.m_nFrames) / float(Clip.m_FPS) : 0.0f;
@@ -586,9 +586,12 @@ namespace xlionrender
                         if (Body.Length() > 0.5f) Body = CapD;                      // (a teleport, a jump: no offset from it)
                         A.m_RootOff = A.m_RootOff + Body - CapD;
                         const auto Want = A.m_RootOff * (1.0f - std::exp(-0.69314718f * Dt / A.m_RootLag));
-                        const float Mx = A.m_bLeadHold ? 0.0f : A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();      // (LookLead: the body waits)
+                        const float Mx = A.m_bLeadHold || A.m_bTip ? 0.0f : A.m_RootLagCatchUp > 0 ? A.m_RootLagCatchUp * std::max(CapD.Length(), Body.Length()) : 1e9f, Lw = Want.Length();      // (LookLead: the body waits)
                         A.m_RootOff = A.m_RootOff - (Lw > Mx ? Want * (Mx / Lw) : Want);
-                        if (const float L = A.m_RootOff.Length(); L > A.m_RootLagCap) A.m_RootOff = A.m_RootOff * (A.m_RootLagCap / L);
+                        if (A.m_bTipStart) A.m_TipCap = 1.2f;       // (a turn into a start: the body turns where it stands while the capsule goes; after it the cap comes
+                                                                    // down only as the catch-up closes the gap - snapped back to RootLagCap it was a 15-19 cm hips pop at every hand-over, R2tt)
+                        if (const float L = A.m_RootOff.Length(), Cap = std::max(A.m_RootLagCap, A.m_TipCap); L > Cap) A.m_RootOff = A.m_RootOff * (Cap / L);
+                        A.m_TipCap = A.m_bTipStart ? A.m_TipCap : std::min(A.m_TipCap, A.m_RootOff.Length());
                     }
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
@@ -707,7 +710,7 @@ namespace xlionrender
             // its root motion turns by the Angle and stretches by the Stride, and the renderer warps the pose the same way (the feet stay planted)
             xanimation::warp_params Wp;
             xmath::fvec3 ClipDir(0, 0, 0); float ClipSpeed = 0;  // (the clip's travel, unit, before the turn: the eased turn is applied to it below)
-            if (pT && (A.m_bRootMotion || A.m_bFollowParent) && A.m_Speed > 0 && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0))
+            if (pT && !A.m_bTip && (A.m_bRootMotion || A.m_bFollowParent) && A.m_Speed > 0 && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0))
             {
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
@@ -823,9 +826,19 @@ namespace xlionrender
             // best - a clip that does not loop, travels under 0.5 m/s and turns more than 57 deg, or its mirror - as a one-shot whose root turn is
             // scaled (0.6-1.5x) to land on the facing asked; the code's in-place turn waits for it. Before, the body spun on planted feet at up to
             // 270 deg/s, and the turn clips never played: they are shorter than the matcher's 1 s look-ahead (SmokeTests rig, 2026-12-21)
-            if (A.m_bMatching && A.m_bFollowParent && pLoco && pT && !A.m_bOneShot && !A.m_bRootMotion && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0) && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.1f)
+            // Into a start (2026-12-21): a body standing (its clip under 0.3 m/s) asked a Move more than 110 deg behind it turns with the same clip,
+            // 1.8x quicker (a 180 in 0.48 s), while the capsule already goes (the root offset holds the body where it stands, up to 1.2 m); before, it walked off
+            // warped up to 71 deg while the code spun it at 270 deg/s - the turn-around starts that crossed its legs
+            xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false;
+            if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0 && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f)
             {
-                const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face; const float Err = std::atan2(F.m_X, F.m_Z);
+                xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                if (Mv.Length() > 0.3f) { const auto F = pT->m_Rotation.ConjugateCopy() * Mv; if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 1.9199f) { TipAsk = Mv; bTipStart = true; } }
+            }
+            if (!bTipStart && A.m_bMatching && A.m_bFollowParent && pLoco && pT && !A.m_bOneShot && !A.m_bRootMotion && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0) && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.1f) TipAsk = A.m_Face;
+            if (TipAsk.LengthSq() > 0)
+            {
+                const auto F = pT->m_Rotation.ConjugateCopy() * TipAsk; const float Err = std::atan2(F.m_X, F.m_Z);
                 if (std::fabs(Err) > 1.0472f)
                 {
                     bool bCanMirror = false;
@@ -850,9 +863,9 @@ namespace xlionrender
                     if (Best >= 0)
                     {
                         A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_Clip = Best; A.m_Time = 0; A.m_bOneShot = true; A.m_bPlaying = true;
-                        A.m_bTip = true; A.m_TipScale = Err / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir;
+                        A.m_bTip = true; A.m_TipScale = Err / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_TipRate = bTipStart ? 1.8f : 1.0f;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
-                        if (bLog) std::printf("[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
+                        if (bLog) std::printf(bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
                     }
                 }
             }
@@ -889,7 +902,14 @@ namespace xlionrender
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
             {
-                if (A.m_bTip && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) > 0.3f) A.m_Time = LengthNow;     // (a turn in place gives way to a move asked)
+                if (A.m_bTip && !A.m_bTipStart && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) > 0.3f) A.m_Time = LengthNow;     // (a turn in place gives way to a move asked)
+                if (A.m_bTipStart && A.m_bMatching && A.m_Time >= LengthNow)
+                {   // (a turn into a start hands straight to the matcher from its last frame: back to the idle first, then the matcher's start the
+                    // next frame, was two new sources in two frames - a 28 cm pop on 51 of 51 such starts, R2ts)
+                    A.m_Time = LengthNow; A.m_ReturnClip = -1; A.m_bOneShot = false; A.m_bFinished = true; A.m_MatchSince = 1e9f;
+                    A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false;      // (the mirror stays as the turn played: the matcher reads its last frame so)
+                    return;
+                }
                 if (A.m_Time >= LengthNow || A.m_Time < 0)
                 {
                     const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
@@ -907,7 +927,7 @@ namespace xlionrender
                             }
                     A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
-                    if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; }
+                    if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; if (A.m_bMatching) A.m_MatchSince = 1e9f; }     // (a turn into a start: the matcher picks the start from where it ends)
                 }
                 return;
             }
