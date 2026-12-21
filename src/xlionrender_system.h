@@ -258,10 +258,10 @@ namespace xlionrender
         float SwitchError(const animation& A, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, int Clip, float Time, bool bToMirror) noexcept
         {
             using namespace xlioncore::resources;
-            if (!pPkg || !pSkin || pSkin->m_Geom.empty() || A.m_Clip < 0 || Clip < 0 || A.m_bMirror || bToMirror) return -1;
+            if (!pPkg || !pSkin || pSkin->m_Geom.empty() || A.m_Clip < 0 || Clip < 0) return -1;
             auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)); if (!pGeom) return -1;
             auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)); if (!pSkel) return -1;
-            const auto *pO = PosesOf(*pPkg, *pSkel, A.m_Clip), *pN = PosesOf(*pPkg, *pSkel, Clip); if (!pO || !pN) return -1;
+            const auto *pO = PosesOf(*pPkg, *pSkel, A.m_Clip, A.m_bMirror), *pN = PosesOf(*pPkg, *pSkel, Clip, bToMirror); if (!pO || !pN) return -1;
             const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(Clip)];
             return xlocomotion::motion::PoseErrorAt(*pO, float(Co.m_FPS), Co.m_bLoop, A.m_Time, *pN, float(Cn.m_FPS), Cn.m_bLoop, Time, true);
         }
@@ -280,11 +280,34 @@ namespace xlionrender
             SwitchClip(A, Why, Clip, Time, PoseErr);
         }
 
-        const xlocomotion::motion::clip_poses* PosesOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c) noexcept
+        // (bMirror: the clip's poses as it plays mirrored - each bone its mirror source's position reflected across the clip's mirror plane,
+        // the trajectory too; nullptr when the skeleton has no mirror. Before, a mirrored side was never compared: no pose-matched start, no
+        // blend from the distance - the leap's mirrored take-off popped until a 0.4 s rule for it alone, 2026-12-21)
+        const xlocomotion::motion::clip_poses* PosesOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c, bool bMirror = false) noexcept
         {
             if (c < 0 || c >= int(P.getClips().size()) || P.m_nBones != S.getBones().size()) return nullptr;
-            const auto Key = std::pair<const void*, int>{ &P, c };
+            const auto Key = std::pair<const void*, int>{ &P, bMirror ? -1 - c : c };
             if (auto it = m_PoseBakes.find(Key); it != m_PoseBakes.end()) return &it->second;
+            if (bMirror)
+            {
+                auto& SD = m_Skeletons[&S]; if (SD.m_Parent.size() != S.getBones().size()) SD = xanimation::MakeSkeleton(S);
+                if (SD.m_Mirror.empty() || SD.m_Mirror.m_Bones.size() != S.getBones().size()) return nullptr;
+                const auto* pSrc = PosesOf(P, S, c, false); if (!pSrc) return nullptr;
+                // (the bones reflect across the skeleton's own plane - the pose is mirrored in its local frame (SampleLocalMirrored); the
+                // trajectory, root motion, across the clip's plane (ClipMirrorNormal: turned with its facing) as the root motion plays)
+                const auto Nb = SD.m_Mirror.m_Normal, Nt = xanimation::ClipMirrorNormal(SD, P, c);
+                auto Ref = [&](const xmath::fvec3& V) { return V - Nb * (2.0f * V.Dot(Nb)); };
+                auto RefT = [&](const xmath::fvec3& V) { return V - Nt * (2.0f * V.Dot(Nt)); };
+                xlocomotion::motion::clip_poses M; M.m_bTrajectory = pSrc->m_bTrajectory; M.m_Frames.resize(pSrc->m_Frames.size());
+                const std::size_t nB = S.getBones().size();
+                for (std::size_t f = 0; f < M.m_Frames.size(); ++f)
+                {
+                    const auto& Fs = pSrc->m_Frames[f]; auto& Fm = M.m_Frames[f]; Fm.resize(Fs.size());
+                    for (std::size_t i = 0; i < nB && i < Fs.size(); ++i) { const int s = SD.m_Mirror.m_Bones[i].m_Src; Fm[i] = Ref(Fs[std::size_t(s >= 0 && std::size_t(s) < nB ? s : int(i))]); }
+                    for (std::size_t i = nB; i < Fs.size(); ++i) Fm[i] = RefT(Fs[i]);      // (the trajectory)
+                }
+                return &(m_PoseBakes[Key] = std::move(M));
+            }
             return &(m_PoseBakes[Key] = xlocomotion::motion::GroundedPoses(P, S.getBones(), c));
         }
 
@@ -499,20 +522,18 @@ namespace xlionrender
                           if (bLogQ) std::printf("[AnimAsk] %s: one-shot %d matching %d mirror %d from clip %d (%.2f m/s) at %.2f s\n", A.m_ClipName.c_str(), int(A.m_bOneShot), int(A.m_bMatching), int(A.m_bMirror), A.m_Clip, A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) ? pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed : -1.0f, A.m_Time); }
                         // An action on a matching character starts where its first 0.3 s fits the pose it leaves best (ChooseStart, frame 0 its in-step
                         // start: kept unless the match is clearly better) - from frame 0 the leap's take-off popped a leg 30 cm, SmokeTests rig 2026-12-21
-                        if (A.m_bOneShot && A.m_bMatching && T0 == 0 && !A.m_bMirror && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
+                        if (A.m_bOneShot && A.m_bMatching && T0 == 0 && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
                         {
                             if (auto* pGeomS = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
                                 if (auto* pSkelS = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomS->getSkeletonRef().m_Instance.m_Value)))
                                 {
                                     const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(i)];
-                                    const auto Ch = xlocomotion::motion::ChooseStart(0.0f, true, PosesOf(*pPkg, *pSkelS, A.m_Clip), float(Co.m_FPS), Co.m_bLoop, A.m_Time, PosesOf(*pPkg, *pSkelS, i), float(Cn.m_FPS), false);
+                                    const auto Ch = xlocomotion::motion::ChooseStart(0.0f, true, PosesOf(*pPkg, *pSkelS, A.m_Clip, A.m_bMirror), float(Co.m_FPS), Co.m_bLoop, A.m_Time, PosesOf(*pPkg, *pSkelS, i, A.m_bMirror), float(Cn.m_FPS), false);
                                     if (Ch.m_bPoseMatched && Ch.m_Time > 0 && Ch.m_Time <= 0.3f) T0 = Ch.m_Time;
                                     static const bool bLogS = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                                     if (bLogS) std::printf("[AnimAction] %s: starts at %.2f s (pose match %.2f s, %.1f cm; frame 0 %.1f cm)\n", A.m_ClipName.c_str(), T0, Ch.m_Time, Ch.m_PoseError * 100, Ch.m_InStepError * 100);
                                 }
                         }
-                        else if (A.m_bOneShot && A.m_bMatching && A.m_bMirror && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed > 1.0f)
-                            m_Poser.LongerBlend(Ent.m_Value, 0.4f);     // (mirrored: its poses are not compared (ponytail: mirrored clip_poses); leaving a move the action is far, as a rule)
                         Switch(Ent, A, animation::switch_reason::REQUEST, i, T0, SwitchError(A, pPkg, pSkin, i, T0, A.m_bMirror)); A.m_RequestStart = 0; A.m_bPlaying = true;
                     }
                     else std::printf("[Animation] no clip named '%s' in the package: the request is ignored\n", A.m_ClipName.c_str());
@@ -984,10 +1005,10 @@ namespace xlionrender
                             if (auto* pSkelR = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomR->getSkeletonRef().m_Instance.m_Value)))
                             {
                                 const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(A.m_ReturnClip)];
-                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelR, A.m_Clip), float(Co.m_FPS), false, std::clamp(A.m_Time, 0.0f, LengthNow), PosesOf(*pPkg, *pSkelR, A.m_ReturnClip), float(Cn.m_FPS), Cn.m_bLoop);
+                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelR, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, std::clamp(A.m_Time, 0.0f, LengthNow), PosesOf(*pPkg, *pSkelR, A.m_ReturnClip, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror), float(Cn.m_FPS), Cn.m_bLoop);
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
-                    Switch(Ent, A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime, SwitchError(A, pPkg, pSkin, A.m_ReturnClip, A.m_ReturnTime, A.m_bTip && A.m_bTipMirrorWas)); A.m_ReturnClip = -1;
+                    Switch(Ent, A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime, SwitchError(A, pPkg, pSkin, A.m_ReturnClip, A.m_ReturnTime, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror)); A.m_ReturnClip = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
                     if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; if (A.m_bMatching) A.m_MatchSince = 1e9f; }     // (a turn into a start: the matcher picks the start from where it ends)
                 }
@@ -1232,7 +1253,7 @@ namespace xlionrender
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 const int FromClip = A.m_Clip; const float FromTime = A.m_Time;
                 if (St.m_Clip < int(M.m_MirSrc.size()) && M.m_MirSrc[std::size_t(St.m_Clip)] >= 0)      // (a mirrored entry: its source clip, played mirrored)
-                { SwitchClip(A, animation::switch_reason::MATCH, M.m_MirSrc[std::size_t(St.m_Clip)], St.m_Time); A.m_SpaceB = -1; A.m_bMirror = true; }
+                { const int Src = M.m_MirSrc[std::size_t(St.m_Clip)]; SwitchClip(A, animation::switch_reason::MATCH, Src, St.m_Time, SwitchError(A, &Pkg, &Skin, Src, St.m_Time, true)); A.m_SpaceB = -1; A.m_bMirror = true; }
                 else if (St.m_Clip >= M.m_nPkg && M.m_SpN > 0)       // (a space sample: its first loop plays, the second blended at the sample's weight)
                 {
                     const float W = float(St.m_Clip - M.m_nPkg) / float(M.m_SpN - 1), Ls = M.m_Clips[std::size_t(St.m_Clip)].m_Length;
