@@ -113,6 +113,8 @@ namespace xlionrender
         bool                m_bOverlayAdditive = false;
         bool                m_bOverlayLoop  = false;
         float               m_OverlayBlendIn = 0.2f, m_OverlayBlendOut = 0.2f, m_OverlaySpeed = 1.0f;
+        float               m_OverlayBody = 1.0f;     // a game layer (Locomotion.Layer): how much of the clip's whole-body response the legs carry (0..1)
+        float               m_OverlayCommit = 0.5f;   //   and how much of its own speed the travel takes (0: the player's speed, 1: the clip's momentum)
         std::uint32_t       m_OverlayPlay   = 0;      // a new value (re)starts it from its beginning
         std::uint32_t       m_OvEventPlay = 0; float m_OvEventTime = 0; int m_OvEventClip = -1; bool m_bOvEventOn = false;     // (the overlay's events' clock; not saved)
         // S6 (KINEMATION superset): a warp window - root motion bent so the clip lands the character on a target at a time of the clip
@@ -357,6 +359,8 @@ namespace xlionrender
             , obj_member<"BlendIn", &animation::m_OverlayBlendIn>
             , obj_member<"BlendOut", &animation::m_OverlayBlendOut>
             , obj_member<"Speed", &animation::m_OverlaySpeed>
+            , obj_member<"Body", &animation::m_OverlayBody, member_help<"A game layer (Locomotion.Layer): how much of the clip's whole-body response the legs carry - the pelvis over the feet, the hips' turn (0: the arms and chest only; 1: all of it, clamped to what the legs can take)">>
+            , obj_member<"Commit", &animation::m_OverlayCommit, member_help<"A game layer: how much of the clip's own speed the travel takes - 0 keeps the player's speed, 1 the action's momentum (a strike from a run slows the body, a shove carries it)">>
             , obj_member<"Play", &animation::m_OverlayPlay, member_help<"Change it (any new number) to start the overlay from its beginning">>
             >
         , obj_member<"EventsFired", &animation::m_nEvents, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"How many of the clip's events (markers, footsteps, contacts) fired while the game ran">>

@@ -593,6 +593,27 @@ namespace xlionrender
                     { A.m_OverlayClip = i; A.m_OverlayFrom = Bone; A.m_bOverlayAdditive = false; A.m_bOverlayLoop = false; ++A.m_OverlayPlay; }
                     else std::printf("[AnimOverlay] Locomotion.Layer '%s': no clip of that name in the package%c", Name.c_str(), 10);
                 }
+                // MOMENTUM (Tomas 2026-12-21: the layer "lacks weight / momentum"): while a layer plays, the travel takes the action's own speed by
+                // COMMIT (0: the player's speed, 1: the clip's) - a strike from a run slows the body, a shove carries it; the controller and the
+                // legs both get it (the legs walk where the body goes). Eased with the layer's weight
+                const float s_Commit = std::clamp(A.m_OverlayCommit, 0.0f, 1.0f);
+                float Scale = 1.0f;
+                if (s_Commit > 0 && pPkg && A.m_bOvEventOn && !A.m_LocoLayer.empty() && A.m_OvEventClip >= 0 && A.m_OvEventClip < int(pPkg->getClips().size()))
+                {
+                    const auto& C = pPkg->getClips()[std::size_t(A.m_OvEventClip)];
+                    const float Len = C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f, t = A.m_OvEventTime;
+                    const float Ask = std::hypot(A.m_Move.m_X, A.m_Move.m_Z);
+                    if (Len > 0.3f && Ask > 0.05f)
+                    {
+                        const float a = std::max(0.0f, t - 0.1f), b = std::min(Len, t + 0.1f);
+                        const auto St = xanimation::RootStep(*pPkg, A.m_OvEventClip, a, b);
+                        const float V = std::hypot(St.m_Move.m_X, St.m_Move.m_Z) / std::max(1e-3f, b - a) * A.m_OverlaySpeed * (pT ? pT->m_Scale.m_X : 1.0f);
+                        float w = std::clamp(std::min(t / std::max(1e-3f, A.m_OverlayBlendIn), (Len - t) / std::max(1e-3f, A.m_OverlayBlendOut)), 0.0f, 1.0f);
+                        w = w * w * (3 - 2 * w);
+                        Scale = 1.0f + s_Commit * w * (std::min(V / Ask, 1.2f) - 1.0f);
+                    }
+                }
+                pLoco->m_ActionSpeed = Scale; A.m_Move = A.m_Move * Scale;
                 if (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0) { A.m_Face = pLoco->m_Face; A.m_bFaceMove = false; } else { A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = true; }
             }
             if (A.m_bPlayer)                                    // K4: the player's stick is the move (world, camera-relative); it faces where it goes

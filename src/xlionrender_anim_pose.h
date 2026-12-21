@@ -13,6 +13,7 @@
 #include "dependencies/xAnimation/source/motion/xanimation_balance_arms.h"
 #include "dependencies/xAnimation/source/motion/xanimation_bone_ops.h"
 #include "dependencies/xAnimation/source/motion/xanimation_stabilize.h"
+#include "dependencies/xAnimation/source/motion/xanimation_action_weight.h"
 #include "dependencies/xAnimation/source/ik/xanimation_spline_ik.h"
 #include "dependencies/xstrtool/source/xstrtool.h"       // (the overlay's FromBone by name)
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"
@@ -619,6 +620,16 @@ namespace xlionrender
             // up to 32 deg in their own frame and the chest went with it: shove twist p90 18 -> 67 deg, the strafe's chest off its facing 47 -> 56,
             // SmokeTests rig UL3 vs UL2 2026-12-21)
             xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvMask, W, A.m_bOverlayAdditive, &m_OvRef);
+            // WEIGHT (Tomas 2026-12-21: the layer "lacks weight / momentum ... a local solution to a global problem"): a role-based layer (the
+            // game's Locomotion.Layer) carries the clip's whole-body response onto the legs - the pelvis over the feet, the hips' turn - with the
+            // feet kept where the legs had them (motion/xanimation_action_weight.h)
+            if (A.m_OverlayBody > 0 && !A.m_bOverlayAdditive && !A.m_OverlayFrom.empty() && A.m_OverlayFrom.front() == '<' && S.m_Warp.valid()
+                && xanimation::SampleClip(S, Pkg, Tr.m_OvClip, 0.0f, false, m_OvRef, m_AnimScratch))
+            {
+                xanimation::action_weight_params Aw; Aw.m_Weight = W * std::min(1.0f, A.m_OverlayBody);
+                const auto Ro = Skel.getRoles(); for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == 4) { Aw.m_Neck = b; break; }
+                Tr.m_OvWeight = xanimation::ApplyActionWeight(S.view(), S.m_Warp, m_AnimPose, m_OvPose, m_OvRef, Aw);
+            }
         }
 
         // the poses an entity showed on its last two frames, what posed it, and its transition (K1)
@@ -640,6 +651,7 @@ namespace xlionrender
             xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
             std::uint32_t                           m_OvPlay = 0;
             int                                     m_OvClip = -1;
+            xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
             xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
             std::string                             m_OvFrom;
             std::vector<float>                      m_OvMask;
