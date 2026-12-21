@@ -106,6 +106,7 @@ namespace xlionrender
         bool                m_bRootToVelocity = false; // G0 (b): root motion is not applied to the entity but given as RootVelocity (world units/s) for a game's mover - a physics body driven by the animation
         xmath::fvec3        m_RootVelocity {0, 0, 0}; // (RootToVelocity: this update's root motion as a world velocity; not saved)
         std::string         m_LocoAction;           // (Locomotion: the action last asked, so it plays once; not saved)
+        std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)
         // S1 (KINEMATION superset): an overlay slot - a second clip of the package played over the pose on a part of the body
         int                 m_OverlayClip   = -1;     // -1: none (a playing overlay eases out)
         std::string         m_OverlayFrom;            // the bone the overlay starts at (it and everything under it; empty: the whole body)

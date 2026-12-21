@@ -582,6 +582,17 @@ namespace xlionrender
                 A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true; A.m_Ask = A.m_Move;
                 if (pLoco->m_Action.empty()) A.m_LocoAction.clear();       // (an action asked once by the game: a one-shot by clip name; asked again after it was cleared)
                 else if (pLoco->m_Action != A.m_LocoAction) { A.m_LocoAction = pLoco->m_Action; A.m_ClipName = pLoco->m_Action; A.m_bOneShot = true; A.m_RequestHash = 0; }
+                // (the upper-body LAYER: the Overlay slot, asked by clip name - a one-shot from the spine up unless a bone or role is given)
+                if (pLoco->m_Layer.empty()) A.m_LocoLayer.clear();
+                else if (pLoco->m_Layer != A.m_LocoLayer && pPkg)
+                {
+                    A.m_LocoLayer = pLoco->m_Layer;
+                    const auto c = A.m_LocoLayer.find(',');
+                    const std::string Name = A.m_LocoLayer.substr(0, c), Bone = c == std::string::npos ? std::string("<spine>") : A.m_LocoLayer.substr(c + 1);
+                    if (const int i = pPkg->findClipIndex(xstrtool::CRC32(Name)); i >= 0)
+                    { A.m_OverlayClip = i; A.m_OverlayFrom = Bone; A.m_bOverlayAdditive = false; A.m_bOverlayLoop = false; ++A.m_OverlayPlay; }
+                    else std::printf("[AnimOverlay] Locomotion.Layer '%s': no clip of that name in the package%c", Name.c_str(), 10);
+                }
                 if (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0) { A.m_Face = pLoco->m_Face; A.m_bFaceMove = false; } else { A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = true; }
             }
             if (A.m_bPlayer)                                    // K4: the player's stick is the move (world, camera-relative); it faces where it goes

@@ -566,10 +566,23 @@ namespace xlionrender
                 Tr.m_OvPlay = A.m_OverlayPlay;
                 if (A.m_OverlayClip >= 0)
                 {
+                    // (a new layer while one plays: the old one fades out under it on its own clock - restarted in place, its weight went to 0 in one
+                    // frame and the hands jumped 11-16 cm, SmokeTests rig UL1 2026-12-21: a shove asked over a strike's last quarter)
+                    if (Tr.m_Ov.m_bActive && Tr.m_Ov.m_Weight > 0 && Tr.m_OvClip >= 0 && Tr.m_OvMask.size() == std::size_t(S.view().count()))
+                    { Tr.m_OvOut = Tr.m_Ov; Tr.m_OvOut.Stop(); Tr.m_OvOutClip = Tr.m_OvClip; Tr.m_OvOutMask = Tr.m_OvMask; Tr.m_bOvOutAdd = A.m_bOverlayAdditive; }
                     Tr.m_Ov.Start(); Tr.m_OvClip = A.m_OverlayClip;
                     std::printf("[AnimOverlay] entity %llu: clip %d over the pose from %s (%s%s)%c", (unsigned long long)Entity, A.m_OverlayClip, A.m_OverlayFrom.empty() ? "the root" : A.m_OverlayFrom.c_str(), A.m_bOverlayAdditive ? "additive" : "override", A.m_bOverlayLoop ? ", loop" : "", 10);
                     std::fflush(stdout);
                 }
+            }
+            if (Tr.m_OvOut.m_bActive && Tr.m_OvOutClip >= 0 && Tr.m_OvOutClip < int(Pkg.getClips().size()) && Tr.m_OvOutMask.size() == std::size_t(S.view().count()))
+            {   // (the outgoing layer, under the new one)
+                const auto& Co = Pkg.getClips()[std::size_t(Tr.m_OvOutClip)];
+                xanimation::overlay_params Po; Po.m_BlendIn = A.m_OverlayBlendIn; Po.m_BlendOut = A.m_OverlayBlendOut; Po.m_Speed = A.m_OverlaySpeed; Po.m_bLoop = true;
+                const float Wo = xanimation::AdvanceOverlay(Tr.m_OvOut, Po, Co.m_FPS > 0 ? float(Co.m_nFrames) / float(Co.m_FPS) : 0.0f, m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f);
+                if (Wo > 0 && xanimation::SampleClip(S, Pkg, Tr.m_OvOutClip, std::min(Tr.m_OvOut.m_Time, Co.m_FPS > 0 ? float(Co.m_nFrames - 1) / float(Co.m_FPS) : 0.0f), false, m_OvPose, m_AnimScratch)
+                    && (!Tr.m_bOvOutAdd || xanimation::SampleClip(S, Pkg, Tr.m_OvOutClip, 0.0f, false, m_OvRef, m_AnimScratch)))
+                    xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvOutMask, Wo, Tr.m_bOvOutAdd, &m_OvRef);
             }
             const bool bWasActive = Tr.m_Ov.m_bActive;
             if (A.m_OverlayClip < 0 || A.m_OverlayClip != Tr.m_OvClip) Tr.m_Ov.Stop();
@@ -585,12 +598,26 @@ namespace xlionrender
             {
                 Tr.m_OvFrom = A.m_OverlayFrom;
                 xanimation::mask_rules M;
-                const int B = A.m_OverlayFrom.empty() ? 0 : BoneOrSay(Skel, A.m_OverlayFrom, Entity, "Overlay.FromBone");
+                int B = 0;
+                if (!A.m_OverlayFrom.empty() && A.m_OverlayFrom.front() == '<')
+                {   // (a role, "<spine>": the first bone with it - the game's layer works on any skeleton whose roles were found)
+                    constexpr const char* N[] = { "none", "root", "hips", "spine", "neck", "head", "clavicle", "upperarm", "lowerarm", "hand", "thigh", "calf", "foot", "toe" };
+                    const auto Want = A.m_OverlayFrom.substr(1, A.m_OverlayFrom.find('>') - 1); const auto Ro = Skel.getRoles(); B = -1;
+                    for (int r = 0; r < int(std::size(N)) && B < 0; ++r) if (Want == N[r]) for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == r) { B = b; break; }
+                    if (B < 0) std::printf("[AnimBones] entity %llu: Overlay.FromBone role '%s' has no bone in its skeleton%c", (unsigned long long)Entity, A.m_OverlayFrom.c_str(), 10);
+                    // (a role-based layer leaves the HEAD to the look - LookAhead, a look-at: a strike over a strafe turned the head with the clip, and
+                    // the head no longer led the turns, SmokeTests rig UL1 turn.head_lead -0.88 s. The neck and under it keep the pose below)
+                    for (int b = 0; b < int(Ro.size()) && B >= 0; ++b) if (Ro[std::size_t(b)] == 4) { M.m_Entries.push_back({ b, 0.0f, true, 0 }); break; }
+                }
+                else if (!A.m_OverlayFrom.empty()) B = BoneOrSay(Skel, A.m_OverlayFrom, Entity, "Overlay.FromBone");
                 if (B >= 0) M.m_Entries.push_back({ B, 1.0f, true, A.m_OverlayFrom.empty() ? 0 : 2 });
                 Tr.m_OvMask = xanimation::FlattenMask(S.view(), M);
             }
             if (!xanimation::SampleClip(S, Pkg, Tr.m_OvClip, Tr.m_Ov.m_Time, false, m_OvPose, m_AnimScratch)) return;
             if (A.m_bOverlayAdditive && !xanimation::SampleClip(S, Pkg, Tr.m_OvClip, 0.0f, false, m_OvRef, m_AnimScratch)) return;
+            // (LOCAL: the layer follows the hips. Kept in the character's frame (rotation_space::SKELETON_MODEL) was worse - these clips' bodies drift
+            // up to 32 deg in their own frame and the chest went with it: shove twist p90 18 -> 67 deg, the strafe's chest off its facing 47 -> 56,
+            // SmokeTests rig UL3 vs UL2 2026-12-21)
             xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvMask, W, A.m_bOverlayAdditive, &m_OvRef);
         }
 
@@ -613,6 +640,7 @@ namespace xlionrender
             xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
             std::uint32_t                           m_OvPlay = 0;
             int                                     m_OvClip = -1;
+            xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
             std::string                             m_OvFrom;
             std::vector<float>                      m_OvMask;
             float                                   m_OvPeak = 0;
