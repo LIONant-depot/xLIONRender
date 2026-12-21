@@ -609,6 +609,7 @@ namespace xlionrender
             std::chrono::steady_clock::time_point   m_LookT{};
             float                                   m_AheadBody = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
             float                                   m_ForceBlend = 0, m_StartDt = 0;    // (HandOver: the next transition's blend and its poses' spacing)
+            float                                   m_MinBlend = 0;     // (LongerBlend: the next transition's blend at least this - an action far from the pose it leaves)
             xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
             std::uint32_t                           m_OvPlay = 0;
             int                                     m_OvClip = -1;
@@ -649,6 +650,7 @@ namespace xlionrender
             const bool bHad = Tr.m_pSkel == pSkel && Tr.m_Cur.count() == P.count();
             const float Dt = bHad ? Elapsed(Tr.m_T, Now) : 0.0f;
             if (Tr.m_ForceBlend > 0.0f) BlendTime = Tr.m_ForceBlend;          // (a hand-over's own blend: HandOver)
+            if (Tr.m_Source != Source) { BlendTime = std::max(BlendTime, Tr.m_MinBlend); Tr.m_MinBlend = 0.0f; }
             if (bHad && Tr.m_Source != Source && BlendTime > 0.0f)
             {
                 {   // (the arms - clavicle to the fingers - settle 3x slower than the legs and spine, whose contacts need the short half-life: a jump
@@ -693,6 +695,7 @@ namespace xlionrender
 
         // R3b' return to cheap: the poses another source showed last (a ragdoll's two last captures: Cur, Prev, StepDt apart, local) become
         // the entity's track, so its next animated pose starts from them with their velocity and eases in over Blend (inertialization)
+        void LongerBlend(std::uint64_t Entity, float Blend) { auto& Tr = m_Tracks[Entity]; Tr.m_MinBlend = std::max(Tr.m_MinBlend, Blend); }
         void HandOver(std::uint64_t Entity, const void* pSkel, const xanimation::pose& Cur, const xanimation::pose& Prev, float StepDt, float Blend)
         {
             auto& Tr = m_Tracks[Entity];

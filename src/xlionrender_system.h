@@ -454,7 +454,28 @@ namespace xlionrender
                     if (const int i = pPkg->findClipIndex(H); i >= 0)
                     {
                         if (A.m_bOneShot && A.m_ReturnClip < 0) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; }      // (a one-shot asked while one plays: the way back stays the clip before the first)
-                        A.m_Clip = i; A.m_Time = A.m_RequestStart; A.m_RequestStart = 0; A.m_bPlaying = true;
+                        float T0 = A.m_RequestStart;
+                        { static const bool bLogQ = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+                          if (bLogQ) std::printf("[AnimAsk] %s: one-shot %d matching %d mirror %d from clip %d (%.2f m/s) at %.2f s\n", A.m_ClipName.c_str(), int(A.m_bOneShot), int(A.m_bMatching), int(A.m_bMirror), A.m_Clip, A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) ? pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed : -1.0f, A.m_Time); }
+                        // An action on a matching character starts where its first 0.3 s fits the pose it leaves best (ChooseStart, frame 0 its in-step
+                        // start: kept unless the match is clearly better) - from frame 0 the leap's take-off popped a leg 30 cm, SmokeTests rig 2026-12-21
+                        if (A.m_bOneShot && A.m_bMatching && T0 == 0 && !A.m_bMirror && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
+                        {
+                            if (auto* pGeomS = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
+                                if (auto* pSkelS = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomS->getSkeletonRef().m_Instance.m_Value)))
+                                {
+                                    const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(i)];
+                                    const auto Ch = xlocomotion::motion::ChooseStart(0.0f, true, PosesOf(*pPkg, *pSkelS, A.m_Clip), float(Co.m_FPS), Co.m_bLoop, A.m_Time, PosesOf(*pPkg, *pSkelS, i), float(Cn.m_FPS), false);
+                                    if (Ch.m_bPoseMatched && Ch.m_Time > 0 && Ch.m_Time <= 0.3f) T0 = Ch.m_Time;
+                                    // (still far - a run into the leap's take-off is 48 cm off at best: the legs' quick ease swung a leg 30 cm in a frame; a longer one)
+                                    if (const float E = Ch.m_bPoseMatched && T0 == Ch.m_Time ? Ch.m_PoseError : Ch.m_InStepError; E > 0.25f) m_Poser.LongerBlend(Ent.m_Value, 0.4f);
+                                    static const bool bLogS = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+                                    if (bLogS) std::printf("[AnimAction] %s: starts at %.2f s (pose match %.2f s, %.1f cm; frame 0 %.1f cm)\n", A.m_ClipName.c_str(), T0, Ch.m_Time, Ch.m_PoseError * 100, Ch.m_InStepError * 100);
+                                }
+                        }
+                        else if (A.m_bOneShot && A.m_bMatching && A.m_bMirror && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed > 1.0f)
+                            m_Poser.LongerBlend(Ent.m_Value, 0.4f);     // (mirrored: its poses are not compared (ponytail: mirrored clip_poses); leaving a move the action is far, as a rule)
+                        A.m_Clip = i; A.m_Time = T0; A.m_RequestStart = 0; A.m_bPlaying = true;
                     }
                     else std::printf("[Animation] no clip named '%s' in the package: the request is ignored\n", A.m_ClipName.c_str());
                 }
