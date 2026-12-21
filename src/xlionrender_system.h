@@ -541,7 +541,9 @@ namespace xlionrender
                 V.m_Y = 0; if (V.Length() > 20.0f) V = xmath::fvec3(0, 0, 0);         // (a teleport: no speed)
                 A.m_LastWorld = W; A.m_bHasLastWorld = true;
                 A.m_bMoveInWorld = true; A.m_bFaceMove = false; A.m_Move = V;
-                if (V.Length() > 0.3f) FollowFace = V;
+                // (a Face asked by the game wins - lock-on: it keeps facing it and strafes or backs up; before, the travel overrode it and a lock-on
+                // walked sideways facing where it went, SmokeTests rig strafe 2026-12-21)
+                if (V.Length() > 0.3f && A.m_Face.m_X == 0 && A.m_Face.m_Z == 0) FollowFace = V;
                 A.m_bLeadHold = false;
                 {   // Locomotion.LookLead (R253 look first, then move): a start from standing toward a side - the CAPSULE goes at once (the player's
                     // control has no lag), the DRAWN body waits LookLead (its clip stays, it does not turn, the root offset takes the capsule's move
@@ -627,7 +629,7 @@ namespace xlionrender
                 {   // look first (Tomas 2026-12-19): the head turns toward the INTENT - the parent's Locomotion Move, which the game sets now - while the
                     // body (its facing, below) follows the velocity the controller builds up: the gaze leads the hips, the feet and the travel
                     xmath::fvec3 Want(0, 0, 0);
-                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Want = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Want = L.m_Face.m_X != 0 || L.m_Face.m_Z != 0 ? xmath::fvec3(L.m_Face.m_X, 0, L.m_Face.m_Z) : xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (lock-on: the head on the Face, not the travel)
                     if (Want.Length() < 0.1f) Want = A.m_MoveAhead.Length() > 0.3f ? A.m_MoveAhead : xmath::fvec3(0, 0, 0);
                     float Yaw = 0;
                     if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = std::atan2(F.m_X, F.m_Z); }
@@ -853,7 +855,7 @@ namespace xlionrender
             xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false;
             if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0 && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f)
             {
-                xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
+                xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (L.m_Face.m_X == 0 && L.m_Face.m_Z == 0) Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (not with a Face asked: a lock-on backs up)
                 if (Mv.Length() > 0.3f) { const auto F = pT->m_Rotation.ConjugateCopy() * Mv; if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 1.9199f) { TipAsk = Mv; bTipStart = true; } }
             }
             if (!bTipStart && A.m_bMatching && A.m_bFollowParent && pLoco && pT && !A.m_bOneShot && !A.m_bRootMotion && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0) && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.1f) TipAsk = A.m_Face;
