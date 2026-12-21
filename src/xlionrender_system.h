@@ -808,11 +808,50 @@ namespace xlionrender
             {
                 float Turn = xanimation::RootTurnAt(*pPkg, A.m_Clip, std::clamp(A.m_Time, 0.0f, Length)) - xanimation::RootTurnAt(*pPkg, A.m_Clip, std::clamp(Before, 0.0f, Length));
                 if (pSD) Turn = -Turn;                                  // (a vertical mirror turns the other way)
+                if (A.m_bTip) Turn *= A.m_TipScale;                     // (turn in place: the clip's turn made the one asked)
                 if (std::abs(Turn) > 1e-6f && std::abs(Turn) < 1.0f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (< 57 deg a frame: a time that wrapped is not a turn)
+            }
+            // turn in place (Unreal Lyra's TurnInPlace: a turn animation chosen by the angle, its rotation landing on the yaw asked): a FollowParent
+            // matching character standing, asked to face more than 60 deg off its body (Locomotion.Face), plays the package's turn clip that fits
+            // best - a clip that does not loop, travels under 0.5 m/s and turns more than 57 deg, or its mirror - as a one-shot whose root turn is
+            // scaled (0.6-1.5x) to land on the facing asked; the code's in-place turn waits for it. Before, the body spun on planted feet at up to
+            // 270 deg/s, and the turn clips never played: they are shorter than the matcher's 1 s look-ahead (SmokeTests rig, 2026-12-21)
+            if (A.m_bMatching && A.m_bFollowParent && pLoco && pT && !A.m_bOneShot && !A.m_bRootMotion && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0) && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.1f)
+            {
+                const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face; const float Err = std::atan2(F.m_X, F.m_Z);
+                if (std::fabs(Err) > 1.0472f)
+                {
+                    bool bCanMirror = false;
+                    if (pSkin && !pSkin->m_Geom.empty())
+                        if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
+                            if (auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value))) bCanMirror = pSkel->m_nMirror > 0;
+                    int Best = -1; bool bMir = false; float BestTurn = 0, BestCost = 1e9f;
+                    for (int c = 0; c < int(pPkg->getClips().size()); ++c)
+                    {
+                        const auto& Cc = pPkg->getClips()[std::size_t(c)];
+                        if (Cc.m_bLoop || Cc.m_FPS <= 0 || Cc.m_nFrames <= 0 || Cc.m_Speed >= 0.5f || Cc.m_RootMotionMode == xanim_package::root_motion_mode::NONE) continue;
+                        const float Tt = xanimation::RootTurnAt(*pPkg, c, float(Cc.m_nFrames) / float(Cc.m_FPS)) - xanimation::RootTurnAt(*pPkg, c, 0.0f);
+                        if (std::fabs(Tt) < 1.0f) continue;
+                        for (int m = 0; m < (bCanMirror ? 2 : 1); ++m)
+                        {
+                            const float Te = m ? -Tt : Tt, Sc = Err / Te;
+                            if (Sc < 0.6f || Sc > 1.5f) continue;
+                            const float Cost = std::fabs(Err - Te) + (m ? 0.05f : 0.0f);     // (the clip as authored when both fit)
+                            if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; BestTurn = Te; }
+                        }
+                    }
+                    if (Best >= 0)
+                    {
+                        A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_Clip = Best; A.m_Time = 0; A.m_bOneShot = true; A.m_bPlaying = true;
+                        A.m_bTip = true; A.m_TipScale = Err / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir;
+                        static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+                        if (bLog) std::printf("[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
+                    }
+                }
             }
             struct restore_face { animation& A; xmath::fvec3 F; bool b; ~restore_face() { if (b) A.m_Face = F; } } RestoreFace{ A, A.m_Face, FollowFace.LengthSq() > 0 };
             if (FollowFace.LengthSq() > 0) A.m_Face = FollowFace;  // (FollowParent: it turns toward where it goes, as Face; given back after the frame)
-            if (pT && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s)
+            if (pT && !A.m_bTip && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s); not while a turn in place plays
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
                 const float Err = std::atan2(F.m_X, F.m_Z); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
@@ -843,6 +882,7 @@ namespace xlionrender
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
             {
+                if (A.m_bTip && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) > 0.3f) A.m_Time = LengthNow;     // (a turn in place gives way to a move asked)
                 if (A.m_Time >= LengthNow || A.m_Time < 0)
                 {
                     const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
@@ -860,6 +900,7 @@ namespace xlionrender
                             }
                     A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
+                    if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; }
                 }
                 return;
             }
