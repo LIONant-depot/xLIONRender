@@ -214,6 +214,10 @@ namespace xlionrender
             float           m_MaxTurn       = 0;        // the matcher's most warp turn, rad (0: any) - a lock-on: past it the legs twist under the chest
         };
         facing_plan         m_FacePlan;
+        // Transition system (2026-12-21, xLION_Docs plans/transition_system_design): every clip change goes through SwitchClip; why it changed last
+        enum class switch_reason : std::uint8_t { NONE, REQUEST, INTERACT, TURN, RETURN, MATCH, GET_UP };
+        switch_reason       m_LastSwitch = switch_reason::NONE;     // (not saved)
+        std::uint32_t       m_nSwitches  = 0;                       // (not saved)
         float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
                                                     //  sensor checks the body made the turn its feet step through; not saved)
         // Smart Primitive step 5: "use that interaction" - the package's interaction by name, placed at a pivot in the world (a level instance's

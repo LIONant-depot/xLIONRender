@@ -75,6 +75,19 @@
 
 namespace xlionrender
 {
+    // The transition system (2026-12-21, step 1): the ONE place a clip changes. Today it changes the clip and its time and says why; the
+    // start frame by pose and the blend from the pose's distance come here next (each site chose them its own way: five pops, five patches)
+    inline void SwitchClip(animation& A, animation::switch_reason Why, int Clip, float Time) noexcept
+    {
+        static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+        if (bLog && Why != animation::switch_reason::MATCH && A.m_bFollowParent)
+        {
+            static constexpr const char* Names[] = { "-", "request", "interaction", "turn", "return", "match", "get-up" };
+            std::printf("[AnimSwitch] %s: clip %d at %.2f s -> clip %d at %.2f s\n", Names[int(Why)], A.m_Clip, A.m_Time, Clip, Time); std::fflush(stdout);
+        }
+        A.m_Clip = Clip; A.m_Time = Time; A.m_LastSwitch = Why; ++A.m_nSwitches;
+    }
+
     // R228 root offset (FollowParent with RootLag): where the drawn body is off its capsule, world - added where it is posed and drawn
     inline xmath::fvec3 RootOffsetOf(const animation& A) noexcept { return A.m_bFollowParent && A.m_RootLag > 0 && A.m_bRootOff ? A.m_RootOff : xmath::fvec3(0, 0, 0); }
 
@@ -475,7 +488,7 @@ namespace xlionrender
                         }
                         else if (A.m_bOneShot && A.m_bMatching && A.m_bMirror && A.m_Clip >= 0 && A.m_Clip != i && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed > 1.0f)
                             m_Poser.LongerBlend(Ent.m_Value, 0.4f);     // (mirrored: its poses are not compared (ponytail: mirrored clip_poses); leaving a move the action is far, as a rule)
-                        A.m_Clip = i; A.m_Time = T0; A.m_RequestStart = 0; A.m_bPlaying = true;
+                        SwitchClip(A, animation::switch_reason::REQUEST, i, T0); A.m_RequestStart = 0; A.m_bPlaying = true;
                     }
                     else std::printf("[Animation] no clip named '%s' in the package: the request is ignored\n", A.m_ClipName.c_str());
                 }
@@ -684,7 +697,7 @@ namespace xlionrender
                     if (A.m_InteractIn >= 0.3f)               // settled inside the entry's tolerance: the take, then the interaction (the one-shot's way back)
                     {
                         A.m_iInteractLoco = A.m_Clip; A.m_ReturnClip = pE->m_iClip; A.m_ReturnTime = 0;
-                        A.m_Clip = pE->m_iTake; A.m_Time = 0; A.m_bOneShot = true; A.m_bPlaying = true; A.m_SpaceB = -1; A.m_bMirror = false;
+                        SwitchClip(A, animation::switch_reason::INTERACT, pE->m_iTake, 0); A.m_bOneShot = true; A.m_bPlaying = true; A.m_SpaceB = -1; A.m_bMirror = false;
                         A.m_InteractPhase = 2; A.m_Move = xmath::fvec3(0, 0, 0); A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = false;
                         // the take bent (S6 warp window) onto where it ends from the EXACT entry: the tolerance's error is taken out over the take, no snap
                         if (const auto& Ct = pPkg->getClips()[std::size_t(pE->m_iTake)]; Ct.m_FPS > 0 && Ct.m_nFrames > 1)
@@ -885,7 +898,7 @@ namespace xlionrender
                     }
                     if (Best >= 0)
                     {
-                        A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_Clip = Best; A.m_Time = 0; A.m_bOneShot = true; A.m_bPlaying = true;
+                        A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; SwitchClip(A, animation::switch_reason::TURN, Best, 0); A.m_bOneShot = true; A.m_bPlaying = true;
                         A.m_bTip = true; A.m_TipScale = Err / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_TipRate = bTipStart ? 1.8f : 1.0f;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                         if (bLog) std::printf(bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
@@ -949,7 +962,7 @@ namespace xlionrender
                                 const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelR, A.m_Clip), float(Co.m_FPS), false, std::clamp(A.m_Time, 0.0f, LengthNow), PosesOf(*pPkg, *pSkelR, A.m_ReturnClip), float(Cn.m_FPS), Cn.m_bLoop);
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
-                    A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
+                    SwitchClip(A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime); A.m_ReturnClip = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
                     if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; if (A.m_bMatching) A.m_MatchSince = 1e9f; }     // (a turn into a start: the matcher picks the start from where it ends)
                 }
@@ -1194,14 +1207,14 @@ namespace xlionrender
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 const int FromClip = A.m_Clip; const float FromTime = A.m_Time;
                 if (St.m_Clip < int(M.m_MirSrc.size()) && M.m_MirSrc[std::size_t(St.m_Clip)] >= 0)      // (a mirrored entry: its source clip, played mirrored)
-                { A.m_Clip = M.m_MirSrc[std::size_t(St.m_Clip)]; A.m_Time = St.m_Time; A.m_SpaceB = -1; A.m_bMirror = true; }
+                { SwitchClip(A, animation::switch_reason::MATCH, M.m_MirSrc[std::size_t(St.m_Clip)], St.m_Time); A.m_SpaceB = -1; A.m_bMirror = true; }
                 else if (St.m_Clip >= M.m_nPkg && M.m_SpN > 0)       // (a space sample: its first loop plays, the second blended at the sample's weight)
                 {
                     const float W = float(St.m_Clip - M.m_nPkg) / float(M.m_SpN - 1), Ls = M.m_Clips[std::size_t(St.m_Clip)].m_Length;
-                    A.m_Clip = M.m_SpA; A.m_SpaceB = M.m_SpB; A.m_SpaceW = W; A.m_SpaceOff = M.m_SpOff; A.m_bMirror = false;
+                    SwitchClip(A, animation::switch_reason::MATCH, M.m_SpA, A.m_Time); A.m_SpaceB = M.m_SpB; A.m_SpaceW = W; A.m_SpaceOff = M.m_SpOff; A.m_bMirror = false;
                     A.m_Time = St.m_Time / std::max(1e-4f, Ls) * M.m_Clips[std::size_t(M.m_SpA)].m_Length;
                 }
-                else { A.m_Clip = St.m_Clip; A.m_Time = St.m_Time; A.m_SpaceB = -1; A.m_bMirror = false; }
+                else { SwitchClip(A, animation::switch_reason::MATCH, St.m_Clip, St.m_Time); A.m_SpaceB = -1; A.m_bMirror = false; }
                 A.m_bPlaying = true;
                 if (bLog) std::printf("[AnimMatch] jump %d: clip %d at %.2f s -> clip %d at %.2f s%s\n", St.m_Jumps, FromClip, FromTime, St.m_Clip, St.m_Time
                                      , A.m_SpaceB >= 0 ? std::format(" (motion space: clip {} <-> {} at weight {:.2f})", A.m_Clip, A.m_SpaceB, A.m_SpaceW).c_str() : A.m_bMirror ? " (mirrored)" : "");      // (design item 6: the space and its coordinate inspectable)
@@ -2238,7 +2251,7 @@ namespace xlionrender
                 if (Rm < Best) { Best = Rm; Idle = c; }
             }
             if (Idle < 0) return;
-            A.m_Clip = Idle; A.m_Time = 0; A.m_ClipName.clear(); A.m_bOneShot = false; A.m_ReturnClip = -1; A.m_MatchSinceJump = 0; A.m_MatchSince = 1e9f;
+            SwitchClip(A, animation::switch_reason::GET_UP, Idle, 0); A.m_ClipName.clear(); A.m_bOneShot = false; A.m_ReturnClip = -1; A.m_MatchSinceJump = 0; A.m_MatchSince = 1e9f;
             A.m_bStartStand = true; A.m_StartVel = xmath::fvec3(0, 0, 0);
             std::printf("[ClipTrack] entity 0x%llX starts standing: clip %d (root %.2f m/s), the request builds up from rest\n", (unsigned long long)Ent.m_Value, Idle, Best); std::fflush(stdout);
         }
