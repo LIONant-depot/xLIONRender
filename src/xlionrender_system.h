@@ -1017,6 +1017,7 @@ namespace xlionrender
             P.m_FollowFace   = bMoving && !bFace && !A.m_bLeadHold ? V : xmath::fvec3(0, 0, 0);     // (LookLead: the body waits for the head)
             P.m_Head         = !pLoco ? xmath::fvec3(0, 0, 0) : bLocoFace ? xmath::fvec3(pLoco->m_Face.m_X, 0, pLoco->m_Face.m_Z) : xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z);
             P.m_bMayTipStart = !bLocoFace;
+            P.m_Intent       = pLoco ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : xmath::fvec3(0, 0, 0);
         }
         static void PlanFacingLate(animation& A, bool bNoGameFace) noexcept
         {
@@ -1029,6 +1030,9 @@ namespace xlionrender
             P.m_bFaceIsTravel = A.m_bFollowParent && bNoGameFace;
             P.m_TurnCost      = A.m_bFollowParent && !P.m_bFaceIsTravel ? 4.0f : 0.0f;
             P.m_MaxTurn       = A.m_bFollowParent && !P.m_bFaceIsTravel ? 1.0472f : 0.0f;    // (60 deg: past it the pelvis was 90-100 deg off the chest, S8-F1)
+            // (a lock-on asks the stick's direction at once: asked where the capsule's velocity was heading, the clip changed ~0.4 s after each
+            // change of direction and the old clip was bent up to 75 deg meanwhile - F4. The root offset holds the gap while the capsule speeds up)
+            P.m_bAskIntent    = P.m_Mode == fm::LOCK_ON && P.m_Intent.Length() > 0.3f;
             static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
             if (bLog && P.m_Mode != Was && A.m_bFollowParent)
             {
@@ -1152,7 +1156,7 @@ namespace xlionrender
             xmath::fvec3 WishNow = Wish;                            // (FollowParent: the velocity now, and the wish where it is heading)
             if (A.m_bFollowParent && pT)
             {
-                const auto Ah = xanimation::details::TurnY(pT->m_Rotation.ConjugateCopy() * A.m_MoveAhead, -Yaw0);
+                const auto Ah = xanimation::details::TurnY(pT->m_Rotation.ConjugateCopy() * (A.m_FacePlan.m_bAskIntent ? A.m_FacePlan.m_Intent : A.m_MoveAhead), -Yaw0);
                 Wish = bFaceIsTravel ? xmath::fvec3(0, 0, std::hypot(Ah.m_X, Ah.m_Z)) : xmath::fvec3(Ah.m_X, 0, Ah.m_Z);
                 WishNow = xanimation::ReachableWish(M.m_Db, WishNow);
             }

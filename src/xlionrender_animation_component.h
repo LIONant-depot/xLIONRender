@@ -206,6 +206,8 @@ namespace xlionrender
             xmath::fvec3    m_Travel        = xmath::fvec3(0, 0, 0);    // the capsule's velocity, world
             xmath::fvec3    m_FollowFace    = xmath::fvec3(0, 0, 0);    // free move: the travel, which the code turns the body toward; zero: none
             xmath::fvec3    m_Head          = xmath::fvec3(0, 0, 0);    // where the head looks first (the intent: the Face asked, else the Move), world
+            xmath::fvec3    m_Intent        = xmath::fvec3(0, 0, 0);    // the Move the game asks now (Locomotion.Move), world
+            bool            m_bAskIntent    = false;    // the matcher is asked the intent, not where the velocity is heading (a lock-on: the legs go where the stick says at once)
             bool            m_bMayTipStart  = false;    // a Move asked behind may start a turn into a start (not under a Face: a lock-on backs up)
             bool            m_bFaceIsTravel = false;    // the matcher is asked straight ahead (the facing is only where it goes)
             float           m_TurnCost      = 0;        // the matcher's cost of the warp's turn (a lock-on: the body may not turn, the legs would)
