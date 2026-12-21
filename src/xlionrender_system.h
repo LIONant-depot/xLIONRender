@@ -283,7 +283,7 @@ namespace xlionrender
         // Actions, turns in place, a jump and a wall (the capsule held back) give the control straight back
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
-            const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && !A.m_bLeadHold && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
+            const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
             if (!bCan) { A.m_bLeading = false; if (pLoco) pLoco->m_DriveT = 0; return; }
             if (!A.m_bLeading || (V - A.m_LeadVel).Length() > 0.8f) { A.m_LeadVel = V; A.m_LeadDebt = 0; A.m_LeadIdle = 0; A.m_LeadStop = -1; }     // (taken over from the controller, or held back by the world)
             A.m_bLeading = true;
@@ -293,22 +293,18 @@ namespace xlionrender
             const auto& C = pPkg->getClips()[std::size_t(A.m_Clip)];
             const float Sclip = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_Time).Length() * Sc * A.m_Speed;
             auto Want = Ask;
-            if (A.m_bTip)                                                           // (a turn into a start: a turn clip has no travel of its own, and the capsule went at full speed under a body still facing back - 1.25 g; it sets off as the turn completes, at up to half the ask: the start clip or the loop takes it from there)
-            {
-                const float Len = float(C.m_nFrames) / float(std::max<int>(1, C.m_FPS)), u = std::clamp((A.m_Time / std::max(0.05f, Len) - 0.4f) / 0.6f, 0.0f, 1.0f);
-                Want = Ask * (0.5f * u * u * (3 - 2 * u));
-            }
+            if (A.m_bTip) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle = 0; }       // (a turn into a start: the turn clip has no travel, so neither has the capsule; the start clip is found from rest when the turn ends. Moving under the turn, the body stood, then went 0 -> 1.5 m/s in 0.1 s into the steady loop: 1.3 g)
             else if (!C.m_bLoop)                                                    // (a transition: its speed now, a step longer when the ask is faster - inside the stride warp)
             {
                 const auto Dir = Sa > 0.05f ? Ask * (1.0f / Sa) : Sv > 0.05f ? A.m_LeadVel * (1.0f / Sv) : xmath::fvec3(0, 0, 0);
-                Want = Dir * (Sa > 0.05f ? std::min(Sa, Sclip * 1.2f) : Sclip);
+                Want = Dir * (Sa > 0.05f ? std::min(Sa, Sclip * 1.2f) : std::min(Sclip, Sv));      // (stopping, a clip never speeds it up)
             }
             else if (Sa > 0.05f && Sv < 0.1f && Sclip < 0.1f && A.m_LeadIdle < 0.12f) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle += Dt; }      // (standing, just asked: a search is due - the start clip is found from rest)
             if (Sa < 0.05f || Sv > 0.3f) A.m_LeadIdle = Sa < 0.05f ? 0.0f : A.m_LeadIdle;
             // the budget
             const float Behind = Sa > 0.05f ? Sa - A.m_LeadVel.Dot(Ask) / Sa : 0.0f;
             A.m_LeadDebt = Sa > 0.05f ? std::max(0.0f, A.m_LeadDebt + Behind * Dt) : 0.0f;
-            if (Behind < 0.05f * Sa) A.m_LeadDebt = 0;
+            if (Behind < 0.05f * Sa || A.m_bTip) A.m_LeadDebt = 0;                  // (a turn is not lag: the budget starts when it ends)
             if (Sa > 0.05f) { const float w = std::clamp((A.m_LeadDebt - 0.7f * A.m_ClipLead) / (0.3f * A.m_ClipLead), 0.0f, 1.0f); Want = Want + (Ask - Want) * w; }
             // (a stop has a budget too: from the speed it had, the ground a person needs at 0.7 x LeadAccel and a hand's breadth; the clip may stop
             // sooner, never later)
@@ -1358,6 +1354,8 @@ namespace xlionrender
             if (A.m_bLeading)
             {   // (which way the speed is asked to go: the transitions that go the other way are no candidates)
                 const float d = std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) - std::hypot(A.m_Move.m_X, A.m_Move.m_Z); Pm.m_bTrend = true; Pm.m_Trend = d > 0.2f ? 1 : d < -0.2f ? -1 : 0;
+                static const float s_StartBias = [] { const char* e = xlionrender::Env("XLION_ANIM_STARTBIAS"); return e && *e ? float(std::atof(e)) : 6.0f; }();
+                if (d > 0.2f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f) Pm.m_StartBias = s_StartBias;
             }
             Pm.m_TurnCost = A.m_FacePlan.m_TurnCost; Pm.m_MaxTurn = A.m_FacePlan.m_MaxTurn;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
