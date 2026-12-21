@@ -555,7 +555,12 @@ namespace xlionrender
             // phase 2 motion space (A.m_SpaceB >= 0): Clip blended with B at SpaceW at the same phase; B's time from Clip's; the blend's cycle
             // length is lerped, so Clip's clock runs at Length / that; the weight follows the asked speed (eased 0.3 s)
             const bool bSpace = A.m_bMatching && !A.m_bOneShot && A.m_SpaceB >= 0 && A.m_SpaceB < int(pPkg->getClips().size()) && A.m_SpaceB != A.m_Clip;
-            if (!bSpace) A.m_SpaceB = -1;
+            if (!bSpace)
+            {
+                if (A.m_bOneShot && A.m_SpaceB >= 0 && A.m_ReturnClip >= 0) { A.m_RetSpaceB = A.m_SpaceB; A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; }
+                else if (!A.m_bOneShot) A.m_RetSpaceB = -1;
+                A.m_SpaceB = -1;
+            }
             const float LenB = bSpace ? [&] { const auto& Cb = pPkg->getClips()[std::size_t(A.m_SpaceB)]; return Cb.m_FPS > 0 ? float(Cb.m_nFrames) / float(Cb.m_FPS) : Length; }() : Length;
             auto TimeB = [&](float t) { return t / Length * LenB + A.m_SpaceOff; };
             float SpaceRate = 1.0f;
@@ -1043,6 +1048,8 @@ namespace xlionrender
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
                     Switch(Ent, A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime, SwitchError(A, pPkg, pSkin, A.m_ReturnClip, A.m_ReturnTime, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror)); A.m_ReturnClip = -1;
+                    if (A.m_RetSpaceB >= 0 && A.m_bMatching) { A.m_SpaceB = A.m_RetSpaceB; A.m_SpaceW = A.m_RetSpaceW; A.m_SpaceOff = A.m_RetSpaceOff; }      // (back into the space it left)
+                    A.m_RetSpaceB = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
                     if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; if (A.m_bMatching) A.m_MatchSince = 1e9f; }     // (a turn into a start: the matcher picks the start from where it ends)
                 }

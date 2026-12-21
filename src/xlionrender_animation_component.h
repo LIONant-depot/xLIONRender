@@ -81,6 +81,8 @@ namespace xlionrender
         float               m_MatchSegFrom = 0;     // (matching: where the segment playing now began; not saved)
         int                 m_SpaceB = -1;          // (phase 2 motion space, runtime: Clip is blended with this clip at SpaceW, B's time = Time / Clip's length x B's length + SpaceOff; -1: none; not saved)
         float               m_SpaceW = 0, m_SpaceOff = 0;
+        int                 m_RetSpaceB = -1;       // (a one-shot that left a motion space: the space its way back returns to - back to the space's first loop
+        float               m_RetSpaceW = 0, m_RetSpaceOff = 0;     //  alone, a leap handed a 4.5 m/s run to the walk: 1-2 pops per leap, 2026-12-21; not saved)
         bool                m_bStartStand = false;  // (XLION_LEAD_STARTSTAND: started standing by a clip tracker's activation - the request builds up from rest; not saved)
         xmath::fvec3        m_StartVel {0, 0, 0};   // (X: the speed asked so far while it builds up; not saved)
         bool                m_bFootLock = false;    // a foot that is down and nearly still stays where it landed until it lifts (no slide from warps, blends, matching jumps)

@@ -131,7 +131,21 @@ namespace xlionrender
             // (the incoming clip one frame earlier: its own velocity at the switch - without it the inertializer took the new source as standing
             // still, the old pose's velocity was ADDED to the new one's and every matcher jump moved the bones about twice as fast for the
             // blend's first frames: 7-13 m/s pose pops within 0.1 s of a jump, 39 of 56 in a Lesson 5 course, 2026-12-21)
-            const auto NewPrev = [&](float Dt, xanimation::pose& Q) noexcept { return bClip && Dt > 0 && xanimation::SampleClip(S, *pPkg, iClip, Time - Dt, bMirror, Q, m_AnimScratch); };
+            // (a motion space's source is the two loops blended: its velocity too - from the first loop alone, a jump into or within the space
+            // eased from the wrong velocity: pops at 1-3 per skill on leap, leap2, tip and turn_180 with the walk<->run space, 2026-12-21)
+            const auto NewPrev = [&](float Dt, xanimation::pose& Q) noexcept
+            {
+                if (!(bClip && Dt > 0 && xanimation::SampleClip(S, *pPkg, iClip, Time - Dt, bMirror, Q, m_AnimScratch))) return false;
+                if (m_pOverlayAnim && m_pOverlayAnim->m_SpaceB >= 0 && m_pOverlayAnim->m_Clip == iClip && m_pOverlayAnim->m_Time == Time && m_pOverlayAnim->m_SpaceB < int(pPkg->getClips().size()))
+                {
+                    const auto& Ca = pPkg->getClips()[std::size_t(iClip)]; const auto& Cb = pPkg->getClips()[std::size_t(m_pOverlayAnim->m_SpaceB)];
+                    const float La = Ca.m_FPS > 0 ? float(Ca.m_nFrames) / float(Ca.m_FPS) : 0.0f, Lb = Cb.m_FPS > 0 ? float(Cb.m_nFrames) / float(Cb.m_FPS) : 0.0f;
+                    thread_local xanimation::pose Qb, QMix;
+                    if (La > 0 && Lb > 0 && xanimation::SampleClip(S, *pPkg, m_pOverlayAnim->m_SpaceB, std::fmod((Time - Dt) / La * Lb + m_pOverlayAnim->m_SpaceOff + 2 * Lb, Lb), bMirror, Qb, m_AnimScratch))
+                    { xanimation::Blend(Q, Qb, m_pOverlayAnim->m_SpaceW, QMix); Q = QMix; }
+                }
+                return true;
+            };
             Transition(Entity, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, &Skel, BlendTime, m_AnimPose, NewPrev);
             // KU3 step 1 (areas/animation/plans/fixup_stack_as_data.md): the fix-ups run from an ordered stack - the built-in one is exactly the order
             // they always ran in (equivalence first); a recipe resource will give another order and several instances (step 2)
