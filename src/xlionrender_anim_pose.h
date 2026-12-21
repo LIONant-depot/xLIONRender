@@ -671,7 +671,9 @@ namespace xlionrender
                     Tr.m_In.Start(Tr.m_Cur, Tr.m_Prev, P, bNp ? Np : P, Sd, s_Hl > 0 ? s_Hl : BlendTime * 0.25f);
                 }     // (a half-life of a quarter of the blend time: ~94 % gone by its end)
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
-                if (bLog) { float W = 0; for (const auto& R : Tr.m_In.m_RotX) W = std::max(W, std::sqrt(R.Dot(R))); std::printf("[AnimBlend] entity %llu: a new source eases in over %.2f s (largest turn to absorb %.1f deg)\n", (unsigned long long)Entity, BlendTime, W * 57.29578f); }
+                if (bLog) { float W = 0; int iW = -1; for (int k = 0; k < int(Tr.m_In.m_RotX.size()); ++k) if (const float w = std::sqrt(Tr.m_In.m_RotX[std::size_t(k)].Dot(Tr.m_In.m_RotX[std::size_t(k)])); w > W) { W = w; iW = k; }
+                            const auto Ro = static_cast<const xskeleton::skeleton*>(pSkel)->getRoles(); const int Role = iW >= 0 && iW < int(Ro.size()) ? int(Ro[std::size_t(iW)]) : -1;
+                            std::printf("[AnimBlend] entity %llu: a new source eases in over %.2f s (largest turn to absorb %.1f deg, bone %d role %d)\n", (unsigned long long)Entity, BlendTime, W * 57.29578f, iW, Role); }
             }
             const bool bHandOver = Tr.m_ForceBlend > 0.0f && bHad;
             float RawJump = 0;
