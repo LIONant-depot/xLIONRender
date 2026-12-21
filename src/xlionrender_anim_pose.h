@@ -207,10 +207,11 @@ namespace xlionrender
                                     xanimation::details::Worlds(S.view(), Tr.m_InPre, Wa); xanimation::details::Worlds(S.view(), Tr.m_InPost, Wb);
                                     for (; nOff < S.m_Warp.m_Legs.size() && nOff < BlendOff.size(); ++nOff) { const int f = S.m_Warp.m_Legs[nOff].m_Foot; BlendOff[nOff] = Wb.m_P[f] - Wa.m_P[f]; }
                                 }
-                                const int nStepsBefore = Tr.m_Lock.m_nSteps;
+                                const int nStepsBefore = Tr.m_Lock.m_nSteps, nUncrossBefore = Tr.m_Lock.m_nUncross;
                                 xanimation::LockFeet(S.view(), S.m_Warp, m_AnimPose, pLockL2W->ExtractPosition(), pLockL2W->ExtractRotation().NormalizeSafeCopy(), pLockL2W->ExtractScale(), S.m_FootHeights, Dt, Tr.m_Lock, LockPm
                                                     , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff));
-                                if (Tr.m_Lock.m_nSteps != nStepsBefore) { std::printf("[AnimSteps] entity %llu: step %d%c", (unsigned long long)Entity, Tr.m_Lock.m_nSteps, 10); std::fflush(stdout); }
+                                if (Tr.m_Lock.m_nSteps != nStepsBefore) { char Why[96] = ""; if (Tr.m_Lock.m_nUncross != nUncrossBefore) std::snprintf(Why, sizeof(Why), " (uncross: %.2f from the pose, %.2f past the other foot)", Tr.m_Lock.m_UncrossErr, Tr.m_Lock.m_UncrossPast);
+                                    std::printf("[AnimSteps] entity %llu: step %d%s%c", (unsigned long long)Entity, Tr.m_Lock.m_nSteps, Why, 10); std::fflush(stdout); }
                             }
                     break;
                 case fixup::LEAN:
