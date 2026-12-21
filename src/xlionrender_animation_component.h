@@ -196,6 +196,21 @@ namespace xlionrender
         float               m_TipRate = 1;          // (turn in place: its clip's playback rate - a turn into a start goes quicker; not saved)
         float               m_TipCap = 0;           // (after a turn into a start: the root offset's cap, coming down as the body closes the gap - no snap; not saved)
         bool                m_bTipStart = false;    // (turn in place into a start: a move asked behind the body; the move does not end it; not saved)
+        // Facing arbiter (2026-12-21, xLION_Docs plans/facing_arbiter_design): ONE owner of which way the drawn body faces. Before, six writers
+        // and four switches each decided it for one bug, and two of them fought (a lock-on's Face overwritten by the travel). PlanFacing decides
+        // once a frame from the intent; the writers (the code turn, the matcher's ask, turn in place, the head) only read the plan. Not saved.
+        enum class facing_mode : std::uint8_t { STAND, STAND_FACE, FREE_MOVE, LOCK_ON, TURN_IN_PLACE, ACTION };
+        struct facing_plan
+        {
+            facing_mode     m_Mode          = facing_mode::STAND;
+            xmath::fvec3    m_Travel        = xmath::fvec3(0, 0, 0);    // the capsule's velocity, world
+            xmath::fvec3    m_FollowFace    = xmath::fvec3(0, 0, 0);    // free move: the travel, which the code turns the body toward; zero: none
+            xmath::fvec3    m_Head          = xmath::fvec3(0, 0, 0);    // where the head looks first (the intent: the Face asked, else the Move), world
+            bool            m_bMayTipStart  = false;    // a Move asked behind may start a turn into a start (not under a Face: a lock-on backs up)
+            bool            m_bFaceIsTravel = false;    // the matcher is asked straight ahead (the facing is only where it goes)
+            float           m_TurnCost      = 0;        // the matcher's cost of the warp's turn (a lock-on: the body may not turn, the legs would)
+        };
+        facing_plan         m_FacePlan;
         float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
                                                     //  sensor checks the body made the turn its feet step through; not saved)
         // Smart Primitive step 5: "use that interaction" - the package's interaction by name, placed at a pivot in the world (a level instance's

@@ -543,7 +543,6 @@ namespace xlionrender
                 A.m_bMoveInWorld = true; A.m_bFaceMove = false; A.m_Move = V;
                 // (a Face asked by the game wins - lock-on: it keeps facing it and strafes or backs up; before, the travel overrode it and a lock-on
                 // walked sideways facing where it went, SmokeTests rig strafe 2026-12-21)
-                if (V.Length() > 0.3f && A.m_Face.m_X == 0 && A.m_Face.m_Z == 0) FollowFace = V;
                 A.m_bLeadHold = false;
                 {   // Locomotion.LookLead (R253 look first, then move): a start from standing toward a side - the CAPSULE goes at once (the player's
                     // control has no lag), the DRAWN body waits LookLead (its clip stays, it does not turn, the root offset takes the capsule's move
@@ -561,10 +560,12 @@ namespace xlionrender
                                 if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 0.5236f) A.m_LeadT = Lead;
                                 A.m_bLeadStand = false;
                             }
-                            if (A.m_LeadT > 0) { A.m_LeadT -= pGame->m_Time.m_DeltaTime; A.m_bLeadHold = true; A.m_Move = xmath::fvec3(0, 0, 0); FollowFace = xmath::fvec3(0, 0, 0); }
+                            if (A.m_LeadT > 0) { A.m_LeadT -= pGame->m_Time.m_DeltaTime; A.m_bLeadHold = true; A.m_Move = xmath::fvec3(0, 0, 0); }
                         }
                     }
                 }
+                PlanFacing(A, V, pLoco);
+                FollowFace = A.m_FacePlan.m_FollowFace;
                 {   // (where the velocity is heading: matching searched with the velocity now only and the clip lagged the body's starts and
                     // brakes - SoccerAnim feet ~130 cm/s; Fable's order: an acceleration-aware wish first)
                     const float Dt = pGame->m_Time.m_DeltaTime, K = 1.0f - std::exp(-Dt / 0.1f);
@@ -628,8 +629,7 @@ namespace xlionrender
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAhead && pT)
                 {   // look first (Tomas 2026-12-19): the head turns toward the INTENT - the parent's Locomotion Move, which the game sets now - while the
                     // body (its facing, below) follows the velocity the controller builds up: the gaze leads the hips, the feet and the travel
-                    xmath::fvec3 Want(0, 0, 0);
-                    (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Want = L.m_Face.m_X != 0 || L.m_Face.m_Z != 0 ? xmath::fvec3(L.m_Face.m_X, 0, L.m_Face.m_Z) : xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (lock-on: the head on the Face, not the travel)
+                    xmath::fvec3 Want = A.m_FacePlan.m_Head;      // (the facing arbiter's)
                     if (Want.Length() < 0.1f) Want = A.m_MoveAhead.Length() > 0.3f ? A.m_MoveAhead : xmath::fvec3(0, 0, 0);
                     float Yaw = 0;
                     if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = std::atan2(F.m_X, F.m_Z); }
@@ -855,7 +855,7 @@ namespace xlionrender
             xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false;
             if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0 && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f)
             {
-                xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (L.m_Face.m_X == 0 && L.m_Face.m_Z == 0) Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (not with a Face asked: a lock-on backs up)
+                xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (A.m_FacePlan.m_bMayTipStart) Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (not with a Face asked: a lock-on backs up)
                 if (Mv.Length() > 0.3f) { const auto F = pT->m_Rotation.ConjugateCopy() * Mv; if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 1.9199f) { TipAsk = Mv; bTipStart = true; } }
             }
             if (!bTipStart && A.m_bMatching && A.m_bFollowParent && pLoco && pT && !A.m_bOneShot && !A.m_bRootMotion && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0) && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.1f) TipAsk = A.m_Face;
@@ -888,12 +888,13 @@ namespace xlionrender
                         A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_Clip = Best; A.m_Time = 0; A.m_bOneShot = true; A.m_bPlaying = true;
                         A.m_bTip = true; A.m_TipScale = Err / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_TipRate = bTipStart ? 1.8f : 1.0f;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
-                        if (bLog) std::printf(bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
+                        if (bLog) std::printf(bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
                     }
                 }
             }
             struct restore_face { animation& A; xmath::fvec3 F; bool b; ~restore_face() { if (b) A.m_Face = F; } } RestoreFace{ A, A.m_Face, FollowFace.LengthSq() > 0 };
             if (FollowFace.LengthSq() > 0) A.m_Face = FollowFace;  // (FollowParent: it turns toward where it goes, as Face; given back after the frame)
+            PlanFacingLate(A, RestoreFace.b || (RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0));
             if (pT && !A.m_bTip && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s); not while a turn in place plays
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
@@ -915,7 +916,7 @@ namespace xlionrender
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
-            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_bFollowParent && (RestoreFace.b || (RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0)));     // (an action requested as a one-shot plays out; matching resumes after)
+            if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
             // (Match may have jumped: the clip is another one and the time is the matcher's entry in it - from here on its OWN length. With the
             // length of the clip it left, a jump to a time past that length played the new clip somewhere else: Run_Forward (0.77 s) to
             // Walk_Forward at 1.03 s played it at 0.27 s, the opposite leg, and the walk (1.13 s) to Idle at 2.80 s played 0.53 s -
@@ -1004,6 +1005,37 @@ namespace xlionrender
         // Motion matching (K4): the package's database (every clip, built the first time), a search every 0.1 s with the wish from Move (in the
         // character's frame: the skeleton's rest forward is its +Z), a jump sets Clip and Time (and counts: the renderer eases it in).
         // ponytail: the wish keeps the rest's facing (no root rotation in our root motion yet); the velocity now is the last Move asked
+        // The facing arbiter (2026-12-21): which way the drawn body faces, decided here only (see animation::facing_plan). The first stage reads the
+        // intent - the capsule's travel V and the game's Locomotion (its Face, its Move) - before the head and the turns run; the late stage,
+        // after turn in place may have started and an interaction may have asked a facing, settles the mode and what the matcher is asked.
+        static void PlanFacing(animation& A, const xmath::fvec3& V, const xlioncore::locomotion* pLoco) noexcept
+        {
+            auto& P = A.m_FacePlan;
+            const bool bFace = A.m_Face.m_X != 0 || A.m_Face.m_Z != 0, bMoving = V.Length() > 0.3f;
+            const bool bLocoFace = pLoco && (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0);
+            P.m_Travel       = V;
+            P.m_FollowFace   = bMoving && !bFace && !A.m_bLeadHold ? V : xmath::fvec3(0, 0, 0);     // (LookLead: the body waits for the head)
+            P.m_Head         = !pLoco ? xmath::fvec3(0, 0, 0) : bLocoFace ? xmath::fvec3(pLoco->m_Face.m_X, 0, pLoco->m_Face.m_Z) : xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z);
+            P.m_bMayTipStart = !bLocoFace;
+        }
+        static void PlanFacingLate(animation& A, bool bNoGameFace) noexcept
+        {
+            using fm = animation::facing_mode;
+            auto& P = A.m_FacePlan;
+            const fm Was = P.m_Mode;
+            const bool bFace = P.m_FollowFace.LengthSq() == 0 && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0), bMoving = P.m_Travel.Length() > 0.3f;
+            P.m_Mode = A.m_bTip ? fm::TURN_IN_PLACE : A.m_bOneShot ? fm::ACTION : P.m_FollowFace.LengthSq() > 0 ? fm::FREE_MOVE
+                     : bMoving ? (bFace ? fm::LOCK_ON : fm::FREE_MOVE) : bFace ? fm::STAND_FACE : fm::STAND;
+            P.m_bFaceIsTravel = A.m_bFollowParent && bNoGameFace;
+            P.m_TurnCost      = A.m_bFollowParent && !P.m_bFaceIsTravel ? 4.0f : 0.0f;
+            static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+            if (bLog && P.m_Mode != Was && A.m_bFollowParent)
+            {
+                static constexpr const char* Names[] = { "stand", "stand, face asked", "free move", "lock-on", "turn in place", "action" };
+                std::printf("[AnimFace] %s -> %s\n", Names[int(Was)], Names[int(P.m_Mode)]); std::fflush(stdout);
+            }
+        }
+
         void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT, const xecs::component::entity& Ent, const xecs::component::parent* pParent, bool bFaceIsTravel = false) noexcept
         {
             using namespace xlioncore::resources;
@@ -1145,7 +1177,7 @@ namespace xlionrender
                 static const float ER = [] { const char* e = xlionrender::Env("XLION_ANIM_ENTRYRATIO"); return e && *e ? float(std::atof(e)) : -1.0f; }();   // (E71: the entry check, R112)
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
-            if (A.m_bFollowParent && !bFaceIsTravel && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0)) Pm.m_TurnCost = 4.0f;     // (a lock-on: the body may not turn, so the warp's turn costs)
+            Pm.m_TurnCost = A.m_FacePlan.m_TurnCost;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
             const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked);
             xanimation::matching_decision Dec;
