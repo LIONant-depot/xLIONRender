@@ -846,6 +846,18 @@ namespace xlionrender
                 if (A.m_Time >= LengthNow || A.m_Time < 0)
                 {
                     const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
+                    // (back to the matched locomotion, pose matched: the frame of the clip before whose pose, and where it heads, is nearest the
+                    // action's last one. At the time it left, a landing handed a run its other foot: the roll popped and a foot dipped 12-15 cm
+                    // under the floor - SmokeTests rig skills, 2026-12-21. The editor's rule for a state's start, xlocomotion::motion::ChooseStart: the
+                    // time it left unless pose match fits clearly better - always pose matched, a turn handed to the idle popped)
+                    if (A.m_bMatching && A.m_ReturnClip >= 0 && A.m_ReturnClip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
+                        if (auto* pGeomR = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
+                            if (auto* pSkelR = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomR->getSkeletonRef().m_Instance.m_Value)))
+                            {
+                                const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(A.m_ReturnClip)];
+                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelR, A.m_Clip), float(Co.m_FPS), false, std::clamp(A.m_Time, 0.0f, LengthNow), PosesOf(*pPkg, *pSkelR, A.m_ReturnClip), float(Cn.m_FPS), Cn.m_bLoop);
+                                if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
+                            }
                     A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
                 }
