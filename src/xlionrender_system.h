@@ -276,6 +276,8 @@ namespace xlionrender
         }
         void Switch(const xecs::component::entity& Ent, animation& A, animation::switch_reason Why, int Clip, float Time, float PoseErr) noexcept
         {
+            // (not the matcher's own jumps: tried, G9/G10 vs G7/G8 - its entries are chosen near (p50 20 cm) and longer blends there slid the
+            // feet: strafe 0.10 -> 0.32 m/s, roll 0.13 -> 0.28, run_jump 0.12 -> 0.35, a pop on the walk. Its blend stays the Animation's)
             if (PoseErr >= 0 && Why != animation::switch_reason::MATCH) if (const float B = BlendFor(A.m_BlendTime, PoseErr); B > A.m_BlendTime) m_Poser.LongerBlend(Ent.m_Value, B);
             SwitchClip(A, Why, Clip, Time, PoseErr);
         }
@@ -1253,14 +1255,14 @@ namespace xlionrender
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 const int FromClip = A.m_Clip; const float FromTime = A.m_Time;
                 if (St.m_Clip < int(M.m_MirSrc.size()) && M.m_MirSrc[std::size_t(St.m_Clip)] >= 0)      // (a mirrored entry: its source clip, played mirrored)
-                { const int Src = M.m_MirSrc[std::size_t(St.m_Clip)]; SwitchClip(A, animation::switch_reason::MATCH, Src, St.m_Time, SwitchError(A, &Pkg, &Skin, Src, St.m_Time, true)); A.m_SpaceB = -1; A.m_bMirror = true; }
+                { const int Src = M.m_MirSrc[std::size_t(St.m_Clip)]; Switch(Ent, A, animation::switch_reason::MATCH, Src, St.m_Time, SwitchError(A, &Pkg, &Skin, Src, St.m_Time, true)); A.m_SpaceB = -1; A.m_bMirror = true; }
                 else if (St.m_Clip >= M.m_nPkg && M.m_SpN > 0)       // (a space sample: its first loop plays, the second blended at the sample's weight)
                 {
                     const float W = float(St.m_Clip - M.m_nPkg) / float(M.m_SpN - 1), Ls = M.m_Clips[std::size_t(St.m_Clip)].m_Length;
                     SwitchClip(A, animation::switch_reason::MATCH, M.m_SpA, A.m_Time); A.m_SpaceB = M.m_SpB; A.m_SpaceW = W; A.m_SpaceOff = M.m_SpOff; A.m_bMirror = false;
                     A.m_Time = St.m_Time / std::max(1e-4f, Ls) * M.m_Clips[std::size_t(M.m_SpA)].m_Length;
                 }
-                else { SwitchClip(A, animation::switch_reason::MATCH, St.m_Clip, St.m_Time, SwitchError(A, &Pkg, &Skin, St.m_Clip, St.m_Time, false)); A.m_SpaceB = -1; A.m_bMirror = false; }
+                else { Switch(Ent, A, animation::switch_reason::MATCH, St.m_Clip, St.m_Time, SwitchError(A, &Pkg, &Skin, St.m_Clip, St.m_Time, false)); A.m_SpaceB = -1; A.m_bMirror = false; }
                 A.m_bPlaying = true;
                 if (bLog) std::printf("[AnimMatch] jump %d: clip %d at %.2f s -> clip %d at %.2f s%s\n", St.m_Jumps, FromClip, FromTime, St.m_Clip, St.m_Time
                                      , A.m_SpaceB >= 0 ? std::format(" (motion space: clip {} <-> {} at weight {:.2f})", A.m_Clip, A.m_SpaceB, A.m_SpaceW).c_str() : A.m_bMirror ? " (mirrored)" : "");      // (design item 6: the space and its coordinate inspectable)
