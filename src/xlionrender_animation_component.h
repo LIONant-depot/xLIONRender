@@ -96,6 +96,9 @@ namespace xlionrender
         float               m_AheadT = 0, m_TurnRamp = 0;   // (LookAhead: how long the facing has had a gap to close, s; the body's turn rate 0..1; not saved)
         float               m_RootLag = 0.3f, m_RootLagCap = 0.3f, m_RootLagCatchUp = 0.5f;  // R228 root offset (FollowParent): half-life s (0 off), cap m, catch-up x the capsule's speed
         xmath::fvec3        m_RootOff {0, 0, 0}, m_RootOffCap {0, 0, 0}; bool m_bRootOff = false;
+        float               m_ClipLead = 0.0f;         // FollowParent: how far (m) the travel may fall behind the ask while a start or stop CLIP leads it; 0: off (the capsule leads)
+        float               m_LeadAccel = 4.5f;        // (ClipLead: the most the travel speeds up or brakes, m/s2)
+        xmath::fvec3        m_LeadVel {0, 0, 0}; float m_LeadDebt = 0, m_LeadIdle = 0, m_LeadStop = -1; bool m_bLeading = false;     // (runtime: the led velocity, world; how far behind the ask it is; how long it waited for a start)
         xmath::fvec3        m_RootCatchV {0, 0, 0};     // (runtime) the root offset's catch-up velocity, world: it changes at a person's acceleration (weight sensors 2026-12-21)
         xmath::fvec3        m_Ask{ 0, 0, 0 };      // (the game's asked move this frame - its Locomotion.Move, world; the trace's "ask": a human-feel sensor times the body's answer to it; not saved)
         float               m_LeadT = -1;           // (Locomotion.LookLead: the drawn body's wait left, s; -1 none; not saved)
@@ -286,6 +289,8 @@ namespace xlionrender
         , obj_member<"PlayerRunSpeed", &animation::m_PlayerRunSpeed, member_help<"Player: the speed with Run held (Shift, or the pad's stick pushed fully)">>
         , obj_member<"RootLag", &animation::m_RootLag, member_help<"FollowParent: the drawn body follows its clip's own motion and lags the capsule it follows, the gap closing with this half-life in seconds (R228: the capsule stays game-fast, the body absorbs the gap - a turn or a stop eases in the body while the capsule snaps). 0: the body sits on the capsule">>
         , obj_member<"RootLagCap", &animation::m_RootLagCap, member_help<"FollowParent with RootLag: the farthest the body may be from its capsule, metres">>
+        , obj_member<"ClipLead", &animation::m_ClipLead, member_help<"FollowParent with a Locomotion: the clip leads the travel. A start, stop or turn clip sets the character's speed as it was performed - it leans, then it moves - and the capsule follows it; a loop is led by the ask as before, at LeadAccel. The number is the budget: how far, in metres, the travel may fall behind what the player asked before the ask takes over. 0: off">>
+        , obj_member<"LeadAccel", &animation::m_LeadAccel, member_help<"ClipLead: the most the travel speeds up or brakes, m/s^2 (a person: 3 to 5)">>
         , obj_member<"RootLagCatchUp", &animation::m_RootLagCatchUp, member_help<"FollowParent with RootLag: the gap closes at most this many times as fast as the capsule moves (no feet dragged to a capsule that stopped); 0: no limit">>
         , obj_member<"LookAhead", &animation::m_bLookAhead, member_help<"Look first, then move: when it is asked to go another way (a turn, a start toward a side) the head turns there first, the chest with it, then the hips and the feet - the body's turn eases in behind the head (the look-at chain, 70 deg either side). Off: the body turns as one piece. LookAtWeight above 0 wins">>
         , obj_member<"LookAtWeight", &animation::m_LookAtWeight, member_help<"How much the head turns toward LookAt: 0 off (eases back to the clip's own head), 1 full">>

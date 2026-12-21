@@ -274,6 +274,59 @@ namespace xlionrender
             const float B = PoseErr <= 0.25f ? Base + (0.4f - Base) * (PoseErr - 0.15f) / 0.10f : 0.4f + 0.1f * std::min(1.0f, (PoseErr - 0.25f) / 0.15f);
             return std::max(Base, B);
         }
+        // THE CLIP LEADS (Animation.ClipLead, 2026-12-22; research/animation_books_vs_sensors): the capsule sped up at once, so the matcher never saw
+        // a start (the body was already at full speed) and the clip's lean came 0.45-0.67 s after the speed change - people lean first. Here one
+        // velocity, the LED one, is what the controller, the matcher and the warp all get:
+        //  - a transition clip (not a loop: a start, a stop, a turn) leads: the led velocity goes to the clip's own speed now, along the ask;
+        //  - a loop is led by the ask;
+        //  - both at LeadAccel at most, and never further behind the ask than ClipLead metres (the budget: past it the ask takes over).
+        // Actions, turns in place, a jump and a wall (the capsule held back) give the control straight back
+        void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
+        {
+            const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && !A.m_bLeadHold && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
+            if (!bCan) { A.m_bLeading = false; if (pLoco) pLoco->m_DriveT = 0; return; }
+            if (!A.m_bLeading || (V - A.m_LeadVel).Length() > 0.8f) { A.m_LeadVel = V; A.m_LeadDebt = 0; A.m_LeadIdle = 0; A.m_LeadStop = -1; }     // (taken over from the controller, or held back by the world)
+            A.m_bLeading = true;
+            const float Sc = std::max(1e-6f, pT->m_Scale.m_X);
+            const auto  Ask = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) * std::max(0.0f, pLoco->m_ActionSpeed);
+            const float Sa = Ask.Length(), Sv = A.m_LeadVel.Length();
+            const auto& C = pPkg->getClips()[std::size_t(A.m_Clip)];
+            const float Sclip = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_Time).Length() * Sc * A.m_Speed;
+            auto Want = Ask;
+            if (A.m_bTip)                                                           // (a turn into a start: a turn clip has no travel of its own, and the capsule went at full speed under a body still facing back - 1.25 g; it sets off as the turn completes, at up to half the ask: the start clip or the loop takes it from there)
+            {
+                const float Len = float(C.m_nFrames) / float(std::max<int>(1, C.m_FPS)), u = std::clamp((A.m_Time / std::max(0.05f, Len) - 0.4f) / 0.6f, 0.0f, 1.0f);
+                Want = Ask * (0.5f * u * u * (3 - 2 * u));
+            }
+            else if (!C.m_bLoop)                                                    // (a transition: its speed now, a step longer when the ask is faster - inside the stride warp)
+            {
+                const auto Dir = Sa > 0.05f ? Ask * (1.0f / Sa) : Sv > 0.05f ? A.m_LeadVel * (1.0f / Sv) : xmath::fvec3(0, 0, 0);
+                Want = Dir * (Sa > 0.05f ? std::min(Sa, Sclip * 1.2f) : Sclip);
+            }
+            else if (Sa > 0.05f && Sv < 0.1f && Sclip < 0.1f && A.m_LeadIdle < 0.12f) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle += Dt; }      // (standing, just asked: a search is due - the start clip is found from rest)
+            if (Sa < 0.05f || Sv > 0.3f) A.m_LeadIdle = Sa < 0.05f ? 0.0f : A.m_LeadIdle;
+            // the budget
+            const float Behind = Sa > 0.05f ? Sa - A.m_LeadVel.Dot(Ask) / Sa : 0.0f;
+            A.m_LeadDebt = Sa > 0.05f ? std::max(0.0f, A.m_LeadDebt + Behind * Dt) : 0.0f;
+            if (Behind < 0.05f * Sa) A.m_LeadDebt = 0;
+            if (Sa > 0.05f) { const float w = std::clamp((A.m_LeadDebt - 0.7f * A.m_ClipLead) / (0.3f * A.m_ClipLead), 0.0f, 1.0f); Want = Want + (Ask - Want) * w; }
+            // (a stop has a budget too: from the speed it had, the ground a person needs at 0.7 x LeadAccel and a hand's breadth; the clip may stop
+            // sooner, never later)
+            if (Sa > 0.05f) A.m_LeadStop = -1;
+            else
+            {
+                if (A.m_LeadStop < 0) A.m_LeadStop = Sv * Sv / (1.4f * A.m_LeadAccel * Sc) + 0.1f * Sc;
+                const float Vm = std::sqrt(std::max(0.0f, 1.4f * A.m_LeadAccel * Sc * A.m_LeadStop));
+                if (const float Wl = Want.Length(); Wl > Vm) Want = Want * (Vm / Wl);
+                A.m_LeadStop = std::max(0.0f, A.m_LeadStop - Sv * Dt);
+            }
+            auto dV = Want - A.m_LeadVel; dV.m_Y = 0;
+            const float Mx = A.m_LeadAccel * Sc * Dt, L = dV.Length();
+            A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
+            pLoco->m_Drive = A.m_LeadVel; pLoco->m_DriveT = 0.1f;
+            A.m_Move = A.m_LeadVel; A.m_MoveAhead = Ask;                            // (the warp and the search: the body as it goes now, and where it is asked to go)
+        }
+
         void Switch(const xecs::component::entity& Ent, animation& A, animation::switch_reason Why, int Clip, float Time, float PoseErr) noexcept
         {
             // (not the matcher's own jumps: tried, G9/G10 vs G7/G8 - its entries are chosen near (p50 20 cm) and longer blends there slid the
@@ -687,6 +740,7 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
+                LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
                 A.m_CourseItem = -1;
                 (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (!L.m_Course.empty() && L.m_CourseT >= 0) A.m_CourseItem = L.m_CourseI; });
                 if (A.m_RootLag > 0 && !(xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) && pT && pGame->m_Time.m_DeltaTime > 0)
@@ -1175,10 +1229,14 @@ namespace xlionrender
                     {   // (a clip with a "NoMatch" marker is an action, played on request - a kick, a dive - never a matching candidate: no entries)
                         static const std::uint32_t NoMatch = xstrtool::CRC32("NoMatch");
                         for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == NoMatch) Mc.m_Length = 0;
+                        // (an "OpenEnd" marker: a start - it ends in motion, matching_clip::m_bOpenEnd)
+                        static const std::uint32_t OpenEnd = xstrtool::CRC32("OpenEnd");
+                        for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == OpenEnd && !C.m_bLoop) { Mc.m_bOpenEnd = true; Mc.m_Tail = 0.15f; }
                     }
                     Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, false, P, Scr); };
                     if (C.m_RootMotionMode != xanim_package::root_motion_mode::NONE) Mc.m_Root = [pPkg = &Pkg, c](float t) { return xanimation::RootMotionAt(*pPkg, c, t); };      // (none: the trajectory from the hips)
                     Mc.m_Turn = [pPkg = &Pkg, c](float t) { return xanimation::RootTurnAt(*pPkg, c, t); };
+                    if (Mc.m_bOpenEnd) { xanimation::StraightenClip(Mc); xanimation::MeasureTrend(Mc); }
                     M.m_Clips.push_back(std::move(Mc));
                 }
                 M.m_nPkg = int(Pkg.m_nClips);
@@ -1212,6 +1270,7 @@ namespace xlionrender
                             Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, true, P, Scr); };
                             if (M.m_Clips[std::size_t(c)].m_Root) Mc.m_Root = [pPkg = &Pkg, c, N](float t) { const auto Rm = xanimation::RootMotionAt(*pPkg, c, t); return Rm - N * (2.0f * Rm.Dot(N)); };
                             Mc.m_Turn = [pPkg = &Pkg, c](float t) { return -xanimation::RootTurnAt(*pPkg, c, t); };
+                            if (Mc.m_bOpenEnd) xanimation::StraightenClip(Mc);
                             Mc.m_Group = 100 + c; M.m_Clips[std::size_t(c)].m_Group = 100 + c;
                             M.m_MirOf[std::size_t(c)] = int(M.m_Clips.size()); M.m_Clips.push_back(std::move(Mc)); M.m_MirSrc.push_back(c);
                         }
@@ -1296,9 +1355,13 @@ namespace xlionrender
                 static const float ER = [] { const char* e = xlionrender::Env("XLION_ANIM_ENTRYRATIO"); return e && *e ? float(std::atof(e)) : -1.0f; }();   // (E71: the entry check, R112)
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
+            if (A.m_bLeading)
+            {   // (which way the speed is asked to go: the transitions that go the other way are no candidates)
+                const float d = std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) - std::hypot(A.m_Move.m_X, A.m_Move.m_Z); Pm.m_bTrend = true; Pm.m_Trend = d > 0.2f ? 1 : d < -0.2f ? -1 : 0;
+            }
             Pm.m_TurnCost = A.m_FacePlan.m_TurnCost; Pm.m_MaxTurn = A.m_FacePlan.m_MaxTurn;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
-            const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked);
+            const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked, A.m_bLeading ? 0.3f : 0.2f);
             xanimation::matching_decision Dec;
             const bool bJumped = xanimation::UpdateMatching(M.m_Db, M.m_Clips, St, PW, 0, Pm, nullptr, &Dec);
             RecordDecision(Ent, A, M.m_Db, Dec, PW, pT, pParent, pGame->m_Time.m_Time);
@@ -1327,7 +1390,7 @@ namespace xlionrender
             if (bDbg && St.m_Since == 0)
             {
                 std::vector<float> Q(std::size_t(M.m_Db.m_Dim));
-                xanimation::MakeQuery(M.m_Db, xanimation::PlayingEntry(M.m_Db, St), xanimation::PredictWish(WishNow, Wish, YawAsked), Q.data());
+                xanimation::MakeQuery(M.m_Db, xanimation::PlayingEntry(M.m_Db, St), xanimation::PredictWish(WishNow, Wish, YawAsked, A.m_bLeading ? 0.3f : 0.2f), Q.data());
                 std::string S; char B[64];
                 for (int c = 0; c + 1 < int(M.m_Db.m_ClipFirst.size()); ++c)
                 {
