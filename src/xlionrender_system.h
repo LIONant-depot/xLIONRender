@@ -453,7 +453,7 @@ namespace xlionrender
                     A.m_RequestHash = H;
                     if (const int i = pPkg->findClipIndex(H); i >= 0)
                     {
-                        if (A.m_bOneShot) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; }
+                        if (A.m_bOneShot && A.m_ReturnClip < 0) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; }      // (a one-shot asked while one plays: the way back stays the clip before the first)
                         A.m_Clip = i; A.m_Time = A.m_RequestStart; A.m_RequestStart = 0; A.m_bPlaying = true;
                     }
                     else std::printf("[Animation] no clip named '%s' in the package: the request is ignored\n", A.m_ClipName.c_str());
@@ -801,6 +801,15 @@ namespace xlionrender
                 }
                 if (Turn != 0) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (after the move: the move is in the facing it had)
             }
+            // a one-shot on a FollowParent body (an action: Locomotion.Action): the clip's root TURN turns the drawn body, its root move stays the
+            // capsule's (the compiler took the turn out of the pose; with RootMotion off nothing gave it back: Turn_180 asked on the spot played
+            // its steps and the body faced the old way - SmokeTests PlayerRig skills, 2026-12-21)
+            if (A.m_bOneShot && A.m_bFollowParent && !A.m_bRootMotion && pT && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE)
+            {
+                float Turn = xanimation::RootTurnAt(*pPkg, A.m_Clip, std::clamp(A.m_Time, 0.0f, Length)) - xanimation::RootTurnAt(*pPkg, A.m_Clip, std::clamp(Before, 0.0f, Length));
+                if (pSD) Turn = -Turn;                                  // (a vertical mirror turns the other way)
+                if (std::abs(Turn) > 1e-6f && std::abs(Turn) < 1.0f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (< 57 deg a frame: a time that wrapped is not a turn)
+            }
             struct restore_face { animation& A; xmath::fvec3 F; bool b; ~restore_face() { if (b) A.m_Face = F; } } RestoreFace{ A, A.m_Face, FollowFace.LengthSq() > 0 };
             if (FollowFace.LengthSq() > 0) A.m_Face = FollowFace;  // (FollowParent: it turns toward where it goes, as Face; given back after the frame)
             if (pT && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s)
@@ -836,8 +845,9 @@ namespace xlionrender
             {
                 if (A.m_Time >= LengthNow || A.m_Time < 0)
                 {
+                    const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
                     A.m_Clip = A.m_ReturnClip; A.m_Time = A.m_ReturnTime; A.m_ReturnClip = -1;
-                    A.m_bOneShot = false; A.m_ClipName.clear(); A.m_RequestHash = 0; A.m_bFinished = true;
+                    A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
                 }
                 return;
             }
