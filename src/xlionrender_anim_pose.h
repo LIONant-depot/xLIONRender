@@ -135,6 +135,17 @@ namespace xlionrender
             // eased from the wrong velocity: pops at 1-3 per skill on leap, leap2, tip and turn_180 with the walk<->run space, 2026-12-21)
             const auto NewPrev = [&](float Dt, xanimation::pose& Q) noexcept
             {
+                if (bClip && Dt > 0 && Time < Dt && !pPkg->getClips()[std::size_t(iClip)].m_bLoop)
+                {   // (a clip played once has nothing before its start: its speed there is the one it sets off with, so the frame before is the pose
+                    // carried back by the next Dt - held at the first frame it read as standing still, and the old pose's speed was added to the new's)
+                    if (!xanimation::SampleClip(S, *pPkg, iClip, Time + Dt, bMirror, Q, m_AnimScratch) || Q.count() != m_AnimPose.count()) return false;
+                    for (int i = 0; i < Q.count(); ++i)
+                    {
+                        Q.m_Position[std::size_t(i)] = m_AnimPose.m_Position[std::size_t(i)] * 2.0f - Q.m_Position[std::size_t(i)];
+                        Q.m_Rotation[std::size_t(i)] = (Q.m_Rotation[std::size_t(i)] * m_AnimPose.m_Rotation[std::size_t(i)].InverseCopy()).InverseCopy() * m_AnimPose.m_Rotation[std::size_t(i)];
+                    }
+                    return true;
+                }
                 if (!(bClip && Dt > 0 && xanimation::SampleClip(S, *pPkg, iClip, Time - Dt, bMirror, Q, m_AnimScratch))) return false;
                 if (m_pOverlayAnim && m_pOverlayAnim->m_SpaceB >= 0 && m_pOverlayAnim->m_Clip == iClip && m_pOverlayAnim->m_Time == Time && m_pOverlayAnim->m_SpaceB < int(pPkg->getClips().size()))
                 {
@@ -660,7 +671,7 @@ namespace xlionrender
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};
             float                                   m_AheadBody = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
-            float                                   m_ForceBlend = 0, m_StartDt = 0;    // (HandOver: the next transition's blend and its poses' spacing)
+            float                                   m_ForceBlend = 0, m_StartDt = 0, m_LastDt = 0;    // (m_LastDt: how far apart the last two poses were shown; HandOver: the next transition's blend and its poses' spacing)
             float                                   m_MinBlend = 0;     // (LongerBlend: the next transition's blend at least this - an action far from the pose it leaves)
             xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
             std::uint32_t                           m_OvPlay = 0;
@@ -718,7 +729,7 @@ namespace xlionrender
                         for (int i = 0; i < int(Hs.size()); ++i) for (int j = i; j >= 0; j = Bn[std::size_t(j)].m_iParent) { const int r = int(Ro[std::size_t(j)]); if (r >= 10) { Tr.m_In.m_KeepShort[std::size_t(i)] = 1; break; } if (r >= 1) break; }
                 }
                 {
-                    const float Sd = Tr.m_StartDt > 0.0f ? Tr.m_StartDt : Dt;
+                    const float Sd = Tr.m_StartDt > 0.0f ? Tr.m_StartDt : Tr.m_LastDt > 0.0f ? Tr.m_LastDt : Dt;      // (how far apart Prev and Cur were shown: last frame's time, not this one's)
                     thread_local xanimation::pose Np;
                     const bool bNp = NewPrevOf && NewPrevOf(Sd, Np) && Np.count() == P.count();
                     static const float s_Hl = [] { const char* e = xlionrender::Env("XLION_ANIM_INERT_HL"); return e && *e ? float(std::atof(e)) : 0.0f; }();     // (the half-life sweep, 2026-12-21: removed with its verdict)
@@ -746,6 +757,7 @@ namespace xlionrender
                 std::fflush(stdout);
             }
             if (bHad) Tr.m_Prev = Tr.m_Cur; else Tr.m_Prev = P;
+            Tr.m_LastDt = Dt;
             Tr.m_Cur = P; Tr.m_Source = Source; Tr.m_pSkel = pSkel; Tr.m_T = Now; Tr.m_ForceBlend = 0.0f; Tr.m_StartDt = 0.0f;
         }
 
