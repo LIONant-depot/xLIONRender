@@ -309,6 +309,10 @@ namespace xlionrender
                                         }
                                     }
                                 }
+                                // (SOON: the clip plants it again within 0.15 s: a planted foot stays where it is. A change of clip mid-stance let it go for the two frames
+                                // before the new clip's contact and flung it 60 cm along the floor at 8 m/s; gaps of a few frames in a turn's contacts made it twitch)
+                                if (!(m_pOverlayAnim && m_pOverlayAnim->m_SpaceB >= 0)) for (std::size_t l = 0; l < nDown; ++l) if (!Down[l])
+                                    for (const auto& E : pPkg->getClipEvents(iClip)) if (E.m_iBone == EvFoot(l) && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && E.m_Time > Time && E.m_Time < Time + 0.15f) Down[l] = 2;
                                 // (the blend's hold on each foot, model space: the settle plans against the pose the blend is going to)
                                 std::array<xmath::fvec3, 8> BlendOff{}; std::size_t nOff = 0;
                                 if (Tr.m_bInPair && Tr.m_In.m_bActive && Tr.m_InPre.count() == m_AnimPose.count() && Tr.m_InPost.count() == m_AnimPose.count())
@@ -320,8 +324,7 @@ namespace xlionrender
                                 // (THE STANCE: standing, nothing asked, in a clip that is not itself a stand (a stop, a turn's end): the feet go to where the package's
                                 // idle has them - the looped clip whose root moves least, as rest is found elsewhere)
                                 std::array<xmath::fvec3, 8> Stance{}; std::size_t nStance = 0;
-                                if (const auto* pA = m_pSpringAnim; pA && pA->m_bMatching && !pA->m_bOneShot && !pA->m_bTip && !pA->m_bTrav && !pA->m_bPair && pA->m_Fight == animation::fight::NONE
-                                    && pA->m_Move.LengthSq() < 0.01f && pA->m_Ask.LengthSq() < 0.01f && Tr.m_Lock.m_YawRate < 0.3f && S.m_Warp.m_Legs.size() <= Stance.size())
+                                if (const auto* pA = m_pSpringAnim; pA && pA->m_bMatching && !pA->m_bTrav && !pA->m_bPair && S.m_Warp.m_Legs.size() <= Stance.size())
                                 {
                                     const auto Clips = pPkg->getClips(); const auto Still = [&](int c) { return Clips[std::size_t(c)].m_bLoop ? xanimation::ClipVelocity(*pPkg, c).Length() : 1e9f; };
                                     if (Tr.m_pStancePkg != pPkg)
@@ -336,8 +339,11 @@ namespace xlionrender
                                             for (std::size_t l = 0; l < S.m_Warp.m_Legs.size(); ++l) Tr.m_Stance[std::size_t(m)][l] = Ws.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)];
                                         }
                                     }
-                                    if (Tr.m_StanceClip >= 0 && Still(iClip) > 0.05f) { Stance = Tr.m_Stance[bMirror ? 1 : 0]; nStance = S.m_Warp.m_Legs.size(); }
+                                    // (and never much closer than the idle's, in a turn on the spot, a blow, a stop)
+                                    if (const bool bAct = pA->m_bOneShot && !pA->m_bTip && pA->m_Fight == animation::fight::NONE; Tr.m_StanceClip >= 0 && !bAct && S.m_Warp.m_Legs.size() == 2) LockPm.m_MinWide = 0.7f * std::fabs(Tr.m_Stance[0][0].m_X - Tr.m_Stance[0][1].m_X);
+                                    if (Tr.m_StanceClip >= 0 && !pA->m_bOneShot && !pA->m_bTip && pA->m_Fight == animation::fight::NONE && pA->m_Move.LengthSq() < 0.01f && pA->m_Ask.LengthSq() < 0.01f && Tr.m_Lock.m_YawRate < 0.3f && Still(iClip) > 0.05f) { Stance = Tr.m_Stance[bMirror ? 1 : 0]; nStance = S.m_Warp.m_Legs.size(); }
                                 }
+                                if (const auto* pA = m_pSpringAnim; pA && (pA->m_Ask.LengthSq() > 0.01f || pA->m_Move.LengthSq() > 0.01f || (pA->m_bOneShot && pA->m_ReturnClip >= 0) || pA->m_bTip || pA->m_bTrav)) LockPm.m_bMoving = true;
                                 const int nStepsBefore = Tr.m_Lock.m_nSteps, nUncrossBefore = Tr.m_Lock.m_nUncross;
                                 xanimation::LockFeet(S.view(), S.m_Warp, m_AnimPose, pLockL2W->ExtractPosition(), pLockL2W->ExtractRotation().NormalizeSafeCopy(), pLockL2W->ExtractScale(), S.m_FootHeights, Dt, Tr.m_Lock, LockPm
                                                     , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff), std::span<const xmath::fvec3>(Stance.data(), nStance));

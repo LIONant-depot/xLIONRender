@@ -131,6 +131,7 @@ namespace xlionrender
         fight               m_Fight = fight::NONE;  // (runtime, all below)
         bool                m_bStrikeAsk = false, m_bStruck = false;
         int                 m_LastStrike = -1;
+        float               m_FightAim = 0;         // the way it strikes when nobody is near, world: kept through a row of blows (each clip leaves the body turned, and a row walked in circles)
         std::uint64_t       m_FightWith = 0;        // whom it strikes, or who struck it
         xanimation::strike_path m_FightPath;
         xmath::fvec3        m_FightGoal {0, 0, 0};  // where its fist belongs at the hit, world (the poser closes what the pose is short of)
