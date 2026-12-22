@@ -1168,7 +1168,8 @@ namespace xlionrender
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Lead = (xlionrender::FeelOff() & xlioncore::game::feel_off_look_lead) ? 0.0f : L.m_LookLead; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
                     if (Lead > 0 && pT)
                     {
-                        if (Ask.Length() < 0.1f) { A.m_LeadT = -1; A.m_bLeadStand = true; }
+                        if (A.m_LeadT <= 0 && V.Length() > 0.5f * pT->m_Scale.m_X) { A.m_LeadT = -1; A.m_bLeadStand = false; }      // (on the move: nothing to wait for. A key let go for one frame at a run made him "standing": asked back, the body was held, turned on the spot, and ran in place while the capsule came back 1.2 m, Tomas 2026-12-22)
+                        else if (Ask.Length() < 0.1f) { A.m_LeadT = -1; A.m_bLeadStand = true; }
                         else
                         {
                             if (A.m_bLeadStand)
@@ -1530,7 +1531,8 @@ namespace xlionrender
                 if (Sr > 2.0f * std::max(1e-6f, pT->m_Scale.m_X) && Sa > 1.0f && A.m_LeadVel.Dot(A.m_MoveAhead) < -0.7071f * Sr * Sa) { TipAsk = A.m_MoveAhead; bTipStart = bTipTravel = true; }
             }
             if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0
-                && !bTipTravel && (pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f || (A.m_ClipLead > 0 && !A.m_bTip && A.m_ClipVel.Length() < 0.3f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f)))
+                && !bTipTravel && (A.m_ClipLead <= 0 || A.m_LastVel.Length() < 0.5f * pT->m_Scale.m_X)      // (a turn on the spot is for a body that stands, whatever its clip)
+                && (pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f || (A.m_ClipLead > 0 && !A.m_bTip && A.m_ClipVel.Length() < 1.2f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.5f)))      // (a loop braked to nothing still steps at its slowest, 0.77 of its stride: at 0.3 he shuffled through the change of way and no turn came)
             {   // (under ClipLead the body's own speed says it stands: a stop clip's tail stands still but its average speed is a walk's, and a start
                 // asked behind during it got no turn - the body spun 180 deg inside a forward run start, 2.5 g (2026-12-22))
                 xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (A.m_FacePlan.m_bMayTipStart) Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (not with a Face asked: a lock-on backs up)
