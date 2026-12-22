@@ -1356,6 +1356,9 @@ namespace xlionrender
                 const float d = std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) - std::hypot(A.m_Move.m_X, A.m_Move.m_Z); Pm.m_bTrend = true; Pm.m_Trend = d > 0.2f ? 1 : d < -0.2f ? -1 : 0;
                 static const float s_StartBias = [] { const char* e = xlionrender::Env("XLION_ANIM_STARTBIAS"); return e && *e ? float(std::atof(e)) : 6.0f; }();
                 if (d > 0.2f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f) Pm.m_StartBias = s_StartBias;
+                static const int s_Commit = [] { const char* e = xlionrender::Env("XLION_ANIM_COMMIT"); return e && *e ? std::atoi(e) : 2; }();      // (0 off, 1 commit, 2 commit and stops preferred)
+                Pm.m_bCommit = s_Commit > 0; if (s_Commit > 0) Pm.m_SpeedNow = std::hypot(WishNow.m_X, WishNow.m_Z);
+                if (s_Commit > 1 && d < -0.2f && std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) < 0.05f) Pm.m_StartBias = s_StartBias;
             }
             Pm.m_TurnCost = A.m_FacePlan.m_TurnCost; Pm.m_MaxTurn = A.m_FacePlan.m_MaxTurn;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
