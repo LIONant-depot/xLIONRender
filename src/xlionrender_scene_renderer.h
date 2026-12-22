@@ -689,6 +689,7 @@ namespace xlionrender
                         , Lg.m_Last.m_X, Lg.m_Last.m_Y, Lg.m_Last.m_Z);
                 }
                 std::fprintf(&F, "],\"inr\":[%d,%.3f]", int(Tk.m_In.m_bActive), Tk.m_In.m_Elapsed);
+                for (int k = 0; k < int(Tk.m_MoreOv.size()); ++k) if (const auto& Mo = Tk.m_MoreOv[std::size_t(k)]; Mo.m_Ov.m_bActive) std::fprintf(&F, ",\"ov%d\":[%d,%.3f,%.3f]", k + 1, Mo.m_OvClip, Mo.m_Ov.m_Weight, Mo.m_Ov.m_Time);
                 if (Tk.m_Ov.m_bActive) std::fprintf(&F, ",\"ov\":[%d,%.3f,%.3f]", Tk.m_OvClip, Tk.m_Ov.m_Weight, Tk.m_Ov.m_Time);     // (the upper-body layer: its clip, weight and time)
                 if (Tk.m_AimSt.m_W > 1e-3f && A.m_AimPoses > 0) std::fprintf(&F, ",\"aim\":[%.2f,%.3f,%.1f,%.1f,%.4f,%.4f,%.4f]", Tk.m_AimOff, Tk.m_AimSt.m_W, Tk.m_AimSt.m_Yaw * 57.29578f, Tk.m_AimSt.m_Pitch * 57.29578f, Tk.m_AimLine.m_X, Tk.m_AimLine.m_Y, Tk.m_AimLine.m_Z);     // (aim poses: deg off the target, weight, the eased angles, the hand's line, world)
             }

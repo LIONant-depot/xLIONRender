@@ -929,35 +929,33 @@ namespace xlionrender
                 if (bPlayAct && A.m_ActWaitName == "Strike") { A.m_bStrikeAsk = true; bPlayAct = false; }             // (Fight: whom, with what and how)
                 if (bPlayAct) { A.m_ClipName = A.m_ActWaitName; A.m_bOneShot = true; A.m_RequestHash = 0; }
                 // (the upper-body LAYER: the Overlay slot, asked by clip name - a one-shot from the spine up unless a bone or role is given)
-                if (pLoco->m_Layer.empty()) A.m_LocoLayer.clear();
+                if (pLoco->m_Layer.empty()) { if (!A.m_LocoLayer.empty() && pPkg) { A.m_LocoLayer.clear(); AskLayers(A, *pPkg); } }
                 else if (pLoco->m_Layer != A.m_LocoLayer && pPkg)
                 {
                     A.m_LocoLayer = pLoco->m_Layer;
-                    const auto c = A.m_LocoLayer.find(',');
-                    const std::string Name = A.m_LocoLayer.substr(0, c), Bone = c == std::string::npos ? std::string("<spine>") : A.m_LocoLayer.substr(c + 1);
-                    if (const int i = pPkg->findClipIndex(xstrtool::CRC32(Name)); i >= 0)
-                    { A.m_OverlayClip = i; A.m_OverlayFrom = Bone; A.m_bOverlayAdditive = false; A.m_bOverlayLoop = false; ++A.m_OverlayPlay; }
-                    else std::printf("[AnimOverlay] Locomotion.Layer '%s': no clip of that name in the package%c", Name.c_str(), 10);
+                    AskLayers(A, *pPkg);
                 }
                 // MOMENTUM (Tomas 2026-12-21: the layer "lacks weight / momentum"): while a layer plays, the travel takes the action's own speed by
                 // COMMIT (0: the player's speed, 1: the clip's) - a strike from a run slows the body, a shove carries it; the controller and the
                 // legs both get it (the legs walk where the body goes). Eased with the layer's weight
                 const float s_Commit = std::clamp(A.m_OverlayCommit, 0.0f, 1.0f);
                 float Scale = 1.0f;
-                if (s_Commit > 0 && pPkg && A.m_bOvEventOn && !A.m_LocoLayer.empty() && A.m_OvEventClip >= 0 && A.m_OvEventClip < int(pPkg->getClips().size()))
+                for (int k = 0; k < xanimation::layer_slots_v && s_Commit > 0 && pPkg && !A.m_LocoLayer.empty(); ++k)      // (the first layer that holds the trunk: an arm's own layer has no momentum)
+                if (const auto Y = A.Layer(k); Y.m_bEvOn && !Y.m_bLoop && !Y.m_bAdditive && (k == 0 || Y.m_From == "<spine>") && !Y.m_From.starts_with("<upperarm") && !Y.m_From.starts_with("<clavicle") && Y.m_EvClip >= 0 && Y.m_EvClip < int(pPkg->getClips().size()))
                 {
-                    const auto& C = pPkg->getClips()[std::size_t(A.m_OvEventClip)];
-                    const float Len = C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f, t = A.m_OvEventTime;
+                    const auto& C = pPkg->getClips()[std::size_t(Y.m_EvClip)];
+                    const float Len = C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f, t = Y.m_EvTime;
                     const float Ask = std::hypot(A.m_Move.m_X, A.m_Move.m_Z);
                     if (Len > 0.3f && Ask > 0.05f)
                     {
                         const float a = std::max(0.0f, t - 0.1f), b = std::min(Len, t + 0.1f);
-                        const auto St = xanimation::RootStep(*pPkg, A.m_OvEventClip, a, b);
+                        const auto St = xanimation::RootStep(*pPkg, Y.m_EvClip, a, b);
                         const float V = std::hypot(St.m_Move.m_X, St.m_Move.m_Z) / std::max(1e-3f, b - a) * A.m_OverlaySpeed * (pT ? pT->m_Scale.m_X : 1.0f);
                         float w = std::clamp(std::min(t / std::max(1e-3f, A.m_OverlayBlendIn), (Len - t) / std::max(1e-3f, A.m_OverlayBlendOut)), 0.0f, 1.0f);
                         w = w * w * (3 - 2 * w);
                         Scale = 1.0f + s_Commit * w * (std::min(V / Ask, 1.2f) - 1.0f);
                     }
+                    break;
                 }
                 pLoco->m_ActionSpeed = Scale; A.m_Move = A.m_Move * Scale;
                 if (pLoco->m_Face.m_X != 0 || pLoco->m_Face.m_Z != 0) { A.m_Face = pLoco->m_Face; A.m_bFaceMove = false; } else { A.m_Face = xmath::fvec3(0, 0, 0); A.m_bFaceMove = true; }
@@ -1837,15 +1835,33 @@ namespace xlionrender
         // clock and this one its events' (both on game time, started by the same Play): one shared clock if they are ever seen to drift
         void OverlayEvents(const xanim_package::anim_package& Pkg, animation& A, float Dt) noexcept
         {
-            if (A.m_OverlayPlay != A.m_OvEventPlay) { A.m_OvEventPlay = A.m_OverlayPlay; A.m_OvEventTime = -1e-6f; A.m_bOvEventOn = A.m_OverlayClip >= 0; A.m_OvEventClip = A.m_OverlayClip; }     // (just before 0: an event at the start fires)
-            if (!A.m_bOvEventOn || A.m_OverlayClip != A.m_OvEventClip || A.m_OverlayClip < 0 || A.m_OverlayClip >= int(Pkg.getClips().size())) { A.m_bOvEventOn = false; return; }
-            const auto& C = Pkg.getClips()[std::size_t(A.m_OverlayClip)];
+          for (int k = 0; k < xanimation::layer_slots_v; ++k) LayerEvents(Pkg, A, A.Layer(k), Dt);
+        }
+        void LayerEvents(const xanim_package::anim_package& Pkg, animation& A, const animation::layer_ref& Y, float Dt) noexcept
+        {
+            if (Y.m_Play != Y.m_EvPlay) { Y.m_EvPlay = Y.m_Play; Y.m_EvTime = -1e-6f; Y.m_bEvOn = Y.m_Clip >= 0; Y.m_EvClip = Y.m_Clip; }     // (just before 0: an event at the start fires)
+            if (!Y.m_bEvOn || Y.m_Clip != Y.m_EvClip || Y.m_Clip < 0 || Y.m_Clip >= int(Pkg.getClips().size())) { Y.m_bEvOn = false; return; }
+            const auto& C = Pkg.getClips()[std::size_t(Y.m_Clip)];
             const float Len = C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f;
-            if (Len <= 0) { A.m_bOvEventOn = false; return; }
-            const float Before = A.m_OvEventTime;
-            A.m_OvEventTime += Dt * std::max(0.0f, A.m_OverlaySpeed);
-            if (!A.m_bOverlayLoop && A.m_OvEventTime >= Len) { A.m_OvEventTime = Len; A.m_bOvEventOn = false; }
-            FireClipEvents(Pkg, A, A.m_OverlayClip, Before, A.m_OvEventTime, Len, A.m_bOverlayLoop, nullptr);
+            if (Len <= 0) { Y.m_bEvOn = false; return; }
+            const float Before = Y.m_EvTime;
+            Y.m_EvTime += Dt * std::max(0.0f, A.m_OverlaySpeed);
+            if (!Y.m_bLoop && Y.m_EvTime >= Len) { Y.m_EvTime = Len; Y.m_bEvOn = false; }
+            FireClipEvents(Pkg, A, Y.m_Clip, Before, Y.m_EvTime, Len, Y.m_bLoop, nullptr);
+        }
+        // the line of layers the game asks for (Locomotion.Layer), put into the slots
+        void AskLayers(animation& A, const xanim_package::anim_package& Pkg) noexcept
+        {
+            std::array<bool, xanimation::layer_slots_v> bBusy{}; for (int k = 0; k < xanimation::layer_slots_v; ++k) bBusy[std::size_t(k)] = A.Layer(k).m_bEvOn;
+            const auto Do = A.m_LayerSlots.Update(xanimation::ParseLayers(A.m_LocoLayer), bBusy);
+            for (int k = 0; k < xanimation::layer_slots_v; ++k)
+            {
+                auto Y = A.Layer(k); const auto& Q = A.m_LayerSlots.m_Slots[std::size_t(k)].m_Ask;
+                if (Do[std::size_t(k)] < 0) Y.m_Clip = -1;
+                if (Do[std::size_t(k)] <= 0) continue;
+                if (const int i = Pkg.findClipIndex(xstrtool::CRC32(Q.m_Name)); i >= 0) { Y.m_Clip = i; Y.m_From = Q.m_From; Y.m_bAdditive = Q.m_bAdditive; Y.m_bLoop = Q.m_bLoop; ++Y.m_Play; }
+                else { std::printf("[AnimOverlay] Locomotion.Layer '%s': no clip of that name in the package\n", Q.m_Name.c_str()); std::fflush(stdout); }
+            }
         }
         void FireClipEvents(const xanim_package::anim_package& Pkg, animation& A, int iClip, float Before, float After, float Length, bool bLoop, const xanimation::mirror_table* pMirror) noexcept
         {

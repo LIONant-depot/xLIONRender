@@ -10,6 +10,7 @@
 #include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
 #include "dependencies/xAnimation/source/motion/xanimation_traversal.h"
 #include "dependencies/xAnimation/source/motion/xanimation_combat.h"
+#include "dependencies/xAnimation/source/blend/xanimation_layer_slots.h"
 #include "dependencies/xECSV2/src/xecs.h"
 #include "dependencies/xmath/source/xmath.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // pushed_body (PushOnContact's drill)
@@ -153,6 +154,16 @@ namespace xlionrender
         float               m_OverlayCommit = 0.5f;   //   and how much of its own speed the travel takes (0: the player's speed, 1: the clip's momentum)
         std::uint32_t       m_OverlayPlay   = 0;      // a new value (re)starts it from its beginning
         std::uint32_t       m_OvEventPlay = 0; float m_OvEventTime = 0; int m_OvEventClip = -1; bool m_bOvEventOn = false;     // (the overlay's events' clock; not saved)
+        // (more layers at a time, asked by Locomotion.Layer; not saved. The slot above is the first; they share its blend times and speed)
+        struct more_layer { int m_Clip = -1; std::string m_From; bool m_bAdditive = false, m_bLoop = false; std::uint32_t m_Play = 0, m_EvPlay = 0; float m_EvTime = 0; int m_EvClip = -1; bool m_bEvOn = false; };
+        std::array<more_layer, xanimation::layer_slots_v - 1> m_MoreLayers;
+        xanimation::layer_slots m_LayerSlots;         // (which layer plays in which slot, and their order)
+        struct layer_ref { int& m_Clip; std::string& m_From; bool& m_bAdditive; bool& m_bLoop; std::uint32_t& m_Play; std::uint32_t& m_EvPlay; float& m_EvTime; int& m_EvClip; bool& m_bEvOn; };
+        layer_ref Layer(int k) noexcept
+        {
+            if (k <= 0) return { m_OverlayClip, m_OverlayFrom, m_bOverlayAdditive, m_bOverlayLoop, m_OverlayPlay, m_OvEventPlay, m_OvEventTime, m_OvEventClip, m_bOvEventOn };
+            auto& M = m_MoreLayers[std::size_t(k - 1)]; return { M.m_Clip, M.m_From, M.m_bAdditive, M.m_bLoop, M.m_Play, M.m_EvPlay, M.m_EvTime, M.m_EvClip, M.m_bEvOn };
+        }
         // S6 (KINEMATION superset): a warp window - root motion bent so the clip lands the character on a target at a time of the clip
         bool                m_bWarp       = false;
         xmath::fvec3        m_WarpTarget  {0, 0, 0};  // world

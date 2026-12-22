@@ -701,19 +701,23 @@ namespace xlionrender
         const animation*                            m_pOverlayAnim = nullptr;
         xanimation::pose                            m_OvPose, m_OvRef;
         void ApplyOverlaySlot(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg, std::uint64_t Entity, const animation& A)
+        {   // (the layers from the lowest to the highest)
+            for (const int k : A.m_LayerSlots.Order()) ApplyOverlayLayer(Skel, S, Pkg, Entity, A, const_cast<animation&>(A).Layer(k), k);
+        }
+        void ApplyOverlayLayer(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg, std::uint64_t Entity, const animation& A, const animation::layer_ref& Y, int k)
         {
-            auto& Tr = m_Tracks[Entity];
-            if (A.m_OverlayPlay != Tr.m_OvPlay)
+            auto& Trk = m_Tracks[Entity]; auto& Tr = k ? Trk.m_MoreOv[std::size_t(k - 1)] : static_cast<over_slot&>(Trk);
+            if (Y.m_Play != Tr.m_OvPlay)
             {
-                Tr.m_OvPlay = A.m_OverlayPlay;
-                if (A.m_OverlayClip >= 0)
+                Tr.m_OvPlay = Y.m_Play;
+                if (Y.m_Clip >= 0)
                 {
                     // (a new layer while one plays: the old one fades out under it on its own clock - restarted in place, its weight went to 0 in one
                     // frame and the hands jumped 11-16 cm, SmokeTests rig UL1 2026-12-21: a shove asked over a strike's last quarter)
                     if (Tr.m_Ov.m_bActive && Tr.m_Ov.m_Weight > 0 && Tr.m_OvClip >= 0 && Tr.m_OvMask.size() == std::size_t(S.view().count()))
-                    { Tr.m_OvOut = Tr.m_Ov; Tr.m_OvOut.Stop(); Tr.m_OvOutClip = Tr.m_OvClip; Tr.m_OvOutMask = Tr.m_OvMask; Tr.m_bOvOutAdd = A.m_bOverlayAdditive; }
-                    Tr.m_Ov.Start(); Tr.m_OvClip = A.m_OverlayClip;
-                    std::printf("[AnimOverlay] entity %llu: clip %d over the pose from %s (%s%s)%c", (unsigned long long)Entity, A.m_OverlayClip, A.m_OverlayFrom.empty() ? "the root" : A.m_OverlayFrom.c_str(), A.m_bOverlayAdditive ? "additive" : "override", A.m_bOverlayLoop ? ", loop" : "", 10);
+                    { Tr.m_OvOut = Tr.m_Ov; Tr.m_OvOut.Stop(); Tr.m_OvOutClip = Tr.m_OvClip; Tr.m_OvOutMask = Tr.m_OvMask; Tr.m_bOvOutAdd = Tr.m_bOvAdd; }
+                    Tr.m_Ov.Start(); Tr.m_OvClip = Y.m_Clip; Tr.m_bOvAdd = Y.m_bAdditive;
+                    std::printf("[AnimOverlay] entity %llu: clip %d over the pose from %s (%s%s)%c", (unsigned long long)Entity, Y.m_Clip, Y.m_From.empty() ? "the root" : Y.m_From.c_str(), Y.m_bAdditive ? "additive" : "override", Y.m_bLoop ? ", loop" : "", 10);
                     std::fflush(stdout);
                 }
             }
@@ -727,54 +731,66 @@ namespace xlionrender
                     xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvOutMask, Wo, Tr.m_bOvOutAdd, &m_OvRef);
             }
             const bool bWasActive = Tr.m_Ov.m_bActive;
-            if (A.m_OverlayClip < 0 || A.m_OverlayClip != Tr.m_OvClip) Tr.m_Ov.Stop();
+            if (Y.m_Clip < 0 || Y.m_Clip != Tr.m_OvClip) Tr.m_Ov.Stop();
             if (!Tr.m_Ov.m_bActive || Tr.m_OvClip < 0 || Tr.m_OvClip >= int(Pkg.getClips().size())) return;
             const auto& C = Pkg.getClips()[std::size_t(Tr.m_OvClip)];
             const float Len = C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f;
-            xanimation::overlay_params P; P.m_BlendIn = A.m_OverlayBlendIn; P.m_BlendOut = A.m_OverlayBlendOut; P.m_Speed = A.m_OverlaySpeed; P.m_bLoop = A.m_bOverlayLoop;
+            xanimation::overlay_params P; P.m_BlendIn = A.m_OverlayBlendIn; P.m_BlendOut = A.m_OverlayBlendOut; P.m_Speed = A.m_OverlaySpeed; P.m_bLoop = Y.m_bLoop;
             const float W = xanimation::AdvanceOverlay(Tr.m_Ov, P, Len, m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f);
             Tr.m_OvPeak = Tr.m_Ov.m_Age <= 0.05f ? W : std::max(Tr.m_OvPeak, W);
             if (bWasActive && !Tr.m_Ov.m_bActive) { std::printf("[AnimOverlay] entity %llu: clip %d done after %.2f s (peak weight %.2f)%c", (unsigned long long)Entity, Tr.m_OvClip, Tr.m_Ov.m_Age, Tr.m_OvPeak, 10); std::fflush(stdout); }
             if (W <= 0) return;
-            if (Tr.m_OvMask.size() != std::size_t(S.view().count()) || Tr.m_OvFrom != A.m_OverlayFrom)
+            if (Tr.m_OvMask.size() != std::size_t(S.view().count()) || Tr.m_OvFrom != Y.m_From)
             {
-                Tr.m_OvFrom = A.m_OverlayFrom;
+                Tr.m_OvFrom = Y.m_From;
                 xanimation::mask_rules M;
                 int B = 0;
-                if (!A.m_OverlayFrom.empty() && A.m_OverlayFrom.front() == '<')
+                if (!Y.m_From.empty() && Y.m_From.front() == '<')
                 {   // (a role, "<spine>": the first bone with it - the game's layer works on any skeleton whose roles were found)
                     constexpr const char* N[] = { "none", "root", "hips", "spine", "neck", "head", "clavicle", "upperarm", "lowerarm", "hand", "thigh", "calf", "foot", "toe" };
-                    const auto Want = A.m_OverlayFrom.substr(1, A.m_OverlayFrom.find('>') - 1); const auto Ro = Skel.getRoles(); B = -1;
-                    for (int r = 0; r < int(std::size(N)) && B < 0; ++r) if (Want == N[r]) for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == r) { B = b; break; }
-                    if (B < 0) std::printf("[AnimBones] entity %llu: Overlay.FromBone role '%s' has no bone in its skeleton%c", (unsigned long long)Entity, A.m_OverlayFrom.c_str(), 10);
+                    auto Want = Y.m_From.substr(1, Y.m_From.find('>') - 1); const auto Ro = Skel.getRoles(); B = -1;
+                    int Nth = 0; if (const auto c = Want.find(':'); c != std::string::npos) { Nth = std::atoi(Want.c_str() + c + 1); Want.resize(c); }      // ("<upperarm:1>": the second one)
+                    for (int r = 0; r < int(std::size(N)) && B < 0; ++r) if (Want == N[r]) for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == r && Nth-- == 0) { B = b; break; }
+                    if (B < 0) std::printf("[AnimBones] entity %llu: Overlay.FromBone role '%s' has no bone in its skeleton%c", (unsigned long long)Entity, Y.m_From.c_str(), 10);
                     // (a role-based layer leaves the HEAD to the look - LookAhead, a look-at: a strike over a strafe turned the head with the clip, and
                     // the head no longer led the turns, SmokeTests rig UL1 turn.head_lead -0.88 s. The neck and under it keep the pose below)
-                    for (int b = 0; b < int(Ro.size()) && B >= 0; ++b) if (Ro[std::size_t(b)] == 4) { M.m_Entries.push_back({ b, 0.0f, true, 0 }); break; }
+                    for (int b = 0; b < int(Ro.size()) && B >= 0 && Ro[std::size_t(B)] != 4 && Ro[std::size_t(B)] != 5; ++b) if (Ro[std::size_t(b)] == 4) { M.m_Entries.push_back({ b, 0.0f, true, 0 }); break; }
                 }
-                else if (!A.m_OverlayFrom.empty()) B = BoneOrSay(Skel, A.m_OverlayFrom, Entity, "Overlay.FromBone");
-                if (B >= 0) M.m_Entries.push_back({ B, 1.0f, true, A.m_OverlayFrom.empty() ? 0 : 2 });
+                else if (!Y.m_From.empty()) B = BoneOrSay(Skel, Y.m_From, Entity, "Overlay.FromBone");
+                if (B >= 0) M.m_Entries.push_back({ B, 1.0f, true, Y.m_From.empty() ? 0 : 2 });
                 Tr.m_OvMask = xanimation::FlattenMask(S.view(), M);
             }
             if (!xanimation::SampleClip(S, Pkg, Tr.m_OvClip, Tr.m_Ov.m_Time, false, m_OvPose, m_AnimScratch)) return;
-            if (A.m_bOverlayAdditive && !xanimation::SampleClip(S, Pkg, Tr.m_OvClip, 0.0f, false, m_OvRef, m_AnimScratch)) return;
+            if (Y.m_bAdditive && !xanimation::SampleClip(S, Pkg, Tr.m_OvClip, 0.0f, false, m_OvRef, m_AnimScratch)) return;
             // (LOCAL: the layer follows the hips. Kept in the character's frame (rotation_space::SKELETON_MODEL) was worse - these clips' bodies drift
             // up to 32 deg in their own frame and the chest went with it: shove twist p90 18 -> 67 deg, the strafe's chest off its facing 47 -> 56,
             // SmokeTests rig UL3 vs UL2 2026-12-21)
-            xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvMask, W, A.m_bOverlayAdditive, &m_OvRef);
+            xanimation::ApplyOverlay(m_AnimPose, m_OvPose, Tr.m_OvMask, W, Y.m_bAdditive, &m_OvRef);
             // WEIGHT (Tomas 2026-12-21: the layer "lacks weight / momentum ... a local solution to a global problem"): a role-based layer (the
             // game's Locomotion.Layer) carries the clip's whole-body response onto the legs - the pelvis over the feet, the hips' turn - with the
             // feet kept where the legs had them (motion/xanimation_action_weight.h)
-            if (A.m_OverlayBody > 0 && !A.m_bOverlayAdditive && !A.m_OverlayFrom.empty() && A.m_OverlayFrom.front() == '<' && S.m_Warp.valid()
+            if (A.m_OverlayBody > 0 && !Y.m_bAdditive && !Y.m_From.empty() && (Y.m_From.starts_with("<spine") || Y.m_From.starts_with("<hips")) && S.m_Warp.valid()
                 && xanimation::SampleClip(S, Pkg, Tr.m_OvClip, 0.0f, false, m_OvRef, m_AnimScratch))
             {
                 xanimation::action_weight_params Aw; Aw.m_Weight = W * std::min(1.0f, A.m_OverlayBody);
                 const auto Ro = Skel.getRoles(); for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == 4) { Aw.m_Neck = b; break; }
-                Tr.m_OvWeight = xanimation::ApplyActionWeight(S.view(), S.m_Warp, m_AnimPose, m_OvPose, m_OvRef, Aw);
+                Trk.m_OvWeight = xanimation::ApplyActionWeight(S.view(), S.m_Warp, m_AnimPose, m_OvPose, m_OvRef, Aw);
             }
         }
 
         // the poses an entity showed on its last two frames, what posed it, and its transition (K1)
-        struct anim_track
+        struct over_slot
+        {
+            xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
+            std::uint32_t                           m_OvPlay = 0;
+            int                                     m_OvClip = -1;
+            xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
+            std::string                             m_OvFrom;
+            std::vector<float>                      m_OvMask;
+            float                                   m_OvPeak = 0;
+            bool                                    m_bOvAdd = false;
+        };
+        struct anim_track : over_slot
         {
             std::uint64_t                           m_Source = 0;
             const void*                             m_pSkel  = nullptr;
@@ -789,14 +805,8 @@ namespace xlionrender
             float                                   m_AheadBody = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
             float                                   m_ForceBlend = 0, m_StartDt = 0, m_LastDt = 0;    // (m_LastDt: how far apart the last two poses were shown; HandOver: the next transition's blend and its poses' spacing)
             float                                   m_MinBlend = 0;     // (LongerBlend: the next transition's blend at least this - an action far from the pose it leaves)
-            xanimation::overlay_state               m_Ov;           // S1: the overlay slot (its time and weight), what started it, its mask
-            std::uint32_t                           m_OvPlay = 0;
-            int                                     m_OvClip = -1;
+            std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
             xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
-            xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
-            std::string                             m_OvFrom;
-            std::vector<float>                      m_OvMask;
-            float                                   m_OvPeak = 0;
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
             std::string                             m_SpringFrom;
             std::vector<int>                        m_SpringChain;
