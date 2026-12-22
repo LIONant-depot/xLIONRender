@@ -255,6 +255,7 @@ namespace xlionrender
         bool                m_bTip = false, m_bTipMirrorWas = false;    // (turn in place playing: its one-shot, the mirror to give back; not saved)
         float               m_TipScale = 1;         // (turn in place: the clip's root turn scaled to land on the facing asked; not saved)
         float               m_TipRate = 1;          // (turn in place: its clip's playback rate - a turn into a start goes quicker; not saved)
+        bool                m_bTipTravel = false;   // (a turn-around at a run: its clip brakes, plants, turns and pushes off, and the capsule goes as the clip does; not saved)
         float               m_TipCap = 0;           // (after a turn into a start: the root offset's cap, coming down as the body closes the gap - no snap; not saved)
         bool                m_bTipStart = false;    // (turn in place into a start: a move asked behind the body; the move does not end it; not saved)
         // Facing arbiter (2026-12-21, xLION_Docs plans/facing_arbiter_design): ONE owner of which way the drawn body faces. Before, six writers

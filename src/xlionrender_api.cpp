@@ -94,13 +94,13 @@ namespace xlionrender
             {
                 if (auto* pSystem = FindSystem(pWorld)) pSystem->RenderScene(Window, Camera, W, H, View, pOverlay, pUser, pRoles);
             }
-            void          BlitScene(const void* pWorld, xgpu::cmd_buffer& CmdBuffer) noexcept override
+            void          BlitScene(const void* pWorld, xgpu::cmd_buffer& CmdBuffer, view View) noexcept override
             {
-                if (auto* pSystem = FindSystem(pWorld)) pSystem->BlitScene(CmdBuffer);
+                if (auto* pSystem = FindSystem(pWorld)) pSystem->BlitScene(CmdBuffer, View);
             }
-            void          ReleaseScene(const void* pWorld) noexcept override
+            void          ReleaseScene(const void* pWorld, view View) noexcept override
             {
-                if (auto* pSystem = FindSystem(pWorld)) pSystem->ReleaseScene();
+                if (auto* pSystem = FindSystem(pWorld)) pSystem->ReleaseScene(View);
             }
             int           DescribeScene(const void* pWorld, char* pOut, int Capacity) noexcept override
             {

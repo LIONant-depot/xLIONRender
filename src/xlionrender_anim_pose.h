@@ -863,6 +863,15 @@ namespace xlionrender
                     const bool bNp = NewPrevOf && NewPrevOf(Sd, Np) && Np.count() == P.count();
                     static const float s_Hl = [] { const char* e = xlionrender::Env("XLION_ANIM_INERT_HL"); return e && *e ? float(std::atof(e)) : 0.0f; }();     // (the half-life sweep, 2026-12-21: removed with its verdict)
                     Tr.m_In.Start(Tr.m_Cur, Tr.m_Prev, P, bNp ? Np : P, Sd, s_Hl > 0 ? s_Hl : BlendTime * 0.25f);
+                    static const bool s_Dbg = xlionrender::Env("XLION_ANIM_BLEND_DEBUG") != nullptr;      // (each switch: the bone with the largest speed to absorb, and the hips)
+                    if (s_Dbg)
+                    {
+                        int iV = 0; for (int k = 0; k < P.count(); ++k) if (Tr.m_In.m_RotV[std::size_t(k)].Length() > Tr.m_In.m_RotV[std::size_t(iV)].Length()) iV = k;
+                        const auto Say = [&](const char* pN, const xmath::fquat& Q) { std::printf(" %s (%.3f %.3f %.3f %.3f)", pN, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W); };
+                        std::printf("[AnimBlendDbg] entity %llu Sd %.4f start %.4f last %.4f np %d", (unsigned long long)Entity, Sd, Tr.m_StartDt, Tr.m_LastDt, int(bNp));
+                        for (const int k : { 0, iV }) { const auto x = Tr.m_In.m_RotX[std::size_t(k)], v = Tr.m_In.m_RotV[std::size_t(k)]; std::printf(" | bone %d off (%.2f %.2f %.2f) speed (%.1f %.1f %.1f)", k, x.m_X, x.m_Y, x.m_Z, v.m_X, v.m_Y, v.m_Z); Say("cur", Tr.m_Cur.m_Rotation[std::size_t(k)]); Say("prev", Tr.m_Prev.m_Rotation[std::size_t(k)]); Say("new", P.m_Rotation[std::size_t(k)]); if (bNp) Say("newprev", Np.m_Rotation[std::size_t(k)]); }
+                        std::printf("\n");
+                    }
                 }     // (a half-life of a quarter of the blend time: ~94 % gone by its end)
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 if (bLog) { float W = 0; int iW = -1; for (int k = 0; k < int(Tr.m_In.m_RotX.size()); ++k) if (const float w = std::sqrt(Tr.m_In.m_RotX[std::size_t(k)].Dot(Tr.m_In.m_RotX[std::size_t(k)])); w > W) { W = w; iW = k; }

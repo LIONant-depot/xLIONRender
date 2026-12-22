@@ -53,7 +53,7 @@ namespace xlionrender
     // the host's (xgpu, xmath) or a world address / raw entity value, never an xecs type. Release() frees it.
     struct xRenderEditor
     {
-        static constexpr std::uint32_t kVersion = 21;               // 21: ReleaseScene (a hidden Level's renderer gives its GPU memory back); 20: OverlaySource (a copy of the image an overlay draws over); 19: OverlayJitter (the TAA jitter of the depth an overlay is tested against); 18: EditPost (the post chain's edits: bypass, insert, remove, move); 17: DescribePost (the post chain: recipe, parameters, expanded passes); 16: DescribeGraph (the render graph's last frame: the editor's view); 15: PickPixel's distance; 14: PickPixel (the G-buffer prepass's id under the mouse); 13: view_options::m_bPathTraced (the path traced ground truth on a Level); 12: view_options::m_bNoGPUCull / m_bNoGPUOcclusion / m_bFreezeCull (GPU cluster culling), DescribeScene's GPUCull lines; 11: OldMaterials, UpgradeOldMaterials (old files' MeshMaterial into the Mesh's slots); 10: NotDrawnBoxes and view_options::m_bBoxesOnly / m_FrameBudgetMs (huge meshes: drawn as their boxes, or as many clusters as a frame budget allows); 9: GITraceMs and view_options::m_GITraceAllowanceMs (the host's shared GI allowance); 8: EntityBox (an entity's box in the world: the editor's selection outline and the camera's frame); 7: SetViewOptions (the editor's GI view, not saved); 6: DumpGI (the GI's surfels to a file); 5: RenderScene, BlitScene, DescribeScene (the world's Meshes and lights through the forward renderer); 4: DrawRoles, PickRoles, DescribeRoleDraw (editing in context: context scenes drawn faded, never picked); 3: Draw and Pick say which view asks
+        static constexpr std::uint32_t kVersion = 22;               // 22: BlitScene and ReleaseScene take the view (the Game window has its own renderer); 21: ReleaseScene (a hidden Level's renderer gives its GPU memory back); 20: OverlaySource (a copy of the image an overlay draws over); 19: OverlayJitter (the TAA jitter of the depth an overlay is tested against); 18: EditPost (the post chain's edits: bypass, insert, remove, move); 17: DescribePost (the post chain: recipe, parameters, expanded passes); 16: DescribeGraph (the render graph's last frame: the editor's view); 15: PickPixel's distance; 14: PickPixel (the G-buffer prepass's id under the mouse); 13: view_options::m_bPathTraced (the path traced ground truth on a Level); 12: view_options::m_bNoGPUCull / m_bNoGPUOcclusion / m_bFreezeCull (GPU cluster culling), DescribeScene's GPUCull lines; 11: OldMaterials, UpgradeOldMaterials (old files' MeshMaterial into the Mesh's slots); 10: NotDrawnBoxes and view_options::m_bBoxesOnly / m_FrameBudgetMs (huge meshes: drawn as their boxes, or as many clusters as a frame budget allows); 9: GITraceMs and view_options::m_GITraceAllowanceMs (the host's shared GI allowance); 8: EntityBox (an entity's box in the world: the editor's selection outline and the camera's frame); 7: SetViewOptions (the editor's GI view, not saved); 6: DumpGI (the GI's surfels to a file); 5: RenderScene, BlitScene, DescribeScene (the world's Meshes and lights through the forward renderer); 4: DrawRoles, PickRoles, DescribeRoleDraw (editing in context: context scenes drawn faded, never picked); 3: Draw and Pick say which view asks
         virtual std::uint32_t Version() const noexcept = 0;
         virtual void          Release() noexcept = 0;
         virtual bool          Init(xgpu::device& Device) noexcept = 0;
@@ -79,7 +79,7 @@ namespace xlionrender
         // frame is built, before the UI is rendered; then BlitScene from a render callback of the viewport. Version 5.
         using overlay_fn = void (*)(xgpu::cmd_buffer& CmdBuffer, void* pUser) noexcept;
         virtual void          RenderScene(const void* pWorld, xgpu::window& Window, xgpu::tools::view& Camera, int W, int H, view View, overlay_fn pOverlay, void* pUser, const roles* pRoles) noexcept = 0;
-        virtual void          BlitScene(const void* pWorld, xgpu::cmd_buffer& CmdBuffer) noexcept = 0;
+        virtual void          BlitScene(const void* pWorld, xgpu::cmd_buffer& CmdBuffer, view View) noexcept = 0;
         // What the last RenderScene of the world had (Meshes, drawn, waiting for their resources, material slots on the constant material, lights), written like DescribeTextDraw. Version 5.
         virtual int           DescribeScene(const void* pWorld, char* pOut, int Capacity) noexcept = 0;
         // The GI's surfels of the world's last RenderScene to a CSV file (positions, the solver's light, the shown light, validity, albedo). Returns the surfels written, -1: no GI or no file. Version 6.
@@ -124,7 +124,7 @@ namespace xlionrender
         virtual int           OverlayPhase(const void* pWorld) noexcept = 0;
         // Frees the world's scene renderer (its views, GI, shadow atlas, probes, meshes: ~0.9 GB on the example's levels) until the next RenderScene
         // makes it again - the host calls it for a Level whose view has not been drawn for a while (a hidden tab). Version 21.
-        virtual void          ReleaseScene(const void* pWorld) noexcept = 0;
+        virtual void          ReleaseScene(const void* pWorld, view View) noexcept = 0;
     };
 
     constexpr const char* kCreateEditorName = "XLionRender_CreateEditor";
