@@ -1340,7 +1340,16 @@ namespace xlionrender
                 // (the stride's direction turned by the EASED angle, as the legs and the root motion are: from the target angle, during every turn
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
                 if (ClipDir.LengthSq() > 0) Wp.m_Dir = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Wp.m_Angle) * ClipDir;
-                A.m_WarpStride = Wp.m_Stride; A.m_WarpAngle = Wp.m_Angle; A.m_WarpDir = Wp.m_Dir;
+                A.m_WarpStride = Wp.m_Stride; A.m_WarpAngle = Wp.m_Angle;
+                // (the line the feet are stretched along, for the pose: the clip's own travel eased like the angle, held while the clip has none. It
+                // snapped with the clip, and to straight ahead the frame the ask reached zero: a planted-looking foot jumped 7-9 cm, SmokeTests PlayTest1
+                // 2026-12-22. A line, not an arrow: the nearer of its two ways)
+                if (ClipDir.LengthSq() > 0)
+                {
+                    const auto To = ClipDir.Dot(A.m_WarpClipDir) < 0 ? ClipDir * -1.0f : ClipDir;
+                    A.m_WarpClipDir = A.m_WarpClipDir.LengthSq() > 0.5f && K < 1.0f ? (A.m_WarpClipDir + (To - A.m_WarpClipDir) * K).NormalizeSafeCopy() : ClipDir;
+                }
+                A.m_WarpDir = A.m_WarpClipDir.LengthSq() > 0.5f ? xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Wp.m_Angle) * A.m_WarpClipDir : Wp.m_Dir;
                 const auto VelWas = A.m_Fight != animation::fight::NONE && pT ? pT->m_Rotation.ConjugateCopy() * A.m_FightVel : A.m_bTrav && pLoco && pT ? pT->m_Rotation.ConjugateCopy() * xmath::fvec3(pLoco->m_GuideVel.m_X, 0, pLoco->m_GuideVel.m_Z) : A.m_ClipVel;      // (a traversal: its path's)
                 A.m_ClipVel = ClipDir.LengthSq() > 0 ? Wp.m_Dir * (ClipSpeed * Wp.m_Stride * Wp.m_Rate) : xmath::fvec3(0, 0, 0);
                 // (a change of clip blends the pose; the body's speed must not step either: a run stop took it from 2.97 to 1.86 m/s in one frame,
