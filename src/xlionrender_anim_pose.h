@@ -251,7 +251,7 @@ namespace xlionrender
                             if (bClip && pL2W && S.m_LookAt.valid())  // look-at: after the feet (the chain is above the hips), toward a world point in the entity's frame
                             {
                                 auto& Tr = m_Tracks[Entity];
-                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw)
+                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !m_pSpringAnim->m_bPair && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw)
                                 if (LookAtWeight > 0 || Tr.m_Look.m_W > 0 || bAhead)
                                 {
                                     const auto Now = std::chrono::steady_clock::now();
@@ -385,9 +385,9 @@ namespace xlionrender
         void HoldHands(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W)
         {
             // (a blow: its fist goes to the one it hits - from where the pose has it, all of it at the hit, gone 0.15 s later)
-            const bool bBlow = !A.m_bTrav; const auto& Bl = A.m_FightPath.m_C; const int Hands = bBlow ? (Bl.m_Limb == 0 || Bl.m_Limb == 1 ? 1 << Bl.m_Limb : 0) : int(A.m_TravPath.m_C.m_Hands);
+            const bool bBlow = !A.m_bTrav; const auto& Bl = A.m_FightPath.m_C; const int Hands = A.m_bPair ? (A.m_PairHold[0] > 1e-3f ? 1 : 0) | (A.m_PairHold[1] > 1e-3f ? 2 : 0) : bBlow ? (Bl.m_Limb == 0 || Bl.m_Limb == 1 ? 1 << Bl.m_Limb : 0) : int(A.m_TravPath.m_C.m_Hands);
             if (bBlow && A.m_FightGoal.LengthSq() < 1e-6f) return;
-            const float w = !bBlow ? A.m_TravPath.Hold(A.m_Time) : xanimation::strike_path::Smooth(A.m_Time < Bl.m_Hit ? 1 - (Bl.m_Hit - A.m_Time) / std::max(0.08f, Bl.m_Hit - Bl.m_Go) : 1 - (A.m_Time - Bl.m_Hit) / 0.15f);
+            const float w = A.m_bPair ? 1.0f : !bBlow ? A.m_TravPath.Hold(A.m_Time) : xanimation::strike_path::Smooth(A.m_Time < Bl.m_Hit ? 1 - (Bl.m_Hit - A.m_Time) / std::max(0.08f, Bl.m_Hit - Bl.m_Go) : 1 - (A.m_Time - Bl.m_Hit) / 0.15f);
             if ((w <= 1e-3f && !bBlow) || (!Hands && !(bBlow && Bl.m_Limb >= 2))) return;
             auto& Tr = m_Tracks[Entity];
             // (a blow's correction is a push of the limb that grows and goes at 3 m/s at most: given as soon as the limb was within 0.45 m of its
@@ -426,7 +426,7 @@ namespace xlionrender
                 const auto& Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; xanimation::details::Worlds(S.view(), m_AnimPose, W);
                 const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand);
                 const auto Goal = Rot.ConjugateCopy() * ((bBlow ? A.m_FightGoal : A.m_TravHand[std::size_t(h)]) - Pos) * (1.0f / Sc);
-                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * w, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
+                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * (A.m_bPair ? A.m_PairHold[std::size_t(h)] : w), W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }

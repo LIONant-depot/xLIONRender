@@ -10,6 +10,7 @@
 #include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
 #include "dependencies/xAnimation/source/motion/xanimation_traversal.h"
 #include "dependencies/xAnimation/source/motion/xanimation_combat.h"
+#include "dependencies/xAnimation/source/motion/xanimation_pair.h"
 #include "dependencies/xAnimation/source/blend/xanimation_layer_slots.h"
 #include "dependencies/xECSV2/src/xecs.h"
 #include "dependencies/xmath/source/xmath.h"
@@ -134,6 +135,15 @@ namespace xlionrender
         xmath::fvec3        m_FightGoal {0, 0, 0};  // where its fist belongs at the hit, world (the poser closes what the pose is short of)
         float               m_FightYaw = 0;         // the drawn body's facing as it began, world, and
         xmath::fvec3        m_FightFrom {0, 0, 0}, m_FightVel {0, 0, 0};      // where it was; its speed on the path now
+        // PAIRS (motion/xanimation_pair.h): Locomotion.Action "Pair:PullUp" plays PullUp_A and PullUp_B with the nearest free character. Runs as a
+        // traversal (m_bTrav too: the capsule guided, the body on its path) on m_PairPath
+        bool                m_bPairs = false, m_bPair = false;      // (it takes part; it is in one now, and all below: runtime)
+        std::string         m_PairAsk;              // (armed while it stays asked)
+        float               m_PairNear = 1e9f; bool m_bPairSaid = false;      // how far off its place it was the last frame; why it does not begin has been said
+        std::uint64_t       m_PairWith = 0;
+        double              m_PairSince = 0;
+        xanimation::pair_path m_PairPath;
+        std::array<float, 2> m_PairHold{};          // how much each hand is held, at m_TravHand
         // ACTION CONTROL (motion/xanimation_action_control.h): an action commits, then opens to the next action and to the stick
         bool                m_bActionControl = false;
         float               m_ActionBuffer = 0.35f; // s an action asked during a commitment is remembered
@@ -335,6 +345,7 @@ namespace xlionrender
         , obj_member<"ActionControl", &animation::m_bActionControl, member_help<"A Locomotion's Action (a roll, a jump, a strike) commits: it keeps its travel, and an action asked meanwhile waits. Then it opens: the next action may start, and the stick takes over when it asks for something else and the pose is near a walking one. Markers named Cancel and Exit in the clip say when (none: 60 % and 45 % of it). An action asked as +Name starts at once (a hit, the next piece of a chain). Off: an action plays to its end and a new one cuts in on any frame">>
         , obj_member<"Combat", &animation::m_bCombat, member_help<"It can strike and be struck. The Locomotion's Action Strike takes the package's strike clip (marker Strike) that reaches the nearest other character with Combat on, and bends its way so that the fist or the foot lands on it; at that moment the other one plays the reaction (marker React) that goes the way it was pushed. Which limb hits, when and how hard, and which way a reaction goes, are measured from the clips">>
         , obj_member<"KnockDown", &animation::m_bKnockDown, member_help<"Combat: the next blow it takes puts it on the ground (the game says when: its health is the game's). It stays down until another action is asked">>
+        , obj_member<"Pairs", &animation::m_bPairs, member_help<"It takes part in scenes for two. The Locomotion's Action Pair:PullUp plays the package's clips PullUp_A and PullUp_B on this character and the nearest free one with Pairs on, each in the part that suits where it stands. Where the two stand to each other is measured from the clips' hands; both are led onto their places by the first touch, and hands that hold stay together">>
         , obj_member<"ActionBuffer", &animation::m_ActionBuffer, member_help<"ActionControl: how long, in seconds, an action asked too early is remembered">>
         , obj_member<"LeadAccel", &animation::m_LeadAccel, member_help<"ClipLead: the most the travel speeds up or brakes, m/s^2 (a person: 3 to 5)">>
         , obj_member<"RootLagCatchUp", &animation::m_RootLagCatchUp, member_help<"FollowParent with RootLag: the gap closes at most this many times as fast as the capsule moves (no feet dragged to a capsule that stopped); 0: no limit">>

@@ -318,6 +318,46 @@ namespace xlionrender
             }
             std::fflush(stdout); return Out;
         }
+        // Hands, feet, hips and head of a clip at t, model space with the root motion in it: what combat and pairs are measured from
+        struct body_limbs { int m_Hips = -1, m_Head = -1; std::array<int, 4> m_L{ -1, -1, -1, -1 }; bool m_bOk = false; };
+        static body_limbs LimbsOf(const xskeleton::skeleton& Skel) noexcept
+        {
+            const auto Ro = Skel.getRoles(); body_limbs R; int nH = 0, nF = 0;
+            for (int b = 0; b < int(Ro.size()); ++b)
+            {
+                const auto Is = [&](xanimation::bone_slot s) { return Ro[std::size_t(b)] == std::uint8_t(s); };
+                if (Is(xanimation::bone_slot::HAND)) { if (nH < 2) R.m_L[std::size_t(nH++)] = b; } else if (Is(xanimation::bone_slot::FOOT)) { if (nF < 2) R.m_L[std::size_t(2 + nF++)] = b; }
+                else if (Is(xanimation::bone_slot::HIPS) && R.m_Hips < 0) R.m_Hips = b; else if (Is(xanimation::bone_slot::HEAD) && R.m_Head < 0) R.m_Head = b;
+            }
+            R.m_bOk = nH == 2 && nF == 2 && R.m_Hips >= 0 && R.m_Head >= 0; return R;
+        }
+        static xanimation::combat_sample BodyAt(const xanimation::skeleton_data& SD, const xanim_package::anim_package& Pkg, const body_limbs& L, int c, float t) noexcept
+        {
+            thread_local xanimation::pose P, Scr; thread_local xanimation::details::rigid_worlds W;
+            xanimation::combat_sample Sm; Sm.m_Root = xanimation::RootMotionAt(Pkg, c, t); if (!xanimation::SampleClip(SD, Pkg, c, t, false, P, Scr)) return Sm;
+            xanimation::details::Worlds(SD.view(), P, W); const float a = xanimation::RootTurnAt(Pkg, c, t);
+            const auto At = [&](int b) { return Sm.m_Root + xanimation::SpinY(W.m_P[std::size_t(b)], a); };
+            Sm.m_Hips = At(L.m_Hips); Sm.m_Head = At(L.m_Head); for (int k = 0; k < 4; ++k) Sm.m_Limbs[std::size_t(k)] = At(L.m_L[std::size_t(k)]);
+            return Sm;
+        }
+        // A scene for two by its name: the package's clips Name_A and Name_B, measured the first time it is asked (invalid: refused, said once)
+        std::map<std::pair<const void*, std::uint32_t>, xanimation::pair_clip> m_PairClips;
+        const xanimation::pair_clip& PairOf(const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel, const std::string& Name) noexcept
+        {
+            const auto Key = std::pair<const void*, std::uint32_t>{ &Pkg, xstrtool::CRC32(Name) }; if (const auto It = m_PairClips.find(Key); It != m_PairClips.end()) return It->second;
+            auto& Out = m_PairClips[Key]; const int a = Pkg.findClipIndex(xstrtool::CRC32(Name + "_A")), b = Pkg.findClipIndex(xstrtool::CRC32(Name + "_B"));
+            if (a < 0 || b < 0) { std::printf("[AnimPair] %s: the package has no clips %s_A and %s_B\n", Name.c_str(), Name.c_str(), Name.c_str()); std::fflush(stdout); return Out; }
+            auto& SD = m_Skeletons[&Skel]; if (SD.m_Parent.size() != Skel.getBones().size()) SD = xanimation::MakeSkeleton(Skel);
+            const auto Li = LimbsOf(Skel); if (!Li.m_bOk || Pkg.m_nBones != Skel.getBones().size()) return Out;
+            Out = xanimation::MeasurePair(a, b, std::min(ClipLen(Pkg, a), ClipLen(Pkg, b)), [&](float t) { return BodyAt(SD, Pkg, Li, a, t); }, [&](float t) { return BodyAt(SD, Pkg, Li, b, t); });
+            if (!Out.valid()) std::printf("[AnimPair] %s: only %.2f s in which a hand keeps to the other body - where the two stand cannot be told, not used\n", Name.c_str(), Out.m_Worth);
+            else
+            {
+                std::printf("[AnimPair] %s (clips %d and %d, %.2f s): the second stands at %.2f %.2f %.2f, turned %.0f deg (%.2f s of evidence); they touch from %.2f s", Name.c_str(), a, b, Out.m_Length, Out.m_At.m_X, Out.m_At.m_Y, Out.m_At.m_Z, Out.m_Yaw * 57.29578f, Out.m_Worth, Out.m_Meet);
+                for (const auto& H : Out.m_Holds) std::printf(", hands %d-%d %.2f-%.2f", H.m_LimbA, H.m_LimbB, H.m_T0, H.m_T1); std::printf("; climbs from %.2f / %.2f s\n", std::min(99.0f, Out.m_Rise[0]), std::min(99.0f, Out.m_Rise[1]));
+            }
+            std::fflush(stdout); return Out;
+        }
         // A package's strikes and reactions (its "Strike" and "React" markers), measured once
         struct combat_clips { std::vector<xanimation::strike_clip> m_Strikes; std::vector<xanimation::react_clip> m_Reacts; };
         std::unordered_map<const void*, combat_clips> m_Combat;
@@ -326,30 +366,13 @@ namespace xlionrender
             if (const auto It = m_Combat.find(&Pkg); It != m_Combat.end()) return It->second;
             auto& Out = m_Combat[&Pkg];
             auto& SD = m_Skeletons[&Skel]; if (SD.m_Parent.size() != Skel.getBones().size()) SD = xanimation::MakeSkeleton(Skel);
-            const auto Ro = Skel.getRoles(); std::vector<int> Limbs, Feet; int Hips = -1, Head = -1;
-            for (int b = 0; b < int(Ro.size()); ++b)
-            {
-                const auto Is = [&](xanimation::bone_slot s) { return Ro[std::size_t(b)] == std::uint8_t(s); };
-                if (Is(xanimation::bone_slot::HAND)) Limbs.push_back(b); else if (Is(xanimation::bone_slot::FOOT)) Feet.push_back(b);
-                else if (Is(xanimation::bone_slot::HIPS) && Hips < 0) Hips = b; else if (Is(xanimation::bone_slot::HEAD) && Head < 0) Head = b;
-            }
-            if (Limbs.size() < 2 || Feet.size() < 2 || Hips < 0 || Head < 0 || Pkg.m_nBones != Skel.getBones().size()) return Out;
-            Limbs.resize(2); Limbs.push_back(Feet[0]); Limbs.push_back(Feet[1]);
+            const auto Limbs = LimbsOf(Skel); if (!Limbs.m_bOk || Pkg.m_nBones != Skel.getBones().size()) return Out;
             static const std::uint32_t Strike = xstrtool::CRC32("Strike"), React = xstrtool::CRC32("React"); static constexpr const char* Names[] = { "first hand", "second hand", "first foot", "second foot" };
             for (int c = 0; c < int(Pkg.getClips().size()); ++c)
             {
                 bool bS = false, bR = false; for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER) { bS |= E.m_NameHash == Strike; bR |= E.m_NameHash == React; }
                 if (!bS && !bR) continue;
-                xanimation::pose P, Scr; xanimation::details::rigid_worlds W;
-                const auto Sample = [&](float t)
-                {
-                    xanimation::combat_sample Sm; Sm.m_Root = xanimation::RootMotionAt(Pkg, c, t);
-                    if (!xanimation::SampleClip(SD, Pkg, c, t, false, P, Scr)) return Sm;
-                    xanimation::details::Worlds(SD.view(), P, W); const float a = xanimation::RootTurnAt(Pkg, c, t), Cs = std::cos(a), Sn = std::sin(a);
-                    auto At = [&](int b) { const auto V = W.m_P[std::size_t(b)]; return Sm.m_Root + xmath::fvec3(V.m_X * Cs + V.m_Z * Sn, V.m_Y, -V.m_X * Sn + V.m_Z * Cs); };
-                    Sm.m_Hips = At(Hips); Sm.m_Head = At(Head); for (int k = 0; k < 4; ++k) Sm.m_Limbs[std::size_t(k)] = At(Limbs[std::size_t(k)]);
-                    return Sm;
-                };
+                const auto Sample = [&](float t) { return BodyAt(SD, Pkg, Limbs, c, t); };
                 if (const char* e = xlionrender::Env("XLION_ANIM_COMBAT_DUMP"); e && *e)       // (what it measures from, for tuning outside the engine)
                     if (std::FILE* pF = nullptr; fopen_s(&pF, e, "a") == 0 && pF)
                     {
@@ -472,10 +495,95 @@ namespace xlionrender
             }
             m_Fighters[Ent.m_Value] = fighter{ Now, A.m_Fight != fight::NONE ? xmath::fvec3(A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * Sc; })) : Body, A.m_Fight == fight::DOWN || (A.m_Fight == fight::REACT && A.m_bStruck) };
         }
+        // PAIRS, once a frame on a FollowParent character with Pairs on. The one asked finds a partner, casts the parts, places the scene and calls the
+        // other; from there each goes its own path on the same clock
+        struct pairable { double m_Seen = 0; xmath::fvec3 m_At{ 0, 0, 0 }; float m_Yaw = 0; const void* m_pPkg = nullptr; bool m_bFree = false; std::uint64_t m_With = 0; int m_Clip = -1; float m_Time = 0; bool m_bMirror = false; };
+        struct pair_call { xanimation::pair_path m_Path; std::uint64_t m_From = 0; double m_Since = 0; float m_Hold1 = 0, m_Pose = 0; };
+        std::unordered_map<std::uint64_t, pairable> m_Pairables; std::unordered_map<std::uint64_t, pair_call> m_PairCalls;
+        void Pair(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt, double Now) noexcept
+        {
+            const auto Leave = [&] { A.m_bPair = false; A.m_bTrav = false; A.m_PairWith = 0; A.m_PairHold = {}; if (pLoco) pLoco->m_bGuide = false; };
+            if (A.m_bPair && (!pLoco || !pPkg || !pT || !A.m_bOneShot || A.m_ReturnClip < 0 || A.m_Clip != A.m_PairPath.m_Clip[std::size_t(A.m_PairPath.m_Role)])) Leave();
+            if (!A.m_bPairs || !pLoco || !pPkg || !pT || !pSkin || pSkin->m_Geom.empty() || Dt <= 0) { A.m_PairAsk.clear(); return; }
+            const float Sc = pT->m_Scale.m_X; const auto Body = Capsule + RootOffsetOf(A);
+            const auto YawOf = [&] { const auto F = Rp * (pT->m_Rotation * xmath::fvec3(0, 0, 1)); return std::atan2(F.m_X, F.m_Z); };
+            const auto Root = [&](int c, float t) { return (xanimation::RootMotionAt(*pPkg, c, t) - xanimation::RootMotionAt(*pPkg, c, 0.0f)) * Sc; };
+            const auto Begin = [&](const xanimation::pair_path& Path, float T0, std::uint64_t With, double Since, float Hold1, float Pose)
+            {
+                A.m_PairPath = Path; const int c = Path.m_Clip[std::size_t(Path.m_Role)]; const float h = 1.0f / 30;
+                const auto V0 = xanimation::SpinY((Root(c, T0 + h) - Root(c, T0)) * (1 / h), Path.m_Yaw); A.m_PairPath.m_V = xmath::fvec3(V.m_X - V0.m_X, 0, V.m_Z - V0.m_Z);
+                A.m_bMirror = false; A.m_ClipName.clear(); A.m_RequestHash = 0; A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_bOneShot = true; A.m_bPlaying = true; A.m_RetSpaceB = -1; A.m_SpaceB = -1; A.m_AirHold = 0; A.m_TravArm = 0;
+                A.m_bPair = A.m_bTrav = true; A.m_PairWith = With; A.m_PairSince = Since; A.m_PairHold = {};
+                A.m_TravPath = {}; A.m_TravPath.m_C.m_Clip = c; A.m_TravPath.m_C.m_Length = Path.m_Length; A.m_TravPath.m_C.m_Land = Hold1;      // (what action control asks: when it may be left)
+                Switch(Ent, A, animation::switch_reason::REQUEST, c, T0, Pose);
+                pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = xmath::fvec3(0, 0, 0); pLoco->m_GuideVel = V; pLoco->m_DriveT = 0;
+                A.m_TravFrom = A.m_PairPath.At(T0, [&](float t) { return Root(c, t); });
+            };
+            const auto Post = [&] { m_Pairables[Ent.m_Value] = pairable{ Now, Body, YawOf(), pPkg, !A.m_bPair && !A.m_bOneShot && A.m_bMatching && A.m_Clip >= 0 && !A.m_bTrav && A.m_Fight == animation::fight::NONE, A.m_PairWith, A.m_Clip, A.m_Time, A.m_bMirror }; };
+            if (A.m_bPair)
+            {
+                if (const auto It = m_Pairables.find(A.m_PairWith); Now - A.m_PairSince > 0.3 && (It == m_Pairables.end() || It->second.m_With != Ent.m_Value || Now - It->second.m_Seen > 0.25))
+                {   // (the other one left before the end: alone it cannot go on)
+                    if (A.m_Time < A.m_PairPath.m_Length - 0.3f) { std::printf("[AnimPair] entity 0x%llX: its partner is gone at %.2f s, it leaves too\n", (unsigned long long)Ent.m_Value, A.m_Time); std::fflush(stdout); A.m_Time = A.m_PairPath.m_Length; Leave(); Post(); return; }
+                }
+                const auto& Path = A.m_PairPath; const int c = A.m_Clip; const float t = A.m_Time, h = 1.0f / 120; const auto R = [&](float x) { return Root(c, x); };
+                pLoco->m_GuideAt = Path.At(t, R) - A.m_TravFrom; { const float b = std::max(Path.m_T0 + 2 * h, std::min(t + h, Path.m_Length - 1.0f / 30)); pLoco->m_GuideVel = (Path.At(b, R) - Path.At(b - 2 * h, R)) * (1 / (2 * h)); }
+                pLoco->m_bGuide = true; pLoco->m_DriveT = 0;
+                const float Turn = std::remainder(Path.YawAt(t, xanimation::RootTurnAt(*pPkg, c, t)) - YawOf(), 6.2831853f);
+                pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
+                for (const auto& [K, C] : m_PairClips) if (K.first == pPkg && C.m_Clip == Path.m_Clip) for (int l = 0; l < 2; ++l)
+                { xmath::fvec3 At(0, 0, 0); A.m_PairHold[std::size_t(l)] = xanimation::PairHold(C, Path.m_Role, l, t, At); A.m_TravHand[std::size_t(l)] = Path.m_SceneO + xanimation::SpinY(At * Sc, Path.m_SceneYaw) + xmath::fvec3(0, Path.HoldLift(t), 0); }
+                Post(); return;
+            }
+            Post();
+            if (const auto It = m_PairCalls.find(Ent.m_Value); It != m_PairCalls.end())
+            {
+                const auto C = It->second; m_PairCalls.erase(It); const float Late = float(Now - C.m_Since);
+                if (m_Pairables[Ent.m_Value].m_bFree && Late < 0.25f) { Begin(C.m_Path, C.m_Path.m_T0 + Late, C.m_From, C.m_Since, C.m_Hold1, C.m_Pose); Post(); A.m_PairAsk.clear(); return; }
+            }
+            if (A.m_PairAsk.empty()) return;
+            const auto Ask = A.m_PairAsk; if (!m_Pairables[Ent.m_Value].m_bFree) return;
+            const auto Say = [&](const char* Why, float M) { if (!A.m_bPairSaid) { std::printf("[AnimPair] %s: %s (%.2f m)\n", Ask.c_str(), Why, M); std::fflush(stdout); } A.m_bPairSaid = true; };
+            auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(xlioncore::resources::GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value));
+            auto* pSkel = pGeom ? static_cast<xskeleton::skeleton*>(xlioncore::resources::GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr; if (!pSkel) return;
+            const auto& C = PairOf(*pPkg, *pSkel, Ask); if (!C.valid()) { A.m_PairAsk.clear(); return; }
+            float Best = 1e9f, BestPose = 0, OtherPose = 0; pair_call Call; xanimation::pair_path Mine; std::uint64_t Who = 0; float Near = 1e9f, Off = 0; int nFree = 0;
+            for (const auto& [Id, Q] : m_Pairables)
+            {
+                if (Id == Ent.m_Value || !Q.m_bFree || Q.m_pPkg != pPkg || Now - Q.m_Seen > 0.25) continue; ++nFree;
+                animation Other; Other.m_Clip = Q.m_Clip; Other.m_Time = Q.m_Time; Other.m_bMirror = Q.m_bMirror;
+                for (int Me = 0; Me < 2; ++Me) for (float T0 = 0; T0 <= std::max(0.0f, C.m_Meet - 0.5f); T0 += 1.0f / 30)
+                {
+                    std::array<xanimation::pair_actor, 2> X; for (int k = 0; k < 2; ++k) { auto& Y = X[std::size_t(k)]; const bool bMe = k == Me; Y.m_Pos = bMe ? Body : Q.m_At; Y.m_Yaw = bMe ? YawOf() : Q.m_Yaw; Y.m_Root = Root(C.m_Clip[std::size_t(k)], T0); Y.m_Turn = xanimation::RootTurnAt(*pPkg, C.m_Clip[std::size_t(k)], T0); }
+                    const auto P = xanimation::PlacePair(C, X, Sc); const float H = C.m_Meet - 0.1f - T0; float D = 0, Dy = 0, Tn = 0;
+                    for (int k = 0; k < 2; ++k) { const auto& O = P.m_Off[std::size_t(k)]; D = std::max(D, std::hypot(O.m_X, O.m_Z) / Sc); Dy = std::max(Dy, std::fabs(O.m_Y) / Sc); Tn = std::max(Tn, std::fabs(P.m_YawOff[std::size_t(k)])); }
+                    Near = std::min(Near, std::max(D, Dy)); if (D > std::min(0.25f, 1.5f * H) || Dy > 0.35f || Tn > 1.6f) continue;      // (a foot that stands is not dragged: from 0.64 m away the leg trailed 60 cm behind, then snapped)
+                    const float Pa = std::max(0.0f, SwitchError(A, pPkg, pSkin, C.m_Clip[std::size_t(Me)], T0, false)), Pb = std::max(0.0f, SwitchError(Other, pPkg, pSkin, C.m_Clip[std::size_t(1 - Me)], T0, false));
+                    if (const float Cost = D + Dy + 0.3f * Tn + Pa + Pb; Cost < Best) { Best = Cost; BestPose = Pa; OtherPose = Pb; Off = D; Who = Id; Mine.Begin(C, P, Me, T0, xmath::fvec3(0, 0, 0), Sc); Call.m_Path.Begin(C, P, 1 - Me, T0, xmath::fvec3(0, 0, 0), Sc); }
+                }
+            }
+            if (!Who) { A.m_PairNear = 1e9f; Say(nFree ? "waits, not in its place yet" : "waits, nobody is free", std::min(99.0f, Near)); return; }
+            if (Off > 0.08f && Off < A.m_PairNear - 0.002f) { A.m_PairNear = Off; return; }      // (still getting nearer)
+            if (C.m_Rise[0] < 1e8f && C.m_Rise[1] < 1e8f)       // (both go up: how high it really is, under where they end)
+            {
+                float Lift = 0; for (int k = 0; k < 2; ++k)
+                {
+                    const auto& Path = Mine.m_Role == k ? Mine : Call.m_Path; const auto End = Path.At(C.m_Length - 1.0f / 30, [&](float t) { return Root(C.m_Clip[std::size_t(k)], t); });
+                    const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), End + xmath::fvec3(0, 0.6f * Sc, 0), xmath::fvec3(0, -1.2f * Sc, 0)); if (!H.m_bHit || H.m_Normal.m_Y < 0.7f) { Say("waits, there is no ledge where it ends", End.m_Y); return; }
+                    Lift += 0.5f * (H.m_Point.m_Y - End.m_Y);
+                }
+                Mine.SetLift(C, Lift); Call.m_Path.SetLift(C, Lift);
+            }
+            A.m_PairAsk.clear();
+            float Hold1 = C.m_Meet; for (const auto& H : C.m_Holds) Hold1 = std::max(Hold1, H.m_T1);
+            Call.m_From = Ent.m_Value; Call.m_Since = Now; Call.m_Hold1 = Hold1; Call.m_Pose = OtherPose; m_PairCalls[Who] = Call; Begin(Mine, Mine.m_T0, Who, Now, Hold1, BestPose); Post();
+            std::printf("[AnimPair] %s: entity 0x%llX is %s, with 0x%llX, from %.2f s; %.2f m to move into place, the ledge %.2f m higher than theirs, poses %.1f and %.1f cm off\n", Ask.c_str(), (unsigned long long)Ent.m_Value, Mine.m_Role ? "the second" : "the first", (unsigned long long)Who, Mine.m_T0, Off, Mine.m_Lift, BestPose * 100, OtherPose * 100); std::fflush(stdout);
+        }
         // TRAVERSAL, once a frame on a FollowParent character. Armed: look for a ledge, take the clip and the frame of it that reach it best; on
         // the way: the capsule is guided along the bent path (the drawn body stands on it exactly: the root offset)
         void Traverse(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt) noexcept
         {
+            if (A.m_bPair) return;                              // (a scene for two: Pair has the guide)
             const bool bOn = A.m_bTrav && pLoco && pPkg && A.m_bOneShot && A.m_ReturnClip >= 0 && A.m_Clip == A.m_TravPath.m_C.m_Clip;
             if (A.m_bTrav && !bOn) { A.m_bTrav = false; if (pLoco) pLoco->m_bGuide = false; }
             if (!pLoco || !pPkg || !pT || !pSkin || Dt <= 0) return;
@@ -924,8 +1032,9 @@ namespace xlionrender
                     if (static const bool bLogW = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLogW && (bAskAct || bPlayAct || Vd == xanimation::action_verdict::DROP))
                         std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
                 }
-                if (pLoco->m_Action.empty()) A.m_TravArm = 0;
+                if (pLoco->m_Action.empty()) { A.m_TravArm = 0; A.m_PairAsk.clear(); }
                 if (bPlayAct && A.m_ActWaitName == "Traverse") { A.m_TravArm = 1e9f; bPlayAct = false; }      // (not a clip: the world says which. Armed while it stays asked)
+                if (bPlayAct && A.m_ActWaitName.starts_with("Pair:")) { A.m_PairAsk = A.m_ActWaitName.substr(5); A.m_PairNear = 1e9f; A.m_bPairSaid = false; bPlayAct = false; }      // (Pair: with whom, in which part, from which frame. Armed while it stays asked: it begins where they stand right)
                 if (bPlayAct && A.m_ActWaitName == "Strike") { A.m_bStrikeAsk = true; bPlayAct = false; }             // (Fight: whom, with what and how)
                 if (bPlayAct) { A.m_ClipName = A.m_ActWaitName; A.m_bOneShot = true; A.m_RequestHash = 0; }
                 // (the upper-body LAYER: the Overlay slot, asked by clip name - a one-shot from the spine up unless a bone or role is given)
@@ -1046,8 +1155,9 @@ namespace xlionrender
                     if (!hasComponents<xecs::component::parent>(pParent->m_Value))
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
-                    { const auto nWas = A.m_nSwitches; Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); if (A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
-                    if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
+                    { const auto nWas = A.m_nSwitches; Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); if (A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
+                    if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
+                    else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bRootOff)
                     {
