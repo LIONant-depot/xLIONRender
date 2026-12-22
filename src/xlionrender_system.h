@@ -1542,11 +1542,32 @@ namespace xlionrender
                 const auto F = pT->m_Rotation.ConjugateCopy() * TipAsk; const float Err = std::atan2(F.m_X, F.m_Z);
                 if (std::fabs(Err) > 1.0472f)
                 {
-                    bool bCanMirror = false;
+                    bool bCanMirror = false; const xanimation::skeleton_data* pSd = nullptr;
                     if (pSkin && !pSkin->m_Geom.empty())
                         if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
-                            if (auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value))) bCanMirror = pSkel->m_nMirror > 0;
-                    int Best = -1; bool bMir = false; float BestTurn = 0, BestAsk = Err, BestCost = 1e9f;
+                            if (auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value))) { bCanMirror = pSkel->m_nMirror > 0; auto& Sd = m_Skeletons[pSkel]; if (Sd.m_Parent.size() != pSkel->getBones().size()) Sd = xanimation::MakeSkeleton(*pSkel); if (Sd.m_Warp.m_Legs.size() == 2) pSd = &Sd; }
+                    // (how far a foot would be swept by going from his stride at its time now to clip c at T0: one of the two has that foot down, the other only later,
+                    // and the body goes on meanwhile)
+                    const auto NextDown = [&](int c, int Foot, float t, float L, bool bLoop) noexcept
+                    {
+                        float Next = 1e9f; bool bAny = false;
+                        for (const auto& E : pPkg->getClipEvents(c)) if (E.m_iBone == Foot && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT))
+                        { bAny = true; if (t >= E.m_Time && t <= E.m_Time + E.m_Duration) return 0.0f; if (E.m_Time > t) Next = std::min(Next, E.m_Time - t); else if (bLoop) Next = std::min(Next, E.m_Time + L - t); }
+                        return bAny ? Next : -1.0f;
+                    };
+                    const auto Sweep = [&](int c, float T0, bool m) noexcept
+                    {
+                        if (!pSd) return 0.0f;
+                        const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const float Lo = Co.m_FPS > 0 ? float(Co.m_nFrames) / float(Co.m_FPS) : 0.0f; float Sum = 0;
+                        for (std::size_t l = 0; l < 2; ++l)
+                        {
+                            const float His = NextDown(A.m_Clip, pSd->m_Warp.m_Legs[A.m_bMirror ? 1 - l : l].m_Foot, A.m_Time, Lo, Co.m_bLoop), Its = NextDown(c, pSd->m_Warp.m_Legs[m ? 1 - l : l].m_Foot, T0, 0, false);
+                            if (His < 0 || Its < 0 || (His > 0) == (Its > 0)) continue;
+                            Sum += std::min(0.3f, His + Its) * A.m_LeadVel.Length();
+                        }
+                        return Sum;
+                    };
+                    int Best = -1; bool bMir = false; float BestT0 = 0, BestTurn = 0, BestAsk = Err, BestCost = 1e9f;
                     for (int c = 0; c < int(pPkg->getClips().size()); ++c)
                     {
                         const auto& Cc = pPkg->getClips()[std::size_t(c)];
@@ -1565,22 +1586,30 @@ namespace xlionrender
                         }
                         for (int m = 0; m < (bCanMirror ? 2 : 1); ++m)
                         {
-                            const float Te = m ? -Tt : Tt;
+                          // (a turn at a run is entered where its stride is his: its first 0.2 s are still running. From its first frame, whatever leg he stood
+                          // on, the standing foot was swept 1 m along the floor, 2026-12-22)
+                          for (int k = 0; k <= (bTipTravel ? 6 : 0); ++k)
+                          {
+                            const float T0 = float(k) / 30.0f, Left = Tt - (k ? xanimation::RootTurnAt(*pPkg, c, T0) - xanimation::RootTurnAt(*pPkg, c, 0.0f) : 0.0f);
+                            const float Te = m ? -Left : Left, Fit = 2.0f * std::max(0.0f, SwitchError(A, pPkg, pSkin, c, T0, m != 0)) + (bTipTravel ? Sweep(c, T0, m != 0) : 0.0f);
                             for (const float Ea : { Err, Err - std::copysign(6.2831853f, Err) })     // (nearly behind it, both ways round are open: the one whose first pose is nearer)
                             {
                                 const float Sc = Ea / Te;
                                 if (std::fabs(Ea) > 3.7f || Sc < 0.6f || Sc > 1.5f) continue;
-                                const float Cost = std::fabs(Ea - Te) + (m ? 0.05f : 0.0f) + 2.0f * std::max(0.0f, SwitchError(A, pPkg, pSkin, c, 0, m != 0));     // (the clip as authored when both fit)
-                                if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; BestTurn = Te; BestAsk = Ea; }
+                                const float Cost = std::fabs(Ea - Te) + (m ? 0.05f : 0.0f) + Fit;     // (the clip as authored when both fit)
+                                if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; BestT0 = T0; BestTurn = Te; BestAsk = Ea; }
                             }
+                          }
                         }
                     }
                     if (Best >= 0)
                     {
+                        if (static const bool s_bFit = xlionrender::Env("XLION_TURN_FIT") != nullptr; s_bFit && bTipTravel)      // (what waiting for a better stride would give)
+                            for (int m = 0; m < 2; ++m) { std::printf("[TurnFit] pose + sweep%s, entered at %.2f:", m ? " mirrored" : "", BestT0); for (int k = 0; k <= 6; ++k) std::printf(" %.2f+%.2f", 2 * SwitchError(A, pPkg, pSkin, Best, float(k) / 30.0f, m != 0), Sweep(Best, float(k) / 30.0f, m != 0)); std::printf("%c", 10); }
                         // (out of the motion space now, not at the next update: the turn's first frame was drawn mixed with the space's second loop,
                         // and the blend took the difference, 0.9 rad in one frame, for a speed of 200-340 rad/s and threw a leg, 2026-12-22)
                         if (A.m_SpaceB >= 0) { A.m_RetSpaceB = A.m_SpaceB; A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; A.m_SpaceB = -1; }
-                        A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; Switch(Ent, A, animation::switch_reason::TURN, Best, 0, SwitchError(A, pPkg, pSkin, Best, 0, bMir)); A.m_bOneShot = true; A.m_bPlaying = true;
+                        A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; Switch(Ent, A, animation::switch_reason::TURN, Best, BestT0, SwitchError(A, pPkg, pSkin, Best, BestT0, bMir)); A.m_bOneShot = true; A.m_bPlaying = true;
                         A.m_bTip = true; A.m_TipScale = BestAsk / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_bTipTravel = bTipTravel; A.m_TipRate = 1.0f;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                         if (bLog) std::printf(bTipTravel ? "[AnimTurn] turn-around at a run: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
