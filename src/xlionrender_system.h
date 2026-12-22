@@ -914,7 +914,19 @@ namespace xlionrender
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
                 if (ClipDir.LengthSq() > 0) Wp.m_Dir = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Wp.m_Angle) * ClipDir;
                 A.m_WarpStride = Wp.m_Stride; A.m_WarpAngle = Wp.m_Angle; A.m_WarpDir = Wp.m_Dir;
+                const auto VelWas = A.m_ClipVel;
                 A.m_ClipVel = ClipDir.LengthSq() > 0 ? Wp.m_Dir * (ClipSpeed * Wp.m_Stride * Wp.m_Rate) : xmath::fvec3(0, 0, 0);
+                // (a change of clip blends the pose; the body's speed must not step either: a run stop took it from 2.97 to 1.86 m/s in one frame,
+                // 1.5 g. The difference is carried over and fades at VelCarry x LeadAccel)
+                static const float s_Carry = [] { const char* e = xlionrender::Env("XLION_ANIM_VELCARRY"); return e && *e ? float(std::atof(e)) : 1.0f; }();
+                if (A.m_ClipLead > 0 && s_Carry > 0 && A.m_bFollowParent && pGame->m_Time.m_DeltaTime > 0)
+                {
+                    if (A.m_VelClip != A.m_Clip || A.m_VelJumps != std::uint32_t(A.m_MatchJumps)) { if (A.m_VelClip >= 0 && !A.m_bTip) A.m_VelCarry = VelWas - A.m_ClipVel; A.m_VelClip = A.m_Clip; A.m_VelJumps = std::uint32_t(A.m_MatchJumps); }
+                    if (A.m_bTip) A.m_VelCarry = xmath::fvec3(0, 0, 0);
+                    const float L = A.m_VelCarry.Length(), Dn = s_Carry * A.m_LeadAccel * (pT ? pT->m_Scale.m_X : 1.0f) * pGame->m_Time.m_DeltaTime;
+                    A.m_VelCarry = L > Dn ? A.m_VelCarry * ((L - Dn) / L) : xmath::fvec3(0, 0, 0);
+                    A.m_ClipVel = A.m_ClipVel + A.m_VelCarry;
+                }
             }
             // U1 distance matching (motion/xanimation_distance_match.h): the time where the clip's root has as far left to go (a stop) or has gone
             // as far (a start) as the body has to or from Target, on the ground plane; the clip's root motion is the distance curve

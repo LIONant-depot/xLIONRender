@@ -98,7 +98,8 @@ namespace xlionrender
         xmath::fvec3        m_RootOff {0, 0, 0}, m_RootOffCap {0, 0, 0}; bool m_bRootOff = false;
         float               m_ClipLead = 0.0f;         // FollowParent: how far (m) the travel may fall behind the ask while a start or stop CLIP leads it; 0: off (the capsule leads)
         float               m_LeadAccel = 4.5f;        // (ClipLead: the most the travel speeds up or brakes, m/s2)
-        xmath::fvec3        m_LeadVel {0, 0, 0}; float m_LeadDebt = 0, m_LeadIdle = 0, m_LeadStop = -1; bool m_bLeading = false;     // (runtime: the led velocity, world; how far behind the ask it is; how long it waited for a start)
+        xmath::fvec3        m_LeadVel {0, 0, 0}; float m_LeadDebt = 0, m_LeadIdle = 0, m_LeadStop = -1; bool m_bLeading = false;
+        xmath::fvec3 m_VelCarry{0,0,0}; int m_VelClip = -1; std::uint32_t m_VelJumps = 0;      // (runtime: the body's speed carried over a change of clip, ClipLead)     // (runtime: the led velocity, world; how far behind the ask it is; how long it waited for a start)
         xmath::fvec3        m_RootCatchV {0, 0, 0};     // (runtime) the root offset's catch-up velocity, world: it changes at a person's acceleration (weight sensors 2026-12-21)
         xmath::fvec3        m_Ask{ 0, 0, 0 };      // (the game's asked move this frame - its Locomotion.Move, world; the trace's "ask": a human-feel sensor times the body's answer to it; not saved)
         float               m_LeadT = -1;           // (Locomotion.LookLead: the drawn body's wait left, s; -1 none; not saved)
