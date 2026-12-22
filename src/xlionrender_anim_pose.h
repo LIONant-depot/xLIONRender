@@ -251,7 +251,7 @@ namespace xlionrender
                             if (bClip && pL2W && S.m_LookAt.valid())  // look-at: after the feet (the chain is above the hips), toward a world point in the entity's frame
                             {
                                 auto& Tr = m_Tracks[Entity];
-                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw)
+                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw)
                                 if (LookAtWeight > 0 || Tr.m_Look.m_W > 0 || bAhead)
                                 {
                                     const auto Now = std::chrono::steady_clock::now();
@@ -314,6 +314,7 @@ namespace xlionrender
                 }
             }
             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_bTrav) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);      // (last: whatever moved the body, the hand stays on the edge)
+            else if (m_pSpringAnim && pL2W && m_pSpringAnim->m_Fight == animation::fight::STRIKE && m_pSpringAnim->m_FightWith) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
@@ -383,18 +384,49 @@ namespace xlionrender
         // TRAVERSAL: the hands that lean on the edge stay where they lean (motion/xanimation_traversal.h); the retargeted clips let them creep 7-20 cm
         void HoldHands(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W)
         {
-            const float w = A.m_TravPath.Hold(A.m_Time); if (w <= 1e-3f || !A.m_TravPath.m_C.m_Hands) return;
+            // (a blow: its fist goes to the one it hits - from where the pose has it, all of it at the hit, gone 0.15 s later)
+            const bool bBlow = !A.m_bTrav; const auto& Bl = A.m_FightPath.m_C; const int Hands = bBlow ? (Bl.m_Limb == 0 || Bl.m_Limb == 1 ? 1 << Bl.m_Limb : 0) : int(A.m_TravPath.m_C.m_Hands);
+            if (bBlow && A.m_FightGoal.LengthSq() < 1e-6f) return;
+            const float w = !bBlow ? A.m_TravPath.Hold(A.m_Time) : xanimation::strike_path::Smooth(A.m_Time < Bl.m_Hit ? 1 - (Bl.m_Hit - A.m_Time) / std::max(0.08f, Bl.m_Hit - Bl.m_Go) : 1 - (A.m_Time - Bl.m_Hit) / 0.15f);
+            if ((w <= 1e-3f && !bBlow) || (!Hands && !(bBlow && Bl.m_Limb >= 2))) return;
             auto& Tr = m_Tracks[Entity];
+            // (a blow's correction is a push of the limb that grows and goes at 3 m/s at most: given as soon as the limb was within 0.45 m of its
+            // goal it came and went in a frame, 40 cm - the fight test, 2026-12-22)
+            if (A.m_nSwitches != Tr.m_BlowSwitch) { Tr.m_BlowSwitch = A.m_nSwitches; Tr.m_BlowOff = xmath::fvec3(0, 0, 0); }
+            const float BlowStep = 3.0f * (m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f);
+            const auto  BlowTo = [&](const xmath::fvec3& At, const xmath::fvec3& Goal)
+            {
+                const float g = xanimation::strike_path::Smooth((0.6f - (Goal - At).Length()) / 0.25f);
+                auto D = (Goal - At) * (std::max(0.0f, w) * g) - Tr.m_BlowOff; if (const float L = D.Length(); L > BlowStep) D = D * (BlowStep / L);
+                Tr.m_BlowOff = Tr.m_BlowOff + D; return At + Tr.m_BlowOff;
+            };
             if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
             const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
             const auto Par = S.view().m_Parent; thread_local xanimation::details::rigid_worlds W;
+            if (bBlow && Bl.m_Limb >= 2)            // (a kick: the same for its leg - thigh, calf, foot)
+            {
+                const auto Ro = Skel.getRoles(); int f = -1, k = 0; const auto Is = [&](int q, xanimation::bone_slot s) { return q >= 0 && Ro[std::size_t(q)] == std::uint8_t(s); };
+                for (int q = 0; q < int(Ro.size()) && f < 0; ++q) if (Is(q, xanimation::bone_slot::FOOT) && k++ == Bl.m_Limb - 2) f = q;
+                const int c2 = f, b2 = f >= 0 ? Par[std::size_t(f)] : -1, a2 = b2 >= 0 ? Par[std::size_t(b2)] : -1;
+                if (Is(b2, xanimation::bone_slot::CALF) && Is(a2, xanimation::bone_slot::THIGH))
+                {
+                    xanimation::details::Worlds(S.view(), m_AnimPose, W); const std::size_t a = std::size_t(a2), b = std::size_t(b2), c = std::size_t(c2);
+                    const auto Goal = Rot.ConjugateCopy() * (A.m_FightGoal - Pos) * (1.0f / Sc);
+                    {
+                        const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], BlowTo(W.m_P[c], Goal), W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.985f);
+                        const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
+                        m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
+                    }
+                }
+                return;
+            }
             for (int h = 0; h < Tr.m_ArmsRig.m_nArms; ++h)
             {
-                if (!(A.m_TravPath.m_C.m_Hands & (1u << h))) continue;
+                if (!(Hands & (1 << h))) continue;
                 const auto& Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; xanimation::details::Worlds(S.view(), m_AnimPose, W);
                 const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand);
-                const auto Goal = Rot.ConjugateCopy() * (A.m_TravHand[std::size_t(h)] - Pos) * (1.0f / Sc);
-                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + (Goal - W.m_P[c]) * w, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
+                const auto Goal = Rot.ConjugateCopy() * ((bBlow ? A.m_FightGoal : A.m_TravHand[std::size_t(h)]) - Pos) * (1.0f / Sc);
+                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * w, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
@@ -776,6 +808,7 @@ namespace xlionrender
             std::vector<int>                        m_LeanChain;
             float                                   m_LeanMax = 0; int m_LeanN = 0; std::vector<float> m_LeanSeen;
             std::uint32_t                           m_FlinchSerial = 0; float m_FlinchAge = 1e9f;      // KN3
+            xmath::fvec3                            m_BlowOff{ 0, 0, 0 }; std::uint32_t m_BlowSwitch = 0;      // (a blow's limb: how far it is pushed to its goal now)
             xanimation::balance_arms_state          m_Arms; xanimation::reflex_rig m_ArmsRig; const xskeleton::skeleton* m_pArmsSkel = nullptr; float m_ArmsPeakW = 0, m_ArmsPeakDeg = 0, m_ArmsPeakAdd = 0;      // v2 stage 2
             const xanimation::aim_space*            m_pAimSpace = nullptr; xanimation::look_at_chain m_AimPoseChain; xanimation::look_at_state m_AimSt; std::vector<float> m_AimMask; std::chrono::steady_clock::time_point m_AimT;     // aim poses
             float                                   m_AimOff = -1; xmath::fvec3 m_AimLine{ 0, 0, 0 };      // (how far the aim is off its target now, deg; -1: not aiming)

@@ -9,6 +9,7 @@
 #include "plugins/xlocomotion.plugin/source/xlocomotion_ref.h"
 #include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
 #include "dependencies/xAnimation/source/motion/xanimation_traversal.h"
+#include "dependencies/xAnimation/source/motion/xanimation_combat.h"
 #include "dependencies/xECSV2/src/xecs.h"
 #include "dependencies/xmath/source/xmath.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // pushed_body (PushOnContact's drill)
@@ -121,6 +122,17 @@ namespace xlionrender
         xanimation::traversal_path m_TravPath;
         std::array<xmath::fvec3, 2> m_TravHand{};   // where its planted hands belong, world (the poser holds them there)
         xmath::fvec3        m_TravFrom {0, 0, 0};   // where the drawn body was as it began, world
+        // COMBAT (motion/xanimation_combat.h): Locomotion.Action "Strike" hits the nearest other character with Combat on; the one hit answers the push
+        bool                m_bCombat = false, m_bKnockDown = false;
+        enum class fight : std::uint8_t { NONE, STRIKE, REACT, DOWN };
+        fight               m_Fight = fight::NONE;  // (runtime, all below)
+        bool                m_bStrikeAsk = false, m_bStruck = false;
+        int                 m_LastStrike = -1;
+        std::uint64_t       m_FightWith = 0;        // whom it strikes, or who struck it
+        xanimation::strike_path m_FightPath;
+        xmath::fvec3        m_FightGoal {0, 0, 0};  // where its fist belongs at the hit, world (the poser closes what the pose is short of)
+        float               m_FightYaw = 0;         // the drawn body's facing as it began, world, and
+        xmath::fvec3        m_FightFrom {0, 0, 0}, m_FightVel {0, 0, 0};      // where it was; its speed on the path now
         // ACTION CONTROL (motion/xanimation_action_control.h): an action commits, then opens to the next action and to the stick
         bool                m_bActionControl = false;
         float               m_ActionBuffer = 0.35f; // s an action asked during a commitment is remembered
@@ -310,6 +322,8 @@ namespace xlionrender
         , obj_member<"RootLagCap", &animation::m_RootLagCap, member_help<"FollowParent with RootLag: the farthest the body may be from its capsule, metres">>
         , obj_member<"ClipLead", &animation::m_ClipLead, member_help<"FollowParent with a Locomotion: the clip leads the travel. A start, stop or turn clip sets the character's speed as it was performed - it leans, then it moves - and the capsule follows it; a loop is led by the ask as before, at LeadAccel. The number is the budget: how far, in metres, the travel may fall behind what the player asked before the ask takes over. 0: off">>
         , obj_member<"ActionControl", &animation::m_bActionControl, member_help<"A Locomotion's Action (a roll, a jump, a strike) commits: it keeps its travel, and an action asked meanwhile waits. Then it opens: the next action may start, and the stick takes over when it asks for something else and the pose is near a walking one. Markers named Cancel and Exit in the clip say when (none: 60 % and 45 % of it). An action asked as +Name starts at once (a hit, the next piece of a chain). Off: an action plays to its end and a new one cuts in on any frame">>
+        , obj_member<"Combat", &animation::m_bCombat, member_help<"It can strike and be struck. The Locomotion's Action Strike takes the package's strike clip (marker Strike) that reaches the nearest other character with Combat on, and bends its way so that the fist or the foot lands on it; at that moment the other one plays the reaction (marker React) that goes the way it was pushed. Which limb hits, when and how hard, and which way a reaction goes, are measured from the clips">>
+        , obj_member<"KnockDown", &animation::m_bKnockDown, member_help<"Combat: the next blow it takes puts it on the ground (the game says when: its health is the game's). It stays down until another action is asked">>
         , obj_member<"ActionBuffer", &animation::m_ActionBuffer, member_help<"ActionControl: how long, in seconds, an action asked too early is remembered">>
         , obj_member<"LeadAccel", &animation::m_LeadAccel, member_help<"ClipLead: the most the travel speeds up or brakes, m/s^2 (a person: 3 to 5)">>
         , obj_member<"RootLagCatchUp", &animation::m_RootLagCatchUp, member_help<"FollowParent with RootLag: the gap closes at most this many times as fast as the capsule moves (no feet dragged to a capsule that stopped); 0: no limit">>
