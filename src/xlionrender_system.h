@@ -748,7 +748,12 @@ namespace xlionrender
                     const float Dt = pGame->m_Time.m_DeltaTime;
                     // (the capsule where it is DRAWN (W, smooth); the offset is world and is added where the body is posed and drawn - written into the
                     // child's local position it came back through the hierarchy and the fixed-step capsule: the body zigzagged, the feet skated 0.7 m/s)
-                    xmath::fquat Rp = xmath::fquat::fromIdentity(); const xmath::fvec3 Pc = W;
+                    xmath::fquat Rp = xmath::fquat::fromIdentity(); xmath::fvec3 Pc = W;
+                    // (W is where the hierarchy last put it: the frame BEFORE. Posed this frame where the capsule is now, the body rode along with every
+                    // fixed step for one frame and snapped back the next - 2 cm at a walk, 60 times a second, at any frame rate but the fixed step's
+                    // own, so no fixed-step test saw it (2026-12-22). A root capsule's drawn pose is known now: PropagateHierarchy's own two calls)
+                    if (!hasComponents<xecs::component::parent>(pParent->m_Value))
+                        (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
                     if (A.m_bRootOff)
                     {
@@ -1027,8 +1032,10 @@ namespace xlionrender
             // 1.8x quicker (a 180 in 0.48 s), while the capsule already goes (the root offset holds the body where it stands, up to 1.2 m); before, it walked off
             // warped up to 71 deg while the code spun it at 270 deg/s - the turn-around starts that crossed its legs
             xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false;
-            if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0 && pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f)
-            {
+            if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0
+                && (pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed < 0.3f || (A.m_ClipLead > 0 && !A.m_bTip && A.m_ClipVel.Length() < 0.3f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f)))
+            {   // (under ClipLead the body's own speed says it stands: a stop clip's tail stands still but its average speed is a walk's, and a start
+                // asked behind during it got no turn - the body spun 180 deg inside a forward run start, 2.5 g (2026-12-22))
                 xmath::fvec3 Mv(0, 0, 0); (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (A.m_FacePlan.m_bMayTipStart) Mv = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });     // (not with a Face asked: a lock-on backs up)
                 if (Mv.Length() > 0.3f) { const auto F = pT->m_Rotation.ConjugateCopy() * Mv; if (std::fabs(std::atan2(F.m_X, F.m_Z)) > 1.9199f) { TipAsk = Mv; bTipStart = true; } }
             }
