@@ -478,7 +478,7 @@ namespace xlionrender
                 // (the capsule held back by the world: the body does not go on into it)
                 auto Gap = A.m_FightFrom + A.m_FightPath.At(t, A.m_FightYaw, Root) - Capsule; Gap.m_Y = 0;
                 if (const float L = Gap.Length(), Mx = 0.45f * Sc; L > Mx) { const auto Back = Gap * ((L - Mx) / L); A.m_FightFrom = A.m_FightFrom - Back; Gap = Gap - Back; }
-                pLoco->m_Drive = A.m_FightVel + Gap * 10.0f; pLoco->m_DriveT = 0.1f;
+                pLoco->m_Drive = A.m_FightVel + Gap * 10.0f; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 4;       // (at the stick's 8 m/s^2 the capsule trailed a kick's lunge by 0.8 m and the blow fell short)
                 const float Turn = std::remainder(A.m_FightYaw + A.m_FightPath.TurnAt(t) + xanimation::RootTurnAt(*pPkg, c, t) - YawOf(), 6.2831853f);      // (without the clip's own turn a haymaker's body was 110 deg off its path)
                 if (static const bool bSay = xlionrender::Env("XLION_ANIM_FIGHT_DEBUG") != nullptr; bSay) std::printf("[AnimFight] 0x%llX clip %d t %.3f: clip's turn %.1f, path's %.1f, from %.1f, was %.1f, turned %.1f\n", (unsigned long long)Ent.m_Value, c, t, xanimation::RootTurnAt(*pPkg, c, t) * 57.29578f, A.m_FightPath.TurnAt(t) * 57.29578f, A.m_FightYaw * 57.29578f, YawOf() * 57.29578f, Turn * 57.29578f);
                 pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
@@ -547,7 +547,7 @@ namespace xlionrender
             auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(xlioncore::resources::GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value));
             auto* pSkel = pGeom ? static_cast<xskeleton::skeleton*>(xlioncore::resources::GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr; if (!pSkel) return;
             const auto& C = PairOf(*pPkg, *pSkel, Ask); if (!C.valid()) { A.m_PairAsk.clear(); return; }
-            float Best = 1e9f, BestPose = 0, OtherPose = 0; pair_call Call; xanimation::pair_path Mine; std::uint64_t Who = 0; float Near = 1e9f, Off = 0; int nFree = 0;
+            float Best = 1e9f, BestPose = 0, OtherPose = 0; pair_call Call; xanimation::pair_path Mine; std::uint64_t Who = 0; float Near = 1e9f, Off = 0, Walk = 1.6f; int nFree = 0; xmath::fvec3 WalkBy(0, 0, 0); float WalkYaw = 0;
             for (const auto& [Id, Q] : m_Pairables)
             {
                 if (Id == Ent.m_Value || !Q.m_bFree || Q.m_pPkg != pPkg || Now - Q.m_Seen > 0.25) continue; ++nFree;
@@ -557,10 +557,17 @@ namespace xlionrender
                     std::array<xanimation::pair_actor, 2> X; for (int k = 0; k < 2; ++k) { auto& Y = X[std::size_t(k)]; const bool bMe = k == Me; Y.m_Pos = bMe ? Body : Q.m_At; Y.m_Yaw = bMe ? YawOf() : Q.m_Yaw; Y.m_Root = Root(C.m_Clip[std::size_t(k)], T0); Y.m_Turn = xanimation::RootTurnAt(*pPkg, C.m_Clip[std::size_t(k)], T0); }
                     const auto P = xanimation::PlacePair(C, X, Sc); const float H = C.m_Meet - 0.1f - T0; float D = 0, Dy = 0, Tn = 0;
                     for (int k = 0; k < 2; ++k) { const auto& O = P.m_Off[std::size_t(k)]; D = std::max(D, std::hypot(O.m_X, O.m_Z) / Sc); Dy = std::max(Dy, std::fabs(O.m_Y) / Sc); Tn = std::max(Tn, std::fabs(P.m_YawOff[std::size_t(k)])); }
+                    if (T0 == 0 && Dy < 0.35f)      // (how far this one is from its place; the last steps are walked for it, below)
+                    { auto By = P.m_Off[std::size_t(1 - Me)] - P.m_Off[std::size_t(Me)]; By.m_Y = 0; if (const float M = By.Length() / Sc; M < Walk) { Walk = M; WalkBy = By; WalkYaw = YawOf() - P.m_YawOff[std::size_t(Me)]; } }
                     Near = std::min(Near, std::max(D, Dy)); if (D > std::min(0.25f, 1.5f * H) || Dy > 0.35f || Tn > 1.6f) continue;      // (a foot that stands is not dragged: from 0.64 m away the leg trailed 60 cm behind, then snapped)
                     const float Pa = std::max(0.0f, SwitchError(A, pPkg, pSkin, C.m_Clip[std::size_t(Me)], T0, false)), Pb = std::max(0.0f, SwitchError(Other, pPkg, pSkin, C.m_Clip[std::size_t(1 - Me)], T0, false));
                     if (const float Cost = D + Dy + 0.3f * Tn + Pa + Pb; Cost < Best) { Best = Cost; BestPose = Pa; OtherPose = Pb; Off = D; Who = Id; Mine.Begin(C, P, Me, T0, xmath::fvec3(0, 0, 0), Sc); Call.m_Path.Begin(C, P, 1 - Me, T0, xmath::fvec3(0, 0, 0), Sc); }
                 }
+            }
+            if (pLoco->m_bButtonAct && Walk < 1.6f)
+            {
+                const float M = std::max(1e-4f, WalkBy.Length());
+                pLoco->m_Steer = WalkBy * (std::min(1.2f * Sc, 3.0f * M) / M); pLoco->m_SteerFace = xmath::fvec3(std::sin(WalkYaw), 0, std::cos(WalkYaw)); pLoco->m_SteerT = 0.1f;
             }
             if (!Who) { A.m_PairNear = 1e9f; Say(nFree ? "waits, not in its place yet" : "waits, nobody is free", std::min(99.0f, Near)); return; }
             if (Off > 0.08f && Off < A.m_PairNear - 0.002f) { A.m_PairNear = Off; return; }      // (still getting nearer)
@@ -664,7 +671,7 @@ namespace xlionrender
             auto dV = A.m_ActTravel - A.m_ActVel; dV.m_Y = 0;
             const float Mx = A.m_LeadAccel * Sc * Dt, L = dV.Length();
             A.m_ActVel = A.m_ActVel + (L > Mx ? dV * (Mx / L) : dV);
-            pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f;
+            pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1;
         }
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
@@ -704,7 +711,7 @@ namespace xlionrender
             auto dV = Want - A.m_LeadVel; dV.m_Y = 0;
             const float Mx = A.m_LeadAccel * Sc * Dt, L = dV.Length();
             A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
-            pLoco->m_Drive = A.m_LeadVel; pLoco->m_DriveT = 0.1f;
+            pLoco->m_Drive = A.m_LeadVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1;
             A.m_Move = A.m_LeadVel; A.m_MoveAhead = Ask;                            // (the warp and the search: the body as it goes now, and where it is asked to go)
         }
 
