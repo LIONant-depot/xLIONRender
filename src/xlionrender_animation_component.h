@@ -104,6 +104,9 @@ namespace xlionrender
         xmath::fvec3        m_RootOff {0, 0, 0}, m_RootOffCap {0, 0, 0}; bool m_bRootOff = false;
         float               m_ClipLead = 0.0f;         // FollowParent: how far (m) the travel may fall behind the ask while a start or stop CLIP leads it; 0: off (the capsule leads)
         float               m_LeadAccel = 4.5f;        // (ClipLead: the most the travel speeds up or brakes, m/s2)
+        // SHOVE (balance step 1, plans/active_ragdoll_integration_2026-12-22.md): a push on the body, m/s in the world, taken once. A little: the hips sway over the planted
+        // feet and come back. More than the feet can hold: it is his real travel speed, braked as a person brakes, facing the way he did - so the ordinary search finds the steps
+        xmath::fvec3        m_Shove {0, 0, 0}; float m_ShoveT = 0, m_ShoveAge = 0; bool m_bShoveStep = false; xmath::fvec3 m_ShoveFace {0, 0, 1};
         xmath::fvec3        m_LeadVel {0, 0, 0}; float m_LeadDebt = 0, m_LeadIdle = 0, m_LeadStop = -1; bool m_bLeading = false;
         xmath::fvec3 m_VelCarry{0,0,0}; int m_VelClip = -1; std::uint32_t m_VelJumps = 0;      // (runtime: the body's speed carried over a change of clip, ClipLead)     // (runtime: the led velocity, world; how far behind the ask it is; how long it waited for a start)
         xmath::fvec3        m_RootCatchV {0, 0, 0};     // (runtime) the root offset's catch-up velocity, world: it changes at a person's acceleration (weight sensors 2026-12-21)
@@ -350,6 +353,7 @@ namespace xlionrender
         , obj_member<"KnockDown", &animation::m_bKnockDown, member_help<"Combat: the next blow it takes puts it on the ground (the game says when: its health is the game's). It stays down until another action is asked">>
         , obj_member<"Pairs", &animation::m_bPairs, member_help<"It takes part in scenes for two. The Locomotion's Action Pair:PullUp plays the package's clips PullUp_A and PullUp_B on this character and the nearest free one with Pairs on, each in the part that suits where it stands. Where the two stand to each other is measured from the clips' hands; both are led onto their places by the first touch, and hands that hold stay together">>
         , obj_member<"ActionBuffer", &animation::m_ActionBuffer, member_help<"ActionControl: how long, in seconds, an action asked too early is remembered">>
+        , obj_member<"Shove", &animation::m_Shove, member_flags<flags::DONT_SAVE>, member_help<"FollowParent with ClipLead: a push on the body now, m/s, world (a blow's impulse over the body's mass). A light one sways it over its feet; a stronger one makes it step to catch its balance. Taken once and set back to 0">>
         , obj_member<"LeadAccel", &animation::m_LeadAccel, member_help<"ClipLead: the most the travel speeds up or brakes, m/s^2 (a person: 3 to 5)">>
         , obj_member<"RootLagCatchUp", &animation::m_RootLagCatchUp, member_help<"FollowParent with RootLag: the gap closes at most this many times as fast as the capsule moves (no feet dragged to a capsule that stopped); 0: no limit">>
         , obj_member<"LookAhead", &animation::m_bLookAhead, member_help<"Look first, then move: when it is asked to go another way (a turn, a start toward a side) the head turns there first, the chest with it, then the hips and the feet - the body's turn eases in behind the head (the look-at chain, 70 deg either side). Off: the body turns as one piece. LookAtWeight above 0 wins">>
