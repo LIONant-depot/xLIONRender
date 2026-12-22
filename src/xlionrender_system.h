@@ -54,6 +54,7 @@
 #include "dependencies/xAnimation/source/motion/xanimation_distance_match.h"
 #include "dependencies/xAnimation/source/blend/xanimation_blend_space.h"
 #include "dependencies/xAnimation/source/physical/xanimation_get_up.h"
+#include "dependencies/xAnimation/source/physical/xanimation_firmness.h"
 #include "dependencies/xAnimation/source/motion/xanimation_reflex_pose.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // CastRayClosest (the feet's ground, K3)
 #include "dependencies/xstrtool/source/xstrtool.h"           // (a clip requested by name: its hash, as the compiler makes it)
@@ -154,6 +155,7 @@ namespace xlionrender
                 auto& P = m_Poser.m_Posed[Ent.m_Value];
                 m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, P.m_Worlds);
                 P.m_Local = *m_Poser.m_pAnimUsed; P.m_Update = m_Poser.m_Update; P.m_pSkel = pSkel;
+                m_Poser.ShowGive(Ent.m_Value, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
             });
             m_Poser.SweepPosed();
             // K3 sockets: each child with a Socket rides its parent character's bone, as posed just now (its Transform is relative to the parent:
@@ -404,6 +406,8 @@ namespace xlionrender
         struct fighter { double m_Seen = 0; xmath::fvec3 m_At{ 0, 0, 0 }; bool m_bDown = false; };
         struct blow { xmath::fvec3 m_Push{ 0, 0, 0 }; std::uint64_t m_From = 0; };
         std::unordered_map<std::uint64_t, fighter> m_Fighters; std::unordered_map<std::uint64_t, blow> m_Blows;
+        struct body_hit { xmath::fvec3 m_Point{ 0, 0, 0 }, m_Impulse{ 0, 0, 0 }; };
+        std::unordered_map<std::uint64_t, body_hit> m_BodyHits;     // the same blow for its body (Ragdoll/Yield): read by the Ragdoll system this same frame
         void Fight(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt, double Now) noexcept
         {
             using fight = animation::fight;
@@ -489,7 +493,13 @@ namespace xlionrender
                     const auto Limb = A.m_FightFrom + A.m_FightPath.At(C.m_Hit, A.m_FightYaw, Root) + Spin(C.m_At - (Root(C.m_Hit) - Root(A.m_FightPath.m_T0)), A.m_FightYaw + A.m_FightPath.m_Turn);
                     const float Off = It != m_Fighters.end() ? std::hypot(It->second.m_At.m_X - Limb.m_X, It->second.m_At.m_Z - Limb.m_Z) : 1e9f;
                     const bool bHit = Off < 0.35f * Sc; const auto Push = Spin(C.m_Vel, A.m_FightYaw + A.m_FightPath.m_Turn) * (0.25f * Sc);
-                    if (bHit) m_Blows[A.m_FightWith] = blow{ xmath::fvec3(Push.m_X, 0, Push.m_Z), Ent.m_Value };
+                    if (bHit)
+                    {
+                        m_Blows[A.m_FightWith] = blow{ xmath::fvec3(Push.m_X, 0, Push.m_Z), Ent.m_Value };
+                        // ponytail: 3.5 kg behind every limb (a punch's effective mass, 2-5 kg measured in boxers); per limb when a kick must weigh more
+                        const auto Vl = Spin(C.m_Vel, A.m_FightYaw + A.m_FightPath.m_Turn) * Sc; const float L = std::max(1e-3f, std::hypot(Vl.m_X, Vl.m_Z));
+                        m_BodyHits[A.m_FightWith] = body_hit{ xmath::fvec3(It->second.m_At.m_X - 0.1f * Sc * Vl.m_X / L, Limb.m_Y, It->second.m_At.m_Z - 0.1f * Sc * Vl.m_Z / L), Vl * (3.5f * Sc * Sc * Sc) };
+                    }
                     std::printf("[AnimCombat] entity 0x%llX %s: the limb %.0f cm from its middle, %.2f m up\n", (unsigned long long)Ent.m_Value, bHit ? "hits" : "misses", std::min(Off, 99.0f) * 100, C.m_At.m_Y); std::fflush(stdout);
                 }
             }
@@ -2122,6 +2132,45 @@ namespace xlionrender
         struct nerves { xanimation::nervous::drive_state m_Drives; xanimation::nervous::reflex m_Running = xanimation::nervous::reflex::NONE, m_RunningLimbs = xanimation::nervous::reflex::NONE; std::uint64_t m_Tick = 0; };
         std::unordered_map<std::uint64_t, nerves>                   m_Nerves;       // the nervous system of each character with a Ragdoll that reacts (its drives outlive an activation)
 
+        // YIELD (one target, one body; plans/active_ragdoll_integration_2026-12-22.md): the Animation makes the pose, layers, feet and all; a blow makes
+        // the body real for a moment, driven to that pose by a firmness per part; what its joints give is shown on the Animation (anim_poser::ShowGive).
+        // A firm part shows exactly the Animation, so there is no hand-over: when every part is firm again the body is simply dropped
+        std::unordered_map<std::uint64_t, xanimation::firmness> m_Firm; std::uint64_t m_BlowId = 0xB1000000ull;
+        void YieldToBlow( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, const animation& A, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game ) noexcept
+        {
+            auto* pAS = findSystem<animation_system>(); if (pAS == nullptr) return;
+            auto& Y = pAS->m_Poser.m_Yield[Ent.m_Value];
+            xmath::fvec3 Point(0, 0, 0), Impulse(0, 0, 0); std::uint64_t Id = 0;
+            if (const auto It = pAS->m_BodyHits.find(Ent.m_Value); It != pAS->m_BodyHits.end()) { Point = It->second.m_Point; Impulse = It->second.m_Impulse; Id = ++m_BlowId; pAS->m_BodyHits.erase(It); }
+            else if (R.m_HitEventId != 0 && R.m_HitEventId != R.m_LastHitId) { Point = R.m_HitPoint; Impulse = R.m_HitImpulse; Id = R.m_LastHitId = R.m_HitEventId; }
+            if (Y.m_Past.empty() || (R.m_pRuntime == nullptr && Id == 0)) return;
+            const float Fixed = Game.m_Time.m_FixedDeltaTime; std::vector<xanimation::rigid> W0, W1 = Y.m_Past.back().second; Y.At(Fixed, W0);
+            if (R.m_pRuntime == nullptr && !Activate(Ent, R, Skin, &A, T, pParent, Game, &W0, &W1)) return;
+            const auto& St = m_State[Ent.m_Value]; const auto& G = *St.m_pGraph; auto& F = m_Firm[Ent.m_Value]; R.m_bReaction = true;
+            F.Step(Game.m_Time.m_DeltaTime);
+            if (Id != 0)
+            {
+                std::vector<unsigned char> Held(G.m_Bodies.size(), 0);      // (the legs carry it: the animation has committed them)
+                for (const auto& L : St.m_pSD->m_Warp.m_Legs) for (int b = L.m_Foot; b >= 0 && b < int(G.m_BoneBody.size()); b = St.m_pSD->m_Parent[std::size_t(b)]) if (const int k = G.m_BoneBody[std::size_t(b)]; k > 0) Held[std::size_t(k)] = 1; else break;
+                const int Body = xlioncore::physics::HitRagdoll(getGameMgr(), *R.m_pRuntime, Id, Point, Impulse); const float Speed = Impulse.Length() / std::max(1.0f, St.m_Mass);
+                F.Blow(G, Body, Speed, Held);
+                std::printf("[Yield] entity 0x%llX: %.0f N s at %.2f m up, on body %d (bone %d): softness %.2f, firm again in %.2f s\n", (unsigned long long)Ent.m_Value, Impulse.Length(), Point.m_Y - St.m_E.m_P.m_Y, Body, Body < 0 ? -1 : G.m_Bodies[std::size_t(Body)].m_Bone
+                    , Body < 0 ? 0.0f : F.Soft(std::size_t(Body)), Body < 0 ? 0.0f : F.m_Parts[std::size_t(Body)].m_Back + F.m_P.m_Hold); std::fflush(stdout);
+            }
+            if (F.Firm())
+            {
+                xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr; R.m_bReaction = false; Y.m_Give.clear(); m_Firm.erase(Ent.m_Value);
+                std::printf("[Yield] entity 0x%llX: firm again, %.2f s\n", (unsigned long long)Ent.m_Value, Game.m_Time.m_Time); std::fflush(stdout); return;
+            }
+            std::vector<float> Tone(G.m_Joints.size()); for (std::size_t j = 0; j < Tone.size(); ++j) Tone[j] = F.Tone(std::size_t(G.m_Joints[j].m_BodyB));
+            xlioncore::physics::ragdoll_tracking P; P.m_Gain = R.m_Tracking; P.m_FeedForward = R.m_FeedForward; P.m_bSupported = true; P.m_JointTone = Tone;
+            (void)xlioncore::physics::TrackRagdoll(*R.m_pRuntime, W0, W1, Fixed, P);
+            std::vector<xmath::fquat> Give(G.m_Bodies.size()); const xmath::fquat None(0, 0, 0, 1);
+            Y.m_Give.assign(St.m_pSD->m_Parent.size(), None);
+            if (xlioncore::physics::RagdollGive(*R.m_pRuntime, Game.m_Time.m_FixedInterpolate, Give))
+                for (std::size_t i = 0; i < Give.size(); ++i) Y.m_Give[std::size_t(G.m_Bodies[i].m_Bone)] = xmath::fquat::SlerpAccurate(None, Give[i], F.Share(i)).NormalizeSafeCopy();
+        }
+
         void OnPreUpdate(void) noexcept
         {
             m_Impacts.resize(256);
@@ -2134,6 +2183,7 @@ namespace xlionrender
             auto& GameMgr = getGameMgr();
             const auto* pGame = xlioncore::game::From(GameMgr);
             if (pGame == nullptr) return;
+            if (R.m_bYield && !R.m_bActive && pAnim && R.m_Tracking > 0) { YieldToBlow(Ent, R, Skin, *pAnim, T, pParent, *pGame); return; }
             if (R.m_bGettingUp && !R.m_bActive && (pAnim == nullptr || !pAnim->m_bOneShot))      // (the get-up clip played out)
             {
                 R.m_bGettingUp = false;
@@ -2940,7 +2990,8 @@ namespace xlionrender
             std::printf("[ClipTrack] entity 0x%llX starts standing: clip %d (root %.2f m/s), the request builds up from rest\n", (unsigned long long)Ent.m_Value, Idle, Best); std::fflush(stdout);
         }
 
-        bool Activate( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, const animation* pAnim, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game ) noexcept
+        bool Activate( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, const animation* pAnim, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game
+                     , const std::vector<xanimation::rigid>* pFrom = nullptr, const std::vector<xanimation::rigid>* pTo = nullptr ) noexcept      // (pFrom, pTo: the poses a fixed step back and now, instead of sampling the clip)
         {
             using namespace xlioncore::resources;
             auto Fail = [&](const char* Why) { std::printf("[Ragdoll] entity 0x%llX not activated: %s\n", (unsigned long long)Ent.m_Value, Why); std::fflush(stdout); return false; };
@@ -2970,13 +3021,15 @@ namespace xlionrender
             const float Dt = Game.m_Time.m_FixedDeltaTime;
             std::vector<xanimation::rigid> W0, W1;
             float Scale = 1; const auto EW = WorldFrame(T, pParent, Scale);       // (a child (a player's Lilly on its capsule): its world pose)
-            if (!AnimatedWorlds(Skin, pAnim, EW, Scale, Dt, W0, W1)) return Fail("its skeleton is not loaded");
+            if (pFrom && pTo && pTo->size() == std::size_t(nB)) { W0 = *pFrom; W1 = *pTo; }
+            else if (!AnimatedWorlds(Skin, pAnim, EW, Scale, Dt, W0, W1)) return Fail("its skeleton is not loaded");
 
             xlioncore::physics::ragdoll_params Params;
             Params.m_Size = 2 * (pRag->m_Capsule.m_HalfSegment + pRag->m_Capsule.m_Radius) * Scale;
             if (Params.m_Size <= 0.01f) Params.m_Size = 1.7f;
             if (const char* p = xlionrender::Env("XLION_RAGDOLL_SUBSTEPS"); p && *p) Params.m_SubSteps = std::max(1, std::atoi(p));      // (a narrowing switch)
-            Params.m_bFollowAnimation = R.m_Tracking > 0 && R.m_bSupported && R.m_Controller.empty();     // (a balancing or learned body keeps the rest's joints it was tuned with)
+            Params.m_bFollowAnimation = pFrom != nullptr;     // (Yield; the others keep the rest's joints they were tuned with)
+            if (pFrom) Params.m_SubSteps = 8;
             std::string Note;
             R.m_pRuntime = xlioncore::physics::ActivateRagdoll(getGameMgr(), GE.m_G.m_Graph, GE.m_Rest, W0, W1, Dt, GE.m_G.m_Filter, Params, &Note);
             if (R.m_pRuntime == nullptr) return Fail("the game has no physics world");

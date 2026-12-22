@@ -24,6 +24,7 @@
 #include "xlionrender_scene_components.h"      // (the Animation component the pose reads)
 #include <array>
 #include <chrono>
+#include <deque>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -51,6 +52,38 @@ namespace xlionrender
         struct posed { std::uint32_t m_Update = 0; std::vector<xmath::fmat4> m_Worlds; xanimation::pose m_Local; const xskeleton::skeleton* m_pSkel = nullptr; };
         std::unordered_map<std::uint64_t, posed>        m_Posed;
         std::uint32_t                                   m_Update = 0;
+        // A body that yields (Ragdoll/Yield): the last animated poses (world rigid bone frames, what its body is driven to) and what its joints give
+        // now (per bone, on its local rotation; empty: nothing, the pose is the animation's). The Ragdoll system makes and drops the entries
+        struct yielding
+        {
+            std::deque<std::pair<double, std::vector<xanimation::rigid>>> m_Past; std::vector<xmath::fquat> m_Give;
+            // the pose Back seconds before the last one (between the two recorded around it)
+            void At(double Back, std::vector<xanimation::rigid>& Out) const
+            {
+                Out = m_Past.back().second; const double t = m_Past.back().first - Back;
+                for (std::size_t i = m_Past.size(); i-- > 1; )
+                {
+                    const auto& [ta, A] = m_Past[i - 1]; const auto& [tb, B] = m_Past[i];
+                    if (t < ta && i > 1) continue;
+                    const float u = tb > ta ? std::clamp(float((t - ta) / (tb - ta)), 0.0f, 1.0f) : 1.0f;
+                    if (A.size() == B.size()) for (std::size_t b = 0; b < A.size(); ++b) Out[b] = { A[b].m_P + (B[b].m_P - A[b].m_P) * u, xmath::fquat::SlerpAccurate(A[b].m_Q, B[b].m_Q, u).NormalizeSafeCopy() };
+                    return;
+                }
+            }
+        };
+        std::unordered_map<std::uint64_t, yielding>     m_Yield;
+        void ShowGive(std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, double Now, double Keep)
+        {
+            const auto It = m_Yield.find(Entity); if (It == m_Yield.end() || P.m_Worlds.empty()) return;
+            auto& Y = It->second; std::vector<xanimation::rigid> W(P.m_Worlds.size()); const auto Q = L2W.ExtractRotation().NormalizeSafeCopy();
+            for (std::size_t b = 0; b < W.size(); ++b) W[b] = { L2W * P.m_Worlds[b].ExtractPosition(), (Q * P.m_Worlds[b].ExtractRotation().NormalizeSafeCopy()).NormalizeSafeCopy() };
+            if (!Y.m_Past.empty() && (Now < Y.m_Past.back().first || Y.m_Past.back().second.size() != W.size())) Y.m_Past.clear();
+            if (!Y.m_Past.empty() && Now == Y.m_Past.back().first) Y.m_Past.back().second = std::move(W); else Y.m_Past.emplace_back(Now, std::move(W));
+            while (Y.m_Past.size() > 2 && Y.m_Past[1].first < Now - Keep) Y.m_Past.pop_front();
+            if (Y.m_Give.size() != std::size_t(P.m_Local.count())) return;
+            for (std::size_t b = 0; b < Y.m_Give.size(); ++b) P.m_Local.m_Rotation[b] = (P.m_Local.m_Rotation[b] * Y.m_Give[b]).NormalizeSafeCopy();
+            xanimation::ComputeBoneWorlds(m_AnimSkeleton[P.m_pSkel].view(), P.m_Local, P.m_Worlds);
+        }
         const posed* Posed(std::uint64_t Entity) const noexcept
         {
             const auto It = m_Posed.find(Entity);

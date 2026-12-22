@@ -469,6 +469,7 @@ namespace xlionrender
         bool                            m_bHitShapesFailed = false;
         float                           m_Tracking    = 0.0f;       // R1: > 0, the joints pull toward the Animation (the gain); 0, a limp ragdoll
         bool                            m_bSupported  = true;       // R1: tracking, the root body follows the Animation (held up)
+        bool                            m_bYield      = false;      // a blow softens the parts it lands on (xanimation::firmness), shown on the Animation; the rest is exactly the Animation. Active stays off
         float                           m_FeedForward = 0.3f;
         float                           m_Balance     = 0.0f;       // R2: unsupported tracking - the joints hold the body up from its feet (gravity feed-forward), times this
         bool                            m_bPhaseSync  = false;      // R135: the Animation's clock follows the body (speeds up / slows down to where the limbs are, back to normal speed)
@@ -514,6 +515,7 @@ namespace xlionrender
         , obj_member<"Active",  &ragdoll::m_bActive, member_help<"While the game runs: on, the bodies pose the character (they start at the animated pose, moving as it moved); off, the Animation does">>
         , obj_member<"Tracking", &ragdoll::m_Tracking, member_help<"While Active: 0, a limp ragdoll; above 0, every joint pulls toward the Animation as it plays on (the stiffness in units of the joint's own gravity load: 30 follows closely)">>
         , obj_member<"Supported", &ragdoll::m_bSupported, member_help<"While tracking: the hips follow the Animation (held up). Off: the body must hold itself up, and falls">>
+        , obj_member<"Yield", &ragdoll::m_bYield, member_help<"With Tracking above 0: a Hit, or a blow of another character's Combat, softens the body where it lands and it moves by physics there, then firms up again - a harder blow for longer. The rest of the body stays exactly on the Animation. Active stays off">>
         , obj_member<"FeedForward", &ragdoll::m_FeedForward, member_help<"While tracking: how hard the joints also follow the Animation's own speed (0: the spring alone, which lags)">>
         , obj_member<"Balance", &ragdoll::m_Balance, member_help<"While tracking unsupported: the joints carry the body's weight down to its feet (each holds what is above it, as muscles do), so it stands by itself. 1: the whole weight, 0: off">>
         , obj_member<"PhaseSync", &ragdoll::m_bPhaseSync, member_help<"While tracking: the Animation follows the body in time - it slows down when the limbs lag and speeds up when they lead (0.5 to 1.5 times), always pulled back to its normal speed">>
@@ -545,7 +547,7 @@ namespace xlionrender
             {
                 if (!bRead) return;
                 // (falling and down from the nervous system's percepts: a tracking ragdoll's - a limp one says Physical)
-                V = !O.m_bActive ? (O.m_bGettingUp ? "Getting up" : "Animated")
+                V = !O.m_bActive ? (O.m_bGettingUp ? "Getting up" : O.m_bReaction ? "Reacting" : "Animated")
                   : O.m_Tracking > 0 && O.m_NvDrop > 0.5f && O.m_NvFall < 0.15f ? "Down"
                   : O.m_Tracking > 0 && O.m_NvFall >= 0.3f ? "Falling"
                   : O.m_bReaction ? "Reacting" : "Physical";
