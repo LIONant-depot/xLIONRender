@@ -311,9 +311,30 @@ namespace xlionrender
                     break;
                 }
             }
+            if (m_pSpringAnim && pL2W && m_pSpringAnim->m_bTrav) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);      // (last: whatever moved the body, the hand stays on the edge)
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
+        }
+
+        // TRAVERSAL: the hands that lean on the edge stay where they lean (motion/xanimation_traversal.h); the retargeted clips let them creep 7-20 cm
+        void HoldHands(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W)
+        {
+            const float w = A.m_TravPath.Hold(A.m_Time); if (w <= 1e-3f || !A.m_TravPath.m_C.m_Hands) return;
+            auto& Tr = m_Tracks[Entity];
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
+            const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
+            const auto Par = S.view().m_Parent; thread_local xanimation::details::rigid_worlds W;
+            for (int h = 0; h < Tr.m_ArmsRig.m_nArms; ++h)
+            {
+                if (!(A.m_TravPath.m_C.m_Hands & (1u << h))) continue;
+                const auto& Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; xanimation::details::Worlds(S.view(), m_AnimPose, W);
+                const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand);
+                const auto Goal = Rot.ConjugateCopy() * (A.m_TravHand[std::size_t(h)] - Pos) * (1.0f / Sc);
+                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + (Goal - W.m_P[c]) * w, W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
+                const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
+                m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
+            }
         }
 
         // N1 (superset: KINEMATION's sway, Unreal's Spring Bone / AnimDynamics): the Animation's spring chain - SpringFrom and its first-child

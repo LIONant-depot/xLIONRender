@@ -8,6 +8,7 @@
 // it must not have (one copy of the core per Level: documentation of the ECS link gate). Registered with the others, in xlionrender_scene_components.h.
 #include "plugins/xlocomotion.plugin/source/xlocomotion_ref.h"
 #include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
+#include "dependencies/xAnimation/source/motion/xanimation_traversal.h"
 #include "dependencies/xECSV2/src/xecs.h"
 #include "dependencies/xmath/source/xmath.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // pushed_body (PushOnContact's drill)
@@ -114,6 +115,12 @@ namespace xlionrender
         bool                m_bRootToVelocity = false; // G0 (b): root motion is not applied to the entity but given as RootVelocity (world units/s) for a game's mover - a physics body driven by the animation
         xmath::fvec3        m_RootVelocity {0, 0, 0}; // (RootToVelocity: this update's root motion as a world velocity; not saved)
         std::string         m_LocoAction;           // (Locomotion: the action last asked, so it plays once; not saved)
+        // TRAVERSAL (motion/xanimation_traversal.h; runtime): Locomotion.Action "Traverse" looks for a ledge ahead and goes over or onto it
+        float               m_TravArm = 0;          // s left to find one
+        bool                m_bTrav = false;
+        xanimation::traversal_path m_TravPath;
+        std::array<xmath::fvec3, 2> m_TravHand{};   // where its planted hands belong, world (the poser holds them there)
+        xmath::fvec3        m_TravFrom {0, 0, 0};   // where the drawn body was as it began, world
         // ACTION CONTROL (motion/xanimation_action_control.h): an action commits, then opens to the next action and to the stick
         bool                m_bActionControl = false;
         float               m_ActionBuffer = 0.35f; // s an action asked during a commitment is remembered
@@ -121,6 +128,7 @@ namespace xlionrender
         std::string         m_ActWaitName;          // (runtime)
         std::uint32_t       m_ActSwitch = 0;        // (runtime: the clip change the travel below belongs to)
         xmath::fvec3        m_ActTravel {0, 0, 0}, m_ActVel {0, 0, 0};     // (runtime, world m/s: where the action goes, and the speed on the way to it)
+        float               m_AirHold = 0;          // (runtime: s an ended action has held its last pose in the air)
         bool                m_bActTravel = false;   // (runtime: the action holds the capsule)
         std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)
         // S1 (KINEMATION superset): an overlay slot - a second clip of the package played over the pose on a part of the body
