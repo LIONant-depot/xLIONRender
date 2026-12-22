@@ -85,6 +85,8 @@ namespace xlionrender
             static constexpr const char* Names[] = { "-", "request", "interaction", "turn", "return", "match", "get-up" };
             std::printf("[AnimSwitch] %s: clip %d at %.2f s -> clip %d at %.2f s, pose %s\n", Names[int(Why)], A.m_Clip, A.m_Time, Clip, Time, PoseErr >= 0 ? std::format("{:.1f} cm off", PoseErr * 100).c_str() : "not compared"); std::fflush(stdout);
         }
+        // (the same clip again - a roll out of a roll - is a new source for the blend too: the renderer knows one by its clip and the jump count)
+        if (Clip == A.m_Clip && Why != animation::switch_reason::MATCH) ++A.m_MatchJumps;
         A.m_Clip = Clip; A.m_Time = Time; A.m_LastSwitch = Why; ++A.m_nSwitches;
     }
 
@@ -281,6 +283,42 @@ namespace xlionrender
         //  - a loop is led by the ask;
         //  - both at LeadAccel at most, and never further behind the ask than ClipLead metres (the budget: past it the ask takes over).
         // Actions, turns in place, a jump and a wall (the capsule held back) give the control straight back
+        // (the clip's Cancel and Exit markers, else the defaults)
+        static xanimation::action_windows ActionWindowsOf(const xanim_package::anim_package& Pkg, int c) noexcept
+        {
+            if (c < 0 || c >= int(Pkg.getClips().size())) return {};
+            static const std::uint32_t Cancel = xstrtool::CRC32("Cancel"), Exit = xstrtool::CRC32("Exit");
+            const auto& C = Pkg.getClips()[std::size_t(c)]; float Tc = -1, Te = -1;
+            for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER) { if (E.m_NameHash == Cancel) Tc = E.m_Time; else if (E.m_NameHash == Exit) Te = E.m_Time; }
+            return xanimation::ActionWindows(C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f, Tc, Te);
+        }
+        // ACTION CONTROL: a committed action holds its own travel - the way it was asked, at its clip's own speed - whatever the stick does; let
+        // go in a roll, the capsule stopped and the body rolled on the spot. From its exit window on, a move that agrees steers again
+        void ActionTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
+        {
+            const bool bCan = A.m_bActionControl && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && A.m_bOneShot && !A.m_bTip && A.m_ReturnClip >= 0 && A.m_InteractPhase == 0 && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
+            if (!bCan) { A.m_bActTravel = false; return; }
+            const float Sc = std::max(1e-6f, pT->m_Scale.m_X);
+            const xmath::fvec3 Ask(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z);
+            if (!A.m_bActTravel || A.m_ActSwitch != A.m_nSwitches)
+            {
+                const float S = pPkg->getClips()[std::size_t(A.m_Clip)].m_Speed * Sc * A.m_Speed;
+                const bool  bPiece = A.m_bActTravel && S < 0.5f * Sc && A.m_LocoAction.size() && A.m_LocoAction.front() == '+';      // (a chain's piece with no travel of its own - an air loop - keeps the one before)
+                if (!bPiece)
+                {
+                    auto Dir = Ask.Length() > 0.3f ? Ask : V.Length() > 0.3f ? V : pT->m_Rotation * xmath::fvec3(0, 0, 1); Dir.m_Y = 0;
+                    A.m_ActTravel = S >= 0.5f * Sc && Dir.Length() > 1e-4f ? Dir * (S / Dir.Length()) : xmath::fvec3(0, 0, 0);
+                }
+                if (!A.m_bActTravel) A.m_ActVel = V;
+                A.m_bActTravel = true; A.m_ActSwitch = A.m_nSwitches;
+            }
+            if ((V - A.m_ActVel).Length() > 0.8f * Sc) A.m_ActVel = V;            // (held back by the world)
+            if (A.m_Time >= ActionWindowsOf(*pPkg, A.m_Clip).m_Exit && !xanimation::MoveDisagrees(A.m_ActTravel, Ask)) { A.m_ActVel = V; pLoco->m_DriveT = 0; return; }
+            auto dV = A.m_ActTravel - A.m_ActVel; dV.m_Y = 0;
+            const float Mx = A.m_LeadAccel * Sc * Dt, L = dV.Length();
+            A.m_ActVel = A.m_ActVel + (L > Mx ? dV * (Mx / L) : dV);
+            pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f;
+        }
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
             const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
@@ -635,7 +673,19 @@ namespace xlionrender
             {
                 A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true; A.m_Ask = A.m_Move;
                 if (pLoco->m_Action.empty()) A.m_LocoAction.clear();       // (an action asked once by the game: a one-shot by clip name; asked again after it was cleared)
-                else if (pLoco->m_Action != A.m_LocoAction) { A.m_LocoAction = pLoco->m_Action; A.m_ClipName = pLoco->m_Action; A.m_bOneShot = true; A.m_RequestHash = 0; }
+                const bool bAskAct = !pLoco->m_Action.empty() && pLoco->m_Action != A.m_LocoAction, bUrgentAct = !pLoco->m_Action.empty() && pLoco->m_Action.front() == '+';
+                if (bAskAct) { A.m_LocoAction = pLoco->m_Action; A.m_ActWaitName = pLoco->m_Action.substr(bUrgentAct ? 1 : 0); }
+                bool bPlayAct = bAskAct;
+                if (A.m_bActionControl)
+                {
+                    const bool bActing = A.m_bOneShot && !A.m_bTip && A.m_ReturnClip >= 0;
+                    auto Pm = xanimation::action_control_params{}; Pm.m_Buffer = A.m_ActionBuffer;
+                    const auto Vd = A.m_ActWait.Update(bAskAct, bAskAct && bUrgentAct, bActing, A.m_Time, ActionWindowsOf(*pPkg, A.m_Clip), pGame->m_Time.m_DeltaTime, Pm);
+                    bPlayAct = Vd == xanimation::action_verdict::PLAY;
+                    if (static const bool bLogW = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLogW && (bAskAct || bPlayAct || Vd == xanimation::action_verdict::DROP))
+                        std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
+                }
+                if (bPlayAct) { A.m_ClipName = A.m_ActWaitName; A.m_bOneShot = true; A.m_RequestHash = 0; }
                 // (the upper-body LAYER: the Overlay slot, asked by clip name - a one-shot from the spine up unless a bone or role is given)
                 if (pLoco->m_Layer.empty()) A.m_LocoLayer.clear();
                 else if (pLoco->m_Layer != A.m_LocoLayer && pPkg)
@@ -737,6 +787,7 @@ namespace xlionrender
                     A.m_MoveAhead = Ahead;
                 }
                 LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
+                ActionTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
                 A.m_CourseItem = -1;
                 (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { if (!L.m_Course.empty() && L.m_CourseT >= 0) A.m_CourseItem = L.m_CourseI; });
                 if (A.m_RootLag > 0 && !(xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) && pT && pGame->m_Time.m_DeltaTime > 0)
@@ -1115,7 +1166,19 @@ namespace xlionrender
                     A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false;      // (the mirror stays as the turn played: the matcher reads its last frame so)
                     return;
                 }
-                if (A.m_Time >= LengthNow || A.m_Time < 0)
+                // (ActionControl: the stick asks for something else, the exit window is open and the pose is near the locomotion's: it takes over here)
+                bool bExit = false;
+                if (A.m_bActTravel && pLoco && A.m_Time < LengthNow && A.m_ReturnClip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
+                    if (const auto W = ActionWindowsOf(*pPkg, A.m_Clip); A.m_Time >= W.m_Exit && xanimation::MoveDisagrees(A.m_ActTravel, A.m_Ask))
+                        if (auto* pGeomE = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
+                            if (auto* pSkelE = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomE->getSkeletonRef().m_Instance.m_Value)))
+                            {
+                                const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(A.m_ReturnClip)];
+                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelE, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, A.m_Time, PosesOf(*pPkg, *pSkelE, A.m_ReturnClip, A.m_bMirror), float(Cn.m_FPS), Cn.m_bLoop);
+                                bExit = xanimation::MayExit(A.m_Time, W, A.m_ActTravel, A.m_Ask, Ch.m_PoseError);
+                                if (static const bool bLogX = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLogX && bExit) std::printf("[AnimControl] the stick takes over: clip %d at %.2f of %.2f s, pose %.1f cm off\n", A.m_Clip, A.m_Time, LengthNow, Ch.m_PoseError * 100);
+                            }
+                if (A.m_Time >= LengthNow || A.m_Time < 0 || bExit)
                 {
                     const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
                     // (back to the matched locomotion, pose matched: the frame of the clip before whose pose, and where it heads, is nearest the

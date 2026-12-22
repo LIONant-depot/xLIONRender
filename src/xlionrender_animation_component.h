@@ -7,6 +7,7 @@
 // Skinned Mesh reflection reads the loaded resources of the core it is compiled against: in the editor that is an import of LIONCore.dll, which
 // it must not have (one copy of the core per Level: documentation of the ECS link gate). Registered with the others, in xlionrender_scene_components.h.
 #include "plugins/xlocomotion.plugin/source/xlocomotion_ref.h"
+#include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
 #include "dependencies/xECSV2/src/xecs.h"
 #include "dependencies/xmath/source/xmath.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // pushed_body (PushOnContact's drill)
@@ -113,6 +114,14 @@ namespace xlionrender
         bool                m_bRootToVelocity = false; // G0 (b): root motion is not applied to the entity but given as RootVelocity (world units/s) for a game's mover - a physics body driven by the animation
         xmath::fvec3        m_RootVelocity {0, 0, 0}; // (RootToVelocity: this update's root motion as a world velocity; not saved)
         std::string         m_LocoAction;           // (Locomotion: the action last asked, so it plays once; not saved)
+        // ACTION CONTROL (motion/xanimation_action_control.h): an action commits, then opens to the next action and to the stick
+        bool                m_bActionControl = false;
+        float               m_ActionBuffer = 0.35f; // s an action asked during a commitment is remembered
+        xanimation::action_buffer m_ActWait;        // (runtime: the action waiting, and for how long)
+        std::string         m_ActWaitName;          // (runtime)
+        std::uint32_t       m_ActSwitch = 0;        // (runtime: the clip change the travel below belongs to)
+        xmath::fvec3        m_ActTravel {0, 0, 0}, m_ActVel {0, 0, 0};     // (runtime, world m/s: where the action goes, and the speed on the way to it)
+        bool                m_bActTravel = false;   // (runtime: the action holds the capsule)
         std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)
         // S1 (KINEMATION superset): an overlay slot - a second clip of the package played over the pose on a part of the body
         int                 m_OverlayClip   = -1;     // -1: none (a playing overlay eases out)
@@ -291,6 +300,8 @@ namespace xlionrender
         , obj_member<"RootLag", &animation::m_RootLag, member_help<"FollowParent: the drawn body follows its clip's own motion and lags the capsule it follows, the gap closing with this half-life in seconds (R228: the capsule stays game-fast, the body absorbs the gap - a turn or a stop eases in the body while the capsule snaps). 0: the body sits on the capsule">>
         , obj_member<"RootLagCap", &animation::m_RootLagCap, member_help<"FollowParent with RootLag: the farthest the body may be from its capsule, metres">>
         , obj_member<"ClipLead", &animation::m_ClipLead, member_help<"FollowParent with a Locomotion: the clip leads the travel. A start, stop or turn clip sets the character's speed as it was performed - it leans, then it moves - and the capsule follows it; a loop is led by the ask as before, at LeadAccel. The number is the budget: how far, in metres, the travel may fall behind what the player asked before the ask takes over. 0: off">>
+        , obj_member<"ActionControl", &animation::m_bActionControl, member_help<"A Locomotion's Action (a roll, a jump, a strike) commits: it keeps its travel, and an action asked meanwhile waits. Then it opens: the next action may start, and the stick takes over when it asks for something else and the pose is near a walking one. Markers named Cancel and Exit in the clip say when (none: 60 % and 45 % of it). An action asked as +Name starts at once (a hit, the next piece of a chain). Off: an action plays to its end and a new one cuts in on any frame">>
+        , obj_member<"ActionBuffer", &animation::m_ActionBuffer, member_help<"ActionControl: how long, in seconds, an action asked too early is remembered">>
         , obj_member<"LeadAccel", &animation::m_LeadAccel, member_help<"ClipLead: the most the travel speeds up or brakes, m/s^2 (a person: 3 to 5)">>
         , obj_member<"RootLagCatchUp", &animation::m_RootLagCatchUp, member_help<"FollowParent with RootLag: the gap closes at most this many times as fast as the capsule moves (no feet dragged to a capsule that stopped); 0: no limit">>
         , obj_member<"LookAhead", &animation::m_bLookAhead, member_help<"Look first, then move: when it is asked to go another way (a turn, a start toward a side) the head turns there first, the chest with it, then the hips and the feet - the body's turn eases in behind the head (the look-at chain, 70 deg either side). Off: the body turns as one piece. LookAtWeight above 0 wins">>
