@@ -1690,8 +1690,9 @@ namespace xlionrender
                 static const float ER = [] { const char* e = xlionrender::Env("XLION_ANIM_ENTRYRATIO"); return e && *e ? float(std::atof(e)) : -1.0f; }();   // (E71: the entry check, R112)
                 if (ER >= 0) Pm.m_EntryRatio = ER;
             }
-            if (A.m_bLeading)
-            {   // (which way the speed is asked to go: the transitions that go the other way are no candidates)
+            if (A.m_bLeading || (A.m_bLeadHold && A.m_ClipLead > 0))
+            {   // (which way the speed is asked to go: the transitions that go the other way are no candidates. Also while the body waits for the head:
+                // the search runs then, and without this a start began with 0.2 s of a stop's tail - lock-on starts, 2026-12-22)
                 const float d = std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) - std::hypot(A.m_Move.m_X, A.m_Move.m_Z); Pm.m_bTrend = true; Pm.m_Trend = d > 0.2f ? 1 : d < -0.2f ? -1 : 0;
                 static const float s_StartBias = [] { const char* e = xlionrender::Env("XLION_ANIM_STARTBIAS"); return e && *e ? float(std::atof(e)) : 6.0f; }();
                 if (d > 0.2f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f) Pm.m_StartBias = s_StartBias;
