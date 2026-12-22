@@ -155,6 +155,14 @@ namespace xlionrender
                 auto& P = m_Poser.m_Posed[Ent.m_Value];
                 m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, P.m_Worlds);
                 P.m_Local = *m_Poser.m_pAnimUsed; P.m_Update = m_Poser.m_Update; P.m_pSkel = pSkel;
+                if (A.m_bFollowParent && A.m_bFootIK && pParent)
+                {   // (only next to something that does not move: a sphere round the chest, above what is stepped on)
+                    std::uint64_t Near[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), L2W.ExtractPosition() + xmath::fvec3(0, 1.3f * T.m_Scale.m_X, 0), xlioncore::physics::query_shape::Sphere(0.85f * T.m_Scale.m_X), Near, 8));
+                    const auto Fixed = [&](std::uint64_t E) { return E != Ent.m_Value && E != pParent->m_Value.m_Value && !hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }); };
+                    bool bNear = false; for (int i = 0; i < n; ++i) bNear = bNear || Fixed(Near[i]);
+                    m_Poser.KeepLimbsOut(*pSkel, Ent.m_Value, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& At, xmath::fvec3& N)
+                        { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D); At = H.m_Point; N = H.m_Normal; return H.m_bHit && Fixed(H.m_Entity); });
+                }
                 m_Poser.ShowGive(Ent.m_Value, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
             });
             m_Poser.SweepPosed();
@@ -408,6 +416,28 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, fighter> m_Fighters; std::unordered_map<std::uint64_t, blow> m_Blows;
         struct body_hit { xmath::fvec3 m_Point{ 0, 0, 0 }, m_Impulse{ 0, 0, 0 }; };
         std::unordered_map<std::uint64_t, body_hit> m_BodyHits;     // the same blow for its body (Ragdoll/Yield): read by the Ragdoll system this same frame
+        // The drawn body goes off its capsule (the root offset), and the capsule alone knew the walls: a run into one left the body up to RootLagCap inside
+        // it, and standing there it stayed (the gap closes only as fast as either moves; Tomas's picture 2026-12-22). So the body goes from its capsule
+        // to its place as a capsule would: it stops at what it meets and slides along it
+        // ponytail: 28 cm (the character's own capsule less 2 cm of touch); the collider's radius when characters come in other builds
+        void KeepOffWalls(animation& A, const xmath::fvec3& Capsule, const xecs::component::entity Self, float Sc, float Dt) noexcept
+        {
+            auto Go = A.m_RootOff; Go.m_Y = 0; if (Go.LengthSq() < 1e-6f) return;
+            const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Sc, 0), xmath::fvec3(0, 1.4f * Sc, 0), 0.28f * Sc);     // (from 0.47 m up: what is lower he steps on)
+            xmath::fvec3 At(0, 0, 0);
+            for (int k = 0; k < 3 && Go.LengthSq() > 1e-8f; ++k)
+            {
+                const auto H = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At, Shape, Go, Self.m_Value);
+                if (!H.m_bHit) { At = At + Go; break; }
+                At = At + Go * std::max(0.0f, H.m_Fraction); Go = Go * (1 - std::max(0.0f, H.m_Fraction));
+                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L);
+                if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
+            }
+            // (what it must come back: at once while it walks in, since that is no more than its own step; a wall it finds itself in, at 2 m/s)
+            auto Back = At - A.m_RootOff; Back.m_Y = 0; const float L = Back.Length(), Most = std::max(2.0f, A.m_ClipVel.Length()) * Sc * Dt;
+            if (L > Most) Back = Back * (Most / L);
+            A.m_RootOff = A.m_RootOff + Back;
+        }
         void Fight(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt, double Now) noexcept
         {
             using fight = animation::fight;
@@ -1216,6 +1246,7 @@ namespace xlionrender
                         if (const float L = A.m_RootOff.Length(), Cap = std::max(A.m_RootLagCap, A.m_TipCap); L > Cap) A.m_RootOff = A.m_RootOff * (Cap / L);
                         A.m_TipCap = A.m_bTipStart ? A.m_TipCap : std::min(A.m_TipCap, A.m_RootOff.Length());
                     }
+                    if (!A.m_bPair && !A.m_bTrav && A.m_Fight == animation::fight::NONE) KeepOffWalls(A, Pc, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt);
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
                 else if ((xlionrender::FeelOff() & xlioncore::game::feel_off_root_offset) && A.m_bRootOff && pGame && pGame->m_Time.m_DeltaTime > 0)

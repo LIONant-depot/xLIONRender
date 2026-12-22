@@ -84,6 +84,56 @@ namespace xlionrender
             for (std::size_t b = 0; b < Y.m_Give.size(); ++b) P.m_Local.m_Rotation[b] = (P.m_Local.m_Rotation[b] * Y.m_Give[b]).NormalizeSafeCopy();
             xanimation::ComputeBoneWorlds(m_AnimSkeleton[P.m_pSkel].view(), P.m_Local, P.m_Worlds);
         }
+        // LIMBS AND WALLS: an arm swings wider than the body's capsule and a running leg reaches ahead of it; next to a wall they went into it. From the middle of the body at each joint's
+        // height (a leg: at 0.5 m at least, what is lower he steps on) a ray to the joint says whether something stands between: then the hand and the
+        // elbow, the foot and the knee, go out along its normal, by the two-bone
+        // solver. Ray(from, reach, point, normal): false, nothing there. Out at 3 m/s at most, back in 0.1 s; bOn false (hands with a job): only back
+        struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; };
+        std::unordered_map<std::uint64_t, std::array<arm_keep, 4>> m_ArmKeep;      // (two arms, two legs)
+        template<typename T_RAY> void KeepLimbsOut(const xskeleton::skeleton& Skel, std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, bool bOn, T_RAY&& Ray)
+        {
+            auto It = m_ArmKeep.find(Entity); if (!bOn && It == m_ArmKeep.end()) return;
+            auto& S = m_AnimSkeleton[&Skel]; auto& Tr = m_Tracks[Entity]; const auto Par = S.view().m_Parent; const int Hips = S.m_Warp.m_Hips;
+            if (Hips < 0 || P.m_Local.count() != S.view().count()) return;
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
+            const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X), Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
+            thread_local xanimation::details::rigid_worlds W; bool bMoved = false, bLeft = false;
+            const auto ToW = [&](const xmath::fvec3& p) { return Pos + Rot * (p * Sc); };
+            for (int h = 0; h < 4; ++h)
+            {
+                const bool bLeg = h >= 2; xanimation::reflex_arm Arm; int Toe = -1;
+                if (!bLeg) { if (h < Tr.m_ArmsRig.m_nArms) Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; }
+                else if (std::size_t(h - 2) < S.m_Warp.m_Legs.size()) { const auto& L = S.m_Warp.m_Legs[std::size_t(h - 2)]; Arm = { L.m_Thigh, L.m_Calf, L.m_Foot }; for (int k = L.m_Foot + 1; k < int(Par.size()) && Toe < 0; ++k) if (Par[std::size_t(k)] == L.m_Foot) Toe = k; }
+                if (!Arm.valid()) continue;
+                xanimation::details::Worlds(S.view(), P.m_Local, W);
+                const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand); const auto Mid = ToW(W.m_P[std::size_t(Hips)]);
+                const auto Push = [&](xmath::fvec3 J, float Clear)
+                {
+                    if (bLeg) J.m_Y = std::max(J.m_Y, Pos.m_Y + 0.5f * Sc);
+                    xmath::fvec3 O(Mid.m_X, J.m_Y, Mid.m_Z), D = J - O, At, N; const float L = D.Length(); if (L < 1e-3f) return xmath::fvec3(0, 0, 0);
+                    if (!Ray(O, D * ((L + Clear) / L), At, N)) return xmath::fvec3(0, 0, 0);
+                    N.m_Y = 0; const float Ln = N.Length(); if (Ln < 0.3f) return xmath::fvec3(0, 0, 0); N = N * (1 / Ln);
+                    return N * std::clamp((At - J).Dot(N) + Clear, 0.0f, 0.6f * Sc);
+                };
+                arm_keep Want;
+                if (bOn)
+                {
+                    const auto E = ToW(W.m_P[b]), H = ToW(W.m_P[c]); const auto Tip = Toe >= 0 ? ToW(W.m_P[std::size_t(Toe)]) : H + (H - E) * (0.13f * Sc / std::max(1e-3f, (H - E).Length()));
+                    const auto P0 = Push(H, 0.06f * Sc), P1 = Push(Tip, 0.07f * Sc); Want.m_Hand = P0.LengthSq() > P1.LengthSq() ? P0 : P1; Want.m_Elbow = Push(E, 0.07f * Sc);
+                }
+                if (It == m_ArmKeep.end()) { if (Want.m_Hand.LengthSq() + Want.m_Elbow.LengthSq() <= 0) continue; It = m_ArmKeep.emplace(Entity, std::array<arm_keep, 4>{}).first; }
+                auto& K = It->second[std::size_t(h)];
+                const auto Ease = [&](xmath::fvec3& V, const xmath::fvec3& To) { auto D = To - V; const float L = D.Length(); if (To.LengthSq() >= V.LengthSq()) { if (L > 3 * Sc * Dt) D = D * (3 * Sc * Dt / L); } else D = D * (1 - std::exp(-Dt / 0.1f)); V = V + D; };
+                Ease(K.m_Hand, Want.m_Hand); Ease(K.m_Elbow, Want.m_Elbow);
+                if (K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() < 1e-6f) { K = {}; continue; }
+                bLeft = bMoved = true; const auto ToM = [&](const xmath::fvec3& v) { return Rot.ConjugateCopy() * v * (1 / Sc); };
+                const auto R = xanimation::SolveTwoBonePole(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + ToM(K.m_Hand), W.m_P[b] + ToM(K.m_Elbow));
+                const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
+                P.m_Local.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); P.m_Local.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); P.m_Local.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
+            }
+            if (bMoved) xanimation::ComputeBoneWorlds(S.view(), P.m_Local, P.m_Worlds);
+            if (!bLeft && It != m_ArmKeep.end()) m_ArmKeep.erase(It);
+        }
         const posed* Posed(std::uint64_t Entity) const noexcept
         {
             const auto It = m_Posed.find(Entity);
