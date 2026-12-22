@@ -317,9 +317,30 @@ namespace xlionrender
                                     xanimation::details::Worlds(S.view(), Tr.m_InPre, Wa); xanimation::details::Worlds(S.view(), Tr.m_InPost, Wb);
                                     for (; nOff < S.m_Warp.m_Legs.size() && nOff < BlendOff.size(); ++nOff) { const int f = S.m_Warp.m_Legs[nOff].m_Foot; BlendOff[nOff] = Wb.m_P[f] - Wa.m_P[f]; }
                                 }
+                                // (THE STANCE: standing, nothing asked, in a clip that is not itself a stand (a stop, a turn's end): the feet go to where the package's
+                                // idle has them - the looped clip whose root moves least, as rest is found elsewhere)
+                                std::array<xmath::fvec3, 8> Stance{}; std::size_t nStance = 0;
+                                if (const auto* pA = m_pSpringAnim; pA && pA->m_bMatching && !pA->m_bOneShot && !pA->m_bTip && !pA->m_bTrav && !pA->m_bPair && pA->m_Fight == animation::fight::NONE
+                                    && pA->m_Move.LengthSq() < 0.01f && pA->m_Ask.LengthSq() < 0.01f && Tr.m_Lock.m_YawRate < 0.3f && S.m_Warp.m_Legs.size() <= Stance.size())
+                                {
+                                    const auto Clips = pPkg->getClips(); const auto Still = [&](int c) { return Clips[std::size_t(c)].m_bLoop ? xanimation::ClipVelocity(*pPkg, c).Length() : 1e9f; };
+                                    if (Tr.m_pStancePkg != pPkg)
+                                    {
+                                        Tr.m_pStancePkg = pPkg; Tr.m_StanceClip = -1; float Best = 0.05f;
+                                        for (int c = 0; c < int(Clips.size()); ++c) if (const float V = Still(c); V < Best - 1e-3f) { Best = V; Tr.m_StanceClip = c; }
+                                        for (int m = 0; m < 2 && Tr.m_StanceClip >= 0; ++m)
+                                        {
+                                            thread_local xanimation::pose Ps; thread_local xanimation::details::rigid_worlds Ws;
+                                            if (!xanimation::SampleClip(S, *pPkg, Tr.m_StanceClip, 0, m == 1, Ps, m_AnimScratch)) { Tr.m_StanceClip = -1; break; }
+                                            xanimation::details::Worlds(S.view(), Ps, Ws);
+                                            for (std::size_t l = 0; l < S.m_Warp.m_Legs.size(); ++l) Tr.m_Stance[std::size_t(m)][l] = Ws.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)];
+                                        }
+                                    }
+                                    if (Tr.m_StanceClip >= 0 && Still(iClip) > 0.05f) { Stance = Tr.m_Stance[bMirror ? 1 : 0]; nStance = S.m_Warp.m_Legs.size(); }
+                                }
                                 const int nStepsBefore = Tr.m_Lock.m_nSteps, nUncrossBefore = Tr.m_Lock.m_nUncross;
                                 xanimation::LockFeet(S.view(), S.m_Warp, m_AnimPose, pLockL2W->ExtractPosition(), pLockL2W->ExtractRotation().NormalizeSafeCopy(), pLockL2W->ExtractScale(), S.m_FootHeights, Dt, Tr.m_Lock, LockPm
-                                                    , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff));
+                                                    , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff), std::span<const xmath::fvec3>(Stance.data(), nStance));
                                 if (Tr.m_Lock.m_nSteps != nStepsBefore) { char Why[96] = ""; if (Tr.m_Lock.m_nUncross != nUncrossBefore) std::snprintf(Why, sizeof(Why), " (uncross: %.2f from the pose, %.2f past the other foot)", Tr.m_Lock.m_UncrossErr, Tr.m_Lock.m_UncrossPast);
                                     std::printf("[AnimSteps] entity %llu: step %d%s%c", (unsigned long long)Entity, Tr.m_Lock.m_nSteps, Why, 10); std::fflush(stdout); }
                             }
@@ -880,6 +901,7 @@ namespace xlionrender
             xanimation::pose                        m_Cur, m_Prev;
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;
+            const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
