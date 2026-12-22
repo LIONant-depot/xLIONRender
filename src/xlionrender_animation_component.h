@@ -181,6 +181,7 @@ namespace xlionrender
         // S2 (superset: KINEMATION's aim-at and look modifier): the look-at from angles (a stick, a mouse) and/or onto another bone (a hand's gun)
         bool                m_bLookAngles = false;
         float               m_LookYaw = 0, m_LookPitch = 0;       // deg, from the body's facing (+ toward its right... +X), + up
+        float               m_AimPoses = 0;                       // 0..1: the aim is made with the package's aim poses (clips marked "Aim")
         std::string         m_AimBone;                            // empty: the head
         xmath::fvec3        m_AimAxis{ 0, 0, 1 };                 // the aimed axis in the aim bone's own frame
         // S3 (superset: KINEMATION's copy/modify bone, Unreal's Copy Bone / Transform Bone): a bone that follows another, and an offset a game drives
@@ -327,6 +328,7 @@ namespace xlionrender
             , obj_member<"Angles", &animation::m_bLookAngles, member_help<"The look-at aims by Yaw and Pitch (from the body's facing, as a stick or a mouse gives them) instead of the LookAt point; LookAtWeight still sets how much">>
             , obj_member<"Yaw", &animation::m_LookYaw, member_help<"Degrees about up from the body's facing (toward its +X side positive)">>
             , obj_member<"Pitch", &animation::m_LookPitch, member_help<"Degrees, up positive">>
+            , obj_member<"Poses", &animation::m_AimPoses, member_help<"0 to 1: aim with the package's aim poses, the clips with an Aim marker (left, centre and right by up, centre and down), over whatever the legs do. What each one aims at is measured, not typed in. The target and its weight are LookAt's">>
             , obj_member<"Bone", &animation::m_AimBone, member_help<"The bone that points at the target (a hand holding a gun, a torch): the spine turns it there. Empty: the head (the head, neck and spine turn)">>
             , obj_member<"Axis", &animation::m_AimAxis, member_help<"The direction that points, in the Bone's own frame (a gun's barrel)">>
             >

@@ -7,6 +7,7 @@
 // did not pose (no update ran, a preview). Moved verbatim from xlionrender_scene_renderer.h; only the clock is new (m_GameDt).
 #include "dependencies/xAnimation/source/xanimation.h"
 #include "dependencies/xAnimation/source/blend/xanimation_overlay.h"
+#include "dependencies/xAnimation/source/motion/xanimation_aim_space.h"
 #include "dependencies/xAnimation/source/motion/xanimation_springs.h"
 #include "dependencies/xAnimation/source/motion/xanimation_lean.h"
 #include "dependencies/xAnimation/source/motion/xanimation_reflex_pose.h"
@@ -246,6 +247,7 @@ namespace xlionrender
                             if (m_pSpringAnim && pL2W) ApplyArms(Skel, S, Entity, *m_pSpringAnim, *pL2W);       // (v2 stage 2: balance arms, after the spine moved)
                     break;
                 case fixup::AIM:
+                            if (bClip && pL2W && m_pSpringAnim && ApplyAimPoses(Skel, S, *pPkg, Entity, *m_pSpringAnim, *pL2W, LookAt, LookAtWeight)) break;
                             if (bClip && pL2W && S.m_LookAt.valid())  // look-at: after the feet (the chain is above the hips), toward a world point in the entity's frame
                             {
                                 auto& Tr = m_Tracks[Entity];
@@ -315,6 +317,67 @@ namespace xlionrender
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
+        }
+
+        // AIM POSES (motion/xanimation_aim_space.h): the package's clips marked "Aim", measured once. The set makes the upper body, held in the
+        // character's frame (the hips sway under it, the aim does not); the spine closes what is left to the target. Eased by the look-at's own state
+        std::unordered_map<const void*, xanimation::aim_space> m_AimSpaces;
+        const xanimation::aim_space& AimSpaceOf(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg)
+        {
+            if (const auto It = m_AimSpaces.find(&Pkg); It != m_AimSpaces.end()) return It->second;
+            auto& Out = m_AimSpaces[&Pkg]; const auto Ro = Skel.getRoles(); std::vector<int> Hands, Clips; std::vector<xanimation::pose> Poses;
+            for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::HAND)) Hands.push_back(b);
+            static const std::uint32_t Aim = xstrtool::CRC32("Aim");
+            for (int c = 0; c < int(Pkg.getClips().size()); ++c)
+                for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == Aim)
+                { xanimation::pose P; if (xanimation::SampleClip(S, Pkg, c, 0, false, P, m_AnimScratch)) { Clips.push_back(c); Poses.push_back(P); } break; }
+            if (Poses.size() >= 2 && S.m_LookAt.valid()) Out = xanimation::MeasureAimSpace(S.view(), Clips, Poses, Hands, S.m_LookAt.m_Head, S.m_LookAt.m_Forward);
+            for (const auto& A : Out.m_Poses) std::printf("[AnimAim] pose clip %d: %.0f deg to the side, %.0f up%s%c", A.m_Clip, A.m_Yaw * 57.29578f, A.m_Pitch * 57.29578f, &A - Out.m_Poses.data() == Out.m_Middle ? " (the middle: ahead)" : "", 10);
+            if (Clips.size()) { std::printf("[AnimAim] %zu aim poses, bone %d aims: %s%c", Out.m_Poses.size(), Out.m_Bone, Out.m_bLook ? "the head (no hand is held out): a look, added to what the body does" : "a hand, held out: the poses replace the upper body", 10); std::fflush(stdout); }
+            return Out;
+        }
+        bool ApplyAimPoses(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W, const xmath::fvec3& Target, float Weight)
+        {
+            auto& Tr = m_Tracks[Entity]; Tr.m_AimOff = -1;
+            if (A.m_AimPoses <= 0 && Tr.m_AimSt.m_W <= 1e-3f) return false;
+            const auto& Sp = AimSpaceOf(Skel, S, Pkg); if (!Sp.valid()) return false;
+            if (Tr.m_pAimSpace != &Sp)
+            {
+                Tr.m_pAimSpace = &Sp; Tr.m_AimSt = {}; Tr.m_AimPoseChain = xanimation::FindAimChain(S.view(), Skel.getRoles(), S.m_LookAt, S.m_Rest, Sp.m_Bone, Sp.m_Axis);
+                if (Sp.m_bLook) { const auto Aim = Tr.m_AimPoseChain.m_Aim; Tr.m_AimPoseChain = S.m_LookAt; Tr.m_AimPoseChain.m_Aim = Aim; }      // (the neck and head share what is left)
+                xanimation::mask_rules M; if (Tr.m_AimPoseChain.valid()) M.m_Entries.push_back({ Tr.m_AimPoseChain.m_Bones.front(), 1.0f, true, Sp.m_bLook ? 0 : 3 });
+                if (Sp.m_bLook) { const auto Ro = Skel.getRoles(); for (int b = 0; b < int(Ro.size()); ++b) if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::CLAVICLE) || (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::UPPERARM))) M.m_Entries.push_back({ b, 0.0f, true, 0 }); }
+                Tr.m_AimMask = xanimation::FlattenMask(S.view(), M);
+            }
+            if (!Tr.m_AimPoseChain.valid()) return false;
+            const auto Now = std::chrono::steady_clock::now(); const float Dt = Tr.m_AimT.time_since_epoch().count() ? Elapsed(Tr.m_AimT, Now) : 1.0f / 60; Tr.m_AimT = Now;
+            float W = Weight * std::clamp(A.m_AimPoses, 0.0f, 1.0f);
+            if (W > 0)
+            {   // (a target gone behind is let go of, from 30 to 60 deg past the set's side - held at the edge, the character walked away twisted)
+                auto To = L2W.InverseSRT() * Target; const float y = A.m_bLookAngles ? A.m_LookYaw * 0.017453293f : xanimation::details::AimAngles(To, S.m_LookAt.m_Forward).first;
+                W *= std::clamp(1.0f - ((y > 0 ? y - Sp.m_MaxYaw : Sp.m_MinYaw - y) - 0.52f) / 0.52f, 0.0f, 1.0f);
+            }
+            if (W <= 0 && Tr.m_AimSt.m_W <= 1e-3f) return false;
+            if (Tr.m_AimSt.m_W <= 1e-3f) { Tr.m_AimSt = {}; Tr.m_AimSt.m_bInit = true; }      // (it starts from straight ahead, at no weight)
+            thread_local xanimation::layer_sample L; thread_local xanimation::pose P;
+            if (Tr.m_AimSt.m_W > 1e-3f && xanimation::AimPose(Sp, Tr.m_AimSt.m_Yaw, Tr.m_AimSt.m_Pitch, [&](int c, xanimation::pose& O) { return xanimation::SampleClip(S, Pkg, c, 0, false, O, m_AnimScratch); }, P))
+            {
+                L.m_Pose = P; L.m_Coverage.assign(std::size_t(P.count()), xanimation::CHANNEL_ROTATION); L.m_Influence.clear();
+                xanimation::layer_apply Ap; Ap.m_Weight = Tr.m_AimSt.m_W; Ap.m_Mask = Tr.m_AimMask; Ap.m_Space = xanimation::rotation_space::SKELETON_MODEL; Ap.m_Parents = S.view().m_Parent;
+                thread_local xanimation::layer_sample Ref;
+                if (Sp.m_bLook && xanimation::SampleClip(S, Pkg, Sp.m_Poses[std::size_t(Sp.m_Middle)].m_Clip, 0, false, Ref.m_Pose, m_AnimScratch))
+                { Ref.m_Coverage = L.m_Coverage; Ap.m_Mode = xanimation::layer_mode::ADDITIVE; Ap.m_pReference = &Ref; }
+                xanimation::ApplyLayer(m_AnimPose, L, Ap);
+            }
+            xanimation::look_at_params Pm; Pm.m_MaxYaw = std::max(-Sp.m_MinYaw, Sp.m_MaxYaw); Pm.m_MaxUp = std::clamp(Sp.m_MaxPitch, 0.0f, 1.45f); Pm.m_MaxDown = std::clamp(-Sp.m_MinPitch, 0.0f, 1.45f);      // (short of straight up: there the side has no meaning)
+            Pm.m_bFollow = true; const auto Goal = L2W.InverseSRT() * Target;
+            if (A.m_bLookAngles) xanimation::LookAtAngles(S.view(), Tr.m_AimPoseChain, m_AnimPose, A.m_LookYaw * 0.017453293f, A.m_LookPitch * 0.017453293f, W, Dt, Tr.m_AimSt, Pm);
+            else                 xanimation::LookAt(S.view(), Tr.m_AimPoseChain, m_AnimPose, Goal, W, Dt, Tr.m_AimSt, Pm);
+            thread_local xanimation::details::rigid_worlds Wo; xanimation::details::Worlds(S.view(), m_AnimPose, Wo);
+            const std::size_t h = std::size_t(Sp.m_Bone); const auto Line = Wo.m_R[h] * Sp.m_Axis;
+            if (!A.m_bLookAngles && W > 0) Tr.m_AimOff = std::acos(std::clamp(Line.Dot((Goal - Wo.m_P[h]).NormalizeSafeCopy()), -1.0f, 1.0f)) * 57.29578f;
+            Tr.m_AimLine = L2W.ExtractRotation() * Line;
+            return true;
         }
 
         // TRAVERSAL: the hands that lean on the edge stay where they lean (motion/xanimation_traversal.h); the retargeted clips let them creep 7-20 cm
@@ -714,6 +777,8 @@ namespace xlionrender
             float                                   m_LeanMax = 0; int m_LeanN = 0; std::vector<float> m_LeanSeen;
             std::uint32_t                           m_FlinchSerial = 0; float m_FlinchAge = 1e9f;      // KN3
             xanimation::balance_arms_state          m_Arms; xanimation::reflex_rig m_ArmsRig; const xskeleton::skeleton* m_pArmsSkel = nullptr; float m_ArmsPeakW = 0, m_ArmsPeakDeg = 0, m_ArmsPeakAdd = 0;      // v2 stage 2
+            const xanimation::aim_space*            m_pAimSpace = nullptr; xanimation::look_at_chain m_AimPoseChain; xanimation::look_at_state m_AimSt; std::vector<float> m_AimMask; std::chrono::steady_clock::time_point m_AimT;     // aim poses
+            float                                   m_AimOff = -1; xmath::fvec3 m_AimLine{ 0, 0, 0 };      // (how far the aim is off its target now, deg; -1: not aiming)
             std::string                             m_AimBone; xmath::fvec3 m_AimAxis{ 0, 0, 0 };     // S2: the aim chain for this bone and axis (rebuilt when they change)
             xanimation::look_at_chain               m_AimChain;
             int                                     m_AimN = 0; float m_AimErr = 0;

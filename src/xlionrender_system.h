@@ -1403,8 +1403,8 @@ namespace xlionrender
                     xanimation::matching_clip Mc;
                     Mc.m_Fps = float(std::max<int>(1, C.m_FPS)); Mc.m_Length = float(C.m_nFrames) / Mc.m_Fps; Mc.m_bLoop = C.m_bLoop;
                     {   // (a clip with a "NoMatch" marker is an action, played on request - a kick, a dive - never a matching candidate: no entries)
-                        static const std::uint32_t NoMatch = xstrtool::CRC32("NoMatch"), Traverse = xstrtool::CRC32("Traverse");      // (a "Traverse" clip is one too: Traversals)
-                        for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && (E.m_NameHash == NoMatch || E.m_NameHash == Traverse)) Mc.m_Length = 0;
+                        static const std::uint32_t NoMatch = xstrtool::CRC32("NoMatch"), Traverse = xstrtool::CRC32("Traverse"), Aim = xstrtool::CRC32("Aim");      // (a "Traverse" clip is one too: Traversals; an "Aim" pose)
+                        for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && (E.m_NameHash == NoMatch || E.m_NameHash == Traverse || E.m_NameHash == Aim)) Mc.m_Length = 0;
                         // (an "OpenEnd" marker: a start - it ends in motion, matching_clip::m_bOpenEnd)
                         static const std::uint32_t OpenEnd = xstrtool::CRC32("OpenEnd");
                         for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == OpenEnd && !C.m_bLoop) { Mc.m_bOpenEnd = true; Mc.m_Tail = 0.15f; }

@@ -690,6 +690,7 @@ namespace xlionrender
                 }
                 std::fprintf(&F, "],\"inr\":[%d,%.3f]", int(Tk.m_In.m_bActive), Tk.m_In.m_Elapsed);
                 if (Tk.m_Ov.m_bActive) std::fprintf(&F, ",\"ov\":[%d,%.3f,%.3f]", Tk.m_OvClip, Tk.m_Ov.m_Weight, Tk.m_Ov.m_Time);     // (the upper-body layer: its clip, weight and time)
+                if (Tk.m_AimSt.m_W > 1e-3f && A.m_AimPoses > 0) std::fprintf(&F, ",\"aim\":[%.2f,%.3f,%.1f,%.1f,%.4f,%.4f,%.4f]", Tk.m_AimOff, Tk.m_AimSt.m_W, Tk.m_AimSt.m_Yaw * 57.29578f, Tk.m_AimSt.m_Pitch * 57.29578f, Tk.m_AimLine.m_X, Tk.m_AimLine.m_Y, Tk.m_AimLine.m_Z);     // (aim poses: deg off the target, weight, the eased angles, the hand's line, world)
             }
             std::fprintf(&F, ",\"ask\":[%.3f,%.3f],\"fo\":%u", A.m_Ask.m_X, A.m_Ask.m_Z, xlionrender::FeelOff());      // (the game's asked move: the input the body answers - feelcheck)
             std::fprintf(&F, ",\"face\":[%.3f,%.3f],\"ctd\":%.3f,\"fm\":%d,\"sw\":[%d,%u]", A.m_Face.m_X, A.m_Face.m_Z, A.m_ClipTurnDt * 57.29578f, int(A.m_FacePlan.m_Mode), int(A.m_LastSwitch), A.m_nSwitches);     // (the facing asked, world; the clip's root turn this frame, deg: animcheck's turn sensors)
