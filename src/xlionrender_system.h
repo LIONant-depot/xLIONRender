@@ -1284,10 +1284,11 @@ namespace xlionrender
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bRootOff)
                     {
+                        const bool bTipLeft = std::exchange(A.m_bTipLeft, false);
                         auto CapD = Pc - A.m_RootOffCap; CapD.m_Y = 0;
                         // (the body: as its clip walks, warped - the eased warp turns it later than the capsule; standing: nothing)
                         auto Body = (Rp * (pT->m_Rotation * A.m_ClipVel)) * Dt; Body.m_Y = 0;     // (Move's units: world)
-                        if (A.m_bTip && A.m_bTipTravel) { Body = A.m_LeadVel * Dt; Body.m_Y = 0; }      // (a turn-around at a run: the speed the capsule was given, the clip's own; not the capsule's move - it goes in fixed steps, and the hips jumped 5 cm over a planted foot at each)
+                        if ((A.m_bTip && A.m_bTipTravel) || (bTipLeft && A.m_bLeading)) { Body = A.m_LeadVel * Dt; Body.m_Y = 0; }      // (a turn-around at a run: the speed the capsule was given, the clip's own; not the capsule's move - it goes in fixed steps, and the hips jumped 5 cm over a planted foot at each)
                         if (CapD.Length() > 0.5f || Body.Length() > 0.5f) Body = CapD;      // (a teleport, a jump: no offset from it)
                         A.m_RootOff = A.m_RootOff + Body - CapD;
                         const auto Want = A.m_RootOff * (1.0f - std::exp(-0.69314718f * Dt / A.m_RootLag));
@@ -1706,10 +1707,13 @@ namespace xlionrender
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
             {
                 if (A.m_bTip && !A.m_bTipStart && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) > 0.3f) A.m_Time = LengthNow;     // (a turn in place gives way to a move asked)
-                if (A.m_bTipStart && A.m_bMatching && A.m_Time >= LengthNow)
+                // (a turn-around at a run ends moving, and past its last frame there is no pose: held to its length its legs stood still for 3 frames and the
+                // body for 1, then the run snapped in - a 10 cm jump of a shin, 2026-12-24. It ends just before its last frame; a turn on the spot ends standing)
+                const float TipEnd = [&] { const auto& Ct = pPkg->getClips()[std::size_t(std::clamp(A.m_Clip, 0, int(pPkg->getClips().size()) - 1))]; return A.m_bTipTravel && Ct.m_FPS > 0 && Ct.m_nFrames > 2 ? LengthNow - 1.0f / float(Ct.m_FPS) - 2e-3f : LengthNow; }();
+                if (A.m_bTipStart && A.m_bMatching && A.m_Time >= TipEnd)
                 {   // (a turn into a start hands straight to the matcher from its last frame: back to the idle first, then the matcher's start the
                     // next frame, was two new sources in two frames - a 28 cm pop on 51 of 51 such starts, R2ts)
-                    A.m_Time = LengthNow; A.m_ReturnClip = -1; A.m_bOneShot = false; A.m_bFinished = true; A.m_MatchSince = 1e9f;
+                    A.m_bTipLeft = A.m_bTipTravel; A.m_Time = TipEnd; A.m_ReturnClip = -1; A.m_bOneShot = false; A.m_bFinished = true; A.m_MatchSince = 1e9f;
                     A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; A.m_bTipTravel = false;      // (the mirror stays as the turn played: the matcher reads its last frame so)
                     return;
                 }
