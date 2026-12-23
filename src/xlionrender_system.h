@@ -2342,26 +2342,56 @@ namespace xlionrender
             }
             xlioncore::physics::ragdoll_stats Q; xlioncore::physics::RagdollStats(*R.m_pRuntime, Q);
             D.m_Still = Q.m_MaxSpeed < 0.35f || D.m_T > 4 ? D.m_Still + Dt : 0;
-            if (D.m_Still < 0.5f || !S.m_LookAt.valid() || (R.m_GetUpFaceDown.empty() && R.m_GetUpFaceUp.empty())) return;
+            if (D.m_Still < 0.5f || !S.m_LookAt.valid() || (R.m_GetUps.empty() && R.m_GetUpFaceDown.empty() && R.m_GetUpFaceUp.empty())) return;
             // up again
             using namespace xlioncore::resources; const int Hd = S.m_LookAt.m_Head;
             xanimation::details::rigid_worlds Wr; xanimation::details::Worlds(S.view(), S.m_Rest, Wr);
             const auto Front = Now[std::size_t(Hb)].m_Q * (Wr.m_R[std::size_t(Hb)].ConjugateCopy() * S.m_LookAt.m_Forward); const bool bFace = xanimation::IsFaceDown(Front);
-            const auto& Name = (bFace && !R.m_GetUpFaceDown.empty()) || R.m_GetUpFaceUp.empty() ? R.m_GetUpFaceDown : R.m_GetUpFaceUp;
+            std::string Name = (bFace && !R.m_GetUpFaceDown.empty()) || R.m_GetUpFaceUp.empty() ? R.m_GetUpFaceDown : R.m_GetUpFaceUp; float Start = 0;
             auto* pPkg = A.m_Package.empty() ? nullptr : static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, A.m_Package.m_Instance.m_Value));
-            const int iClip = pPkg ? pPkg->findClipIndex(xstrtool::CRC32(Name)) : -1; xanimation::pose P0, Scratch;
-            if (iClip < 0 || !xanimation::SampleClip(S, *pPkg, iClip, 0.0f, false, P0, Scratch)) { std::printf("[Fall] entity 0x%llX: no clip '%s' in its Animation's package: it stays down\n", (unsigned long long)Ent.m_Value, Name.c_str()); std::fflush(stdout); D.m_Still = -1e9f; return; }
+            xanimation::pose P0, Scratch; float Es = 1; auto E = WorldFrame(T, pParent, Es);
+            // how a pose of a clip lies on him, over the bones of his body
+            std::vector<xmath::fvec3> Lies, Pose; for (const auto& Bd : G.m_Bodies) { auto p = (Now[std::size_t(Bd.m_Bone)].m_P - xmath::fvec3(Now[std::size_t(Hb)].m_P.m_X, E.m_P.m_Y, Now[std::size_t(Hb)].m_P.m_Z)) * (1.0f / Es); Lies.push_back(p); }
+            const auto Fit = [&](int iC, float Time, bool bMir, float& HipsY) -> xanimation::get_up_fit
+            {
+                if (!xanimation::SampleClip(S, *pPkg, iC, Time, bMir, P0, Scratch)) return {};
+                xanimation::details::rigid_worlds Wp; xanimation::details::Worlds(S.view(), P0, Wp); const auto H = Wp.m_P[std::size_t(Hb)]; HipsY = H.m_Y; Pose.clear();
+                for (const auto& Bd : G.m_Bodies) Pose.push_back(Wp.m_P[std::size_t(Bd.m_Bone)] - xmath::fvec3(H.m_X, 0, H.m_Z)); return xanimation::FitGetUp(Lies, Pose);
+            };
+            float Off = 0, RuleOff = -1; bool bMirror = false; if (pPkg && !R.m_GetUps.empty())
+            {   // every clip named, ten moments a second while it still lies. Of the moments of one clip that fit as well as its best (1 cm), the last: lying there longer adds nothing
+                // Each as it is and mirrored: he lies on his left as well as on his right
+                if (const int iR = Name.empty() ? -1 : pPkg->findClipIndex(xstrtool::CRC32(Name)); iR >= 0) { float Hy = 0; RuleOff = Fit(iR, 0, false, Hy).m_Error; }
+                float Best = 1e9f; const float Lying = 0.35f * Wr.m_P[std::size_t(Hb)].m_Y;
+                for (std::size_t a = 0; a < R.m_GetUps.size();)
+                {
+                    const auto e = std::min(R.m_GetUps.find('|', a), R.m_GetUps.size()); const auto One = R.m_GetUps.substr(a, e - a); a = e + 1;
+                    const int iC = pPkg->findClipIndex(xstrtool::CRC32(One)); if (iC < 0) { std::printf("[Fall] entity 0x%llX: no get-up '%s' in its Animation's package\n", (unsigned long long)Ent.m_Value, One.c_str()); continue; }
+                    const auto& Cl = pPkg->getClips()[std::size_t(iC)]; const float Len = Cl.m_FPS > 0 ? float(Cl.m_nFrames) / float(Cl.m_FPS) : 0;
+                    for (const bool bMir : { false, true })
+                    {
+                        float Mine = 1e9f, At = 0; std::vector<float> Err;
+                        for (float t = 0; t < Len; t += 0.1f) { float Hy = 0; const auto F = Fit(iC, t, bMir, Hy); if (Hy > Lying) break; Err.push_back(F.m_Error); Mine = std::min(Mine, F.m_Error); }
+                        for (std::size_t k = 0; k < Err.size(); ++k) if (Err[k] <= Mine + 0.01f) At = 0.1f * float(k);
+                        if (!Err.empty() && Mine < Best) { Best = Mine; Name = One; Start = std::max(At, 1e-4f); bMirror = bMir; }
+                    }
+                }
+            }
+            const int iClip = pPkg ? pPkg->findClipIndex(xstrtool::CRC32(Name)) : -1;
+            float Hy = 0; if (const auto F = iClip >= 0 ? Fit(iClip, Start, bMirror, Hy) : xanimation::get_up_fit{}; iClip >= 0) Off = F.m_Error;
+            if (iClip < 0 || !xanimation::SampleClip(S, *pPkg, iClip, Start, bMirror, P0, Scratch)) { std::printf("[Fall] entity 0x%llX: no clip '%s' in its Animation's package: it stays down\n", (unsigned long long)Ent.m_Value, Name.c_str()); std::fflush(stdout); D.m_Still = -1e9f; return; }
             xanimation::details::rigid_worlds Wc; xanimation::details::Worlds(S.view(), P0, Wc);
-            const float Yaw = xanimation::GetUpYaw(Now[std::size_t(Hd)].m_P - Now[std::size_t(Hb)].m_P, Wc.m_P[std::size_t(Hd)] - Wc.m_P[std::size_t(Hb)]);
-            float Es = 1; auto E = WorldFrame(T, pParent, Es); const xmath::fquat Face(0, std::sin(0.5f * Yaw), 0, std::cos(0.5f * Yaw));
+            const float Yaw = R.m_GetUps.empty() ? xanimation::GetUpYaw(Now[std::size_t(Hd)].m_P - Now[std::size_t(Hb)].m_P, Wc.m_P[std::size_t(Hd)] - Wc.m_P[std::size_t(Hb)]) : Fit(iClip, Start, bMirror, Hy).m_Yaw;
+            const xmath::fquat Face(0, std::sin(0.5f * Yaw), 0, std::cos(0.5f * Yaw));
             // (about up, all of them. The turn goes in with the clip's first pose, by the Animation system: this frame's pose is made already, and was drawn once swung round by it)
             A.m_UpTurn = (T.m_Rotation * E.m_Q.ConjugateCopy() * Face).NormalizeSafeCopy(); A.m_bUpTurn = true; E.m_Q = Face;
-            std::printf("[Fall] entity 0x%llX: down %.1f s, face %s, gets up by '%s' (clip %d), turned %.0f deg; the hips %.2f m from the capsule, %.2f m up, the clip's %.2f\n", (unsigned long long)Ent.m_Value, D.m_T, bFace ? "down" : "up", Name.c_str(), iClip, Yaw * 57.29578f
+            std::printf("[Fall] entity 0x%llX: down %.1f s, face %s, gets up by '%s' (clip %d)%s from %.2f s, %.1f cm off%s, turned %.0f deg; the hips %.2f m from the capsule, %.2f m up, the clip's %.2f\n", (unsigned long long)Ent.m_Value, D.m_T, bFace ? "down" : "up", Name.c_str(), iClip, bMirror ? " mirrored" : "", Start, 100 * Off, RuleOff >= 0 ? std::format(" (the front or back one: {:.1f})", 100 * RuleOff).c_str() : "", Yaw * 57.29578f
                 , std::hypot(A.m_DownAt.m_X - E.m_P.m_X, A.m_DownAt.m_Z - E.m_P.m_Z), A.m_DownAt.m_Y - E.m_P.m_Y, Wc.m_P[std::size_t(Hb)].m_Y * Es); std::fflush(stdout);
             std::vector<xanimation::rigid> Wa(Target.size()); std::vector<float> Sc(Target.size()); xanimation::RigidBoneWorlds(S.view(), P0, E, Es, Wa, Sc); m_P1 = P0;
             HandOverToAnimation(Ent, R, Skin, T, pParent, Wa, &E, 0.6f);
             xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr; R.m_bReaction = false; R.m_bGettingUp = true; Y.m_Down.clear(); Y.m_Past.clear(); m_Falls.erase(Ent.m_Value);
-            A.m_bDown = false; A.m_DownAt = A.m_RootOff = A.m_RootCatchV = A.m_LeadVel = xmath::fvec3(0, 0, 0); A.m_ClipName = Name; A.m_RequestHash = 0; A.m_bOneShot = true; A.m_bPlaying = true;
+            A.m_bDown = false; A.m_DownAt = A.m_RootOff = A.m_RootCatchV = A.m_LeadVel = xmath::fvec3(0, 0, 0); A.m_ClipName = Name; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = true; A.m_bPlaying = true;
+            if (!R.m_GetUps.empty()) { auto& Rs = m_Recover[Ent.m_Value]; if (!Rs.m_bRestore) { Rs.m_SpeedWas = A.m_Speed; Rs.m_bMirrorWas = A.m_bMirror; Rs.m_bRestore = true; } A.m_bMirror = bMirror; }      // (given back once he is up)
         }
         static float WorldFrameY( const xlioncore::transform& T, const xecs::component::parent* pParent ) noexcept { float S = 1; return WorldFrame(T, pParent, S).m_P.m_Y; }
         // Nobody falls on their face with the arms at their sides: while a shoulder comes down, its hand goes to where that shoulder will meet the ground, firm
