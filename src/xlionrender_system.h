@@ -1621,17 +1621,23 @@ namespace xlionrender
                         }
                         return Sum;
                     };
-                    int Best = -1; bool bMir = false; float BestT0 = 0, BestTurn = 0, BestAsk = Err, BestCost = 1e9f;
+                    int Best = -1; bool bMir = false, bBestSetsOff = false; float BestT0 = 0, BestTurn = 0, BestAsk = Err, BestCost = 1e9f;
                     for (int c = 0; c < int(pPkg->getClips().size()); ++c)
                     {
                         const auto& Cc = pPkg->getClips()[std::size_t(c)];
-                        if (Cc.m_bLoop || Cc.m_FPS <= 0 || Cc.m_nFrames <= 0 || (!bTipTravel && Cc.m_Speed >= 0.5f) || Cc.m_RootMotionMode == xanim_package::root_motion_mode::NONE) continue;
+                        if (Cc.m_bLoop || Cc.m_FPS <= 0 || Cc.m_nFrames <= 0 || (!bTipTravel && !bTipStart && Cc.m_Speed >= 0.5f) || Cc.m_RootMotionMode == xanim_package::root_motion_mode::NONE) continue;
                         const float Tt = xanimation::RootTurnAt(*pPkg, c, float(Cc.m_nFrames) / float(Cc.m_FPS)) - xanimation::RootTurnAt(*pPkg, c, 0.0f);
                         if (std::fabs(Tt) < 1.0f) continue;
+                        bool bSetsOff = false; float Gait = 0;        // (a START THAT TURNS: from rest it turns while it already goes, and leaves the way it then faces)
                         {   // (how far it goes before it comes back)
                             const float Lc = float(Cc.m_nFrames) / float(Cc.m_FPS); float Out = 0; const auto R0 = xanimation::RootMotionAt(*pPkg, c, 0.0f);
                             for (float t = 0; t <= Lc; t += 0.1f) { const auto Dr = xanimation::RootMotionAt(*pPkg, c, t) - R0; Out = std::max(Out, std::hypot(Dr.m_X, Dr.m_Z)); }
-                            if ((Out > 0.6f) != bTipTravel) continue;
+                            if (!bTipTravel && bTipStart && Out > 0.6f && A.m_ClipLead > 0)      // (also while the body waits for the head: it does not lead yet)
+                            {
+                                const auto In = xanimation::RootMotionAt(*pPkg, c, 0.1f) - R0, Ve = xanimation::ClipVelocityAt(*pPkg, c, std::max(0.0f, Lc - 0.3f), 0.1f); const float Le = std::hypot(Ve.m_X, Ve.m_Z);
+                                bSetsOff = std::hypot(In.m_X, In.m_Z) < 0.08f && Le > 0.5f && Ve.m_Z > 0.8f * Le; Gait = Le * pT->m_Scale.m_X; if (static const bool s_bSet = xlionrender::Env("XLION_TURN_FIT") != nullptr; s_bSet) std::printf("[TurnSet] clip %d: %.3f m in 0.1 s, leaves at %.2f %.2f, turns %.0f, pose %.2f: %s%c", c, std::hypot(In.m_X, In.m_Z), Ve.m_X, Ve.m_Z, Tt * 57.29578f, SwitchError(A, pPkg, pSkin, c, 0, false), bSetsOff ? "a start that turns" : "no", 10);
+                            }
+                            if ((Out > 0.6f) != bTipTravel && !bSetsOff) continue;
                             if (bTipTravel)     // (it comes in running and leaves back the way it came: not a start that turns)
                             {
                                 const auto In = xanimation::RootMotionAt(*pPkg, c, 0.1f) - R0, Back = xanimation::RootMotionAt(*pPkg, c, Lc) - xanimation::RootMotionAt(*pPkg, c, Lc - 0.1f);
@@ -1650,8 +1656,8 @@ namespace xlionrender
                             {
                                 const float Sc = Ea / Te;
                                 if (std::fabs(Ea) > 3.7f || Sc < 0.6f || Sc > 1.5f) continue;
-                                const float Cost = std::fabs(Ea - Te) + (m ? 0.05f : 0.0f) + Fit;     // (the clip as authored when both fit)
-                                if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; BestT0 = T0; BestTurn = Te; BestAsk = Ea; }
+                                const float Cost = std::fabs(Ea - Te) + (m ? 0.05f : 0.0f) + Fit + (bSetsOff ? 0.3f * std::fabs(Gait - TipAsk.Length()) - 1.0f : 0.0f);     // (the clip as authored when both fit)
+                                if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; bBestSetsOff = bSetsOff; BestT0 = T0; BestTurn = Te; BestAsk = Ea; }
                             }
                           }
                         }
@@ -1664,9 +1670,9 @@ namespace xlionrender
                         // and the blend took the difference, 0.9 rad in one frame, for a speed of 200-340 rad/s and threw a leg, 2026-12-22)
                         if (A.m_SpaceB >= 0) { A.m_RetSpaceB = A.m_SpaceB; A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; A.m_SpaceB = -1; }
                         A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; Switch(Ent, A, animation::switch_reason::TURN, Best, BestT0, SwitchError(A, pPkg, pSkin, Best, BestT0, bMir)); A.m_bOneShot = true; A.m_bPlaying = true;
-                        A.m_bTip = true; A.m_TipScale = BestAsk / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_bTipTravel = bTipTravel; A.m_TipRate = 1.0f;
+                        A.m_bTip = true; A.m_TipScale = BestAsk / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_bTipTravel = bTipTravel || bBestSetsOff; A.m_TipRate = 1.0f;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
-                        if (bLog) std::printf(bTipTravel ? "[AnimTurn] turn-around at a run: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
+                        if (bLog) std::printf(bBestSetsOff ? "[AnimTurn] a start that turns: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipTravel ? "[AnimTurn] turn-around at a run: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
                     }
                 }
             }
@@ -1710,10 +1716,19 @@ namespace xlionrender
                 // (a turn-around at a run ends moving, and past its last frame there is no pose: held to its length its legs stood still for 3 frames and the
                 // body for 1, then the run snapped in - a 10 cm jump of a shin, 2026-12-24. It ends just before its last frame; a turn on the spot ends standing)
                 const float TipEnd = [&] { const auto& Ct = pPkg->getClips()[std::size_t(std::clamp(A.m_Clip, 0, int(pPkg->getClips().size()) - 1))]; return A.m_bTipTravel && Ct.m_FPS > 0 && Ct.m_nFrames > 2 ? LengthNow - 1.0f / float(Ct.m_FPS) - 2e-3f : LengthNow; }();
-                if (A.m_bTipStart && A.m_bMatching && A.m_Time >= TipEnd)
+                // (and it is left as soon as it has turned, not at its last frame: the rest of the clip is running, which the matcher may keep or leave for what fits
+                // better. Played to its end it had nothing to go to - poses 13 to 42 cm off - and it ran on at 3.8 m/s for 2 s after the stick was let go. The stick
+                // let go: with less than a quarter turn left)
+                const bool bTurned = [&]
+                {
+                    if (!A.m_bTipStart || !A.m_bMatching || !A.m_bTipTravel || A.m_Time >= TipEnd) return false;
+                    const float Left = std::fabs(xanimation::RootTurnAt(*pPkg, A.m_Clip, LengthNow) - xanimation::RootTurnAt(*pPkg, A.m_Clip, A.m_Time));
+                    return Left < 0.1745f || (Left < 1.5708f && pLoco && std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) < 0.1f);
+                }();
+                if (A.m_bTipStart && A.m_bMatching && (bTurned || A.m_Time >= TipEnd))
                 {   // (a turn into a start hands straight to the matcher from its last frame: back to the idle first, then the matcher's start the
                     // next frame, was two new sources in two frames - a 28 cm pop on 51 of 51 such starts, R2ts)
-                    A.m_bTipLeft = A.m_bTipTravel; A.m_Time = TipEnd; A.m_ReturnClip = -1; A.m_bOneShot = false; A.m_bFinished = true; A.m_MatchSince = 1e9f;
+                    A.m_bTipLeft = A.m_bTipTravel; if (!bTurned) A.m_Time = TipEnd; A.m_ReturnClip = -1; A.m_bOneShot = false; A.m_bFinished = true; A.m_MatchSince = 1e9f;
                     A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; A.m_bTipTravel = false;      // (the mirror stays as the turn played: the matcher reads its last frame so)
                     return;
                 }
