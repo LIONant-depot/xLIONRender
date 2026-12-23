@@ -1892,6 +1892,7 @@ namespace xlionrender
                     Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, false, P, Scr); };
                     if (C.m_RootMotionMode != xanim_package::root_motion_mode::NONE) Mc.m_Root = [pPkg = &Pkg, c](float t) { return xanimation::RootMotionAt(*pPkg, c, t); };      // (none: the trajectory from the hips)
                     Mc.m_Turn = [pPkg = &Pkg, c](float t) { return xanimation::RootTurnAt(*pPkg, c, t); };
+                    xanimation::MeasureUse(Mc);
                     if (Mc.m_bOpenEnd) { xanimation::StraightenClip(Mc); xanimation::MeasureTrend(Mc); }
                     M.m_Clips.push_back(std::move(Mc));
                 }
@@ -2019,6 +2020,8 @@ namespace xlionrender
                 static const float s_StartBias = [] { const char* e = xlionrender::Env("XLION_ANIM_STARTBIAS"); return e && *e ? float(std::atof(e)) : 6.0f; }();
                 if (d > 0.2f && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 0.3f) Pm.m_StartBias = s_StartBias;
                 static const int s_Commit = [] { const char* e = xlionrender::Env("XLION_ANIM_COMMIT"); return e && *e ? std::atoi(e) : 2; }();      // (0 off, 1 commit, 2 commit and stops preferred)
+                static const bool s_Situation = [] { const char* e = xlionrender::Env("XLION_ANIM_SITUATION"); return !e || *e != '0'; }();      // (0: every clip a candidate, as before 2026-12-24)
+                Pm.m_bSituation = s_Situation; Pm.m_AskSpeed = std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z);
                 Pm.m_bCommit = s_Commit > 0; if (s_Commit > 0) Pm.m_SpeedNow = std::hypot(WishNow.m_X, WishNow.m_Z);
                 if (s_Commit > 1 && d < -0.2f && std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) < 0.05f) Pm.m_StartBias = s_StartBias;
             }
