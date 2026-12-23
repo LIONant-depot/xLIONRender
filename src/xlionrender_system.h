@@ -186,7 +186,8 @@ namespace xlionrender
         }
 
         std::unordered_map<const xskeleton::skeleton*, xanimation::skeleton_data> m_Skeletons;        // (a mirrored clip's root motion: the skeleton's mirror table)
-        struct match_db { std::vector<xanimation::matching_clip> m_Clips; xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
+        struct match_db { std::vector<xanimation::matching_clip> m_Clips; xanimation::clip_map m_Map;       // (what each clip is for, and the set's gaits)
+                          xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
                           int m_nPkg = -1, m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
                           std::vector<int> m_MirSrc, m_MirOf; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
         // The decision sensor in the game: each character's last 20 s of motion-matching searches (the record DecideMatching fills, the wish,
@@ -1703,6 +1704,7 @@ namespace xlionrender
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
+            if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); pLoco->m_ClipWalk = It->second.m_Map.gait(0) * Sc; pLoco->m_ClipRun = It->second.m_Map.gait(1) * Sc; }      // (the game moves it as fast as its clips go)
             // (Match may have jumped: the clip is another one and the time is the matcher's entry in it - from here on its OWN length. With the
             // length of the clip it left, a jump to a time past that length played the new clip somewhere else: Run_Forward (0.77 s) to
             // Walk_Forward at 1.03 s played it at 0.27 s, the opposite leg, and the walk (1.13 s) to Idle at 2.80 s played 0.53 s -
@@ -1876,7 +1878,7 @@ namespace xlionrender
             auto& M = m_Match[&Pkg];
             if (M.m_nPkg != int(Pkg.m_nClips))
             {
-                M.m_Clips.clear();
+                M.m_Clips.clear(); std::vector<xanimation::matching_clip> AsMade;
                 for (int c = 0; c < int(Pkg.m_nClips); ++c)
                 {
                     const auto& C = Pkg.getClips()[std::size_t(c)];
@@ -1892,11 +1894,20 @@ namespace xlionrender
                     Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, false, P, Scr); };
                     if (C.m_RootMotionMode != xanim_package::root_motion_mode::NONE) Mc.m_Root = [pPkg = &Pkg, c](float t) { return xanimation::RootMotionAt(*pPkg, c, t); };      // (none: the trajectory from the hips)
                     Mc.m_Turn = [pPkg = &Pkg, c](float t) { return xanimation::RootTurnAt(*pPkg, c, t); };
-                    xanimation::MeasureUse(Mc);
+                    xanimation::MeasureUse(Mc); AsMade.push_back(Mc);
                     if (Mc.m_bOpenEnd) { xanimation::StraightenClip(Mc); xanimation::MeasureTrend(Mc); }
                     M.m_Clips.push_back(std::move(Mc));
                 }
                 M.m_nPkg = int(Pkg.m_nClips);
+                {   // THE CLIP MAP: what each clip is for and the speeds the set goes at, from the clips themselves
+                    thread_local xanimation::pose P; thread_local xanimation::details::rigid_worlds W; const xanimation::skeleton_view Sv{ SD.m_Parent };
+                    M.m_Map = xanimation::MapClips(AsMade, [&](int c, float t) { AsMade[std::size_t(c)].m_Sample(t, P); xanimation::details::Worlds(Sv, P, W); return W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y; });
+                    int n[8]{}; for (const auto& S : M.m_Map.m_Spots) ++n[int(S.m_Kind)];
+                    std::printf("[ClipMap] %d clips: %d stand, %d move, %d start, %d stop, %d pivot, %d turn, %d change speed, %d actions; the set goes at", int(M.m_Map.m_Spots.size()), n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[0]);
+                    for (float g : M.m_Map.m_Gaits) std::printf(" %.2f", g); std::printf(" units/s (hips at %.2f)\n", M.m_Map.m_Stand);
+                    static const bool s_List = [] { const char* e = xlionrender::Env("XLION_CLIP_MAP"); return e && *e == '1'; }();
+                    if (s_List) for (const auto& S : M.m_Map.m_Spots) std::printf("[ClipMap] clip %d kind %d dir %.0f speed %.2f in %.2f out %.2f turn %.0f hips %.2f gait %d\n", S.m_Clip, int(S.m_Kind), S.m_Dir * 57.29578f, S.m_Speed, S.m_In, S.m_Out, S.m_Turn * 57.29578f, S.m_Height, S.m_Gait);
+                }
                 {   // phase 2 motion space (motion_space_with_matching_2026-11-25.md), first runtime slice: XLION_ANIM_SPACE="a:b:n" (two loops of the package,
                     // n samples as matching entries); the authored asset comes later
                     static const char* s_Space = xlionrender::Env("XLION_ANIM_SPACE");
