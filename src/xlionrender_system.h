@@ -441,7 +441,7 @@ namespace xlionrender
         void Fight(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt, double Now) noexcept
         {
             using fight = animation::fight;
-            if (A.m_Fight != fight::NONE && (!pLoco || !pPkg || !A.m_bOneShot || A.m_ReturnClip < 0 || A.m_Clip != A.m_FightPath.m_C.m_Clip)) { A.m_Fight = fight::NONE; A.m_FightVel = xmath::fvec3(0, 0, 0); }
+            if (A.m_Fight != fight::NONE && (A.m_bDown || !pLoco || !pPkg || !A.m_bOneShot || A.m_ReturnClip < 0 || A.m_Clip != A.m_FightPath.m_C.m_Clip)) { A.m_Fight = fight::NONE; A.m_FightVel = xmath::fvec3(0, 0, 0); }
             if (!A.m_bCombat || !pLoco || !pPkg || !pT || !pSkin || pSkin->m_Geom.empty() || Dt <= 0) { A.m_bStrikeAsk = false; return; }
             auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(xlioncore::resources::GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value));
             auto* pSkel = pGeom ? static_cast<xskeleton::skeleton*>(xlioncore::resources::GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr;
@@ -462,7 +462,16 @@ namespace xlionrender
             {
                 const auto B = It->second; m_Blows.erase(It);
                 const auto Push = Spin(B.m_Push, -YawOf()); const float Power = std::hypot(Push.m_X, Push.m_Z);
-                int k = xanimation::ChooseReact(Cl.m_Reacts, Push, Power, A.m_bKnockDown); if (k < 0) k = xanimation::ChooseReact(Cl.m_Reacts, Push, Power, !A.m_bKnockDown);
+                // (off balance: what is left of the last blows, lost at the 2.5 m/s2 he brakes with, counts with this one. A punch he takes, the kick right after it puts him down)
+                const float Was = A.m_Stagger.Length(), Left = std::max(0.0f, Was - 2.5f * Sc * float(Now - A.m_StaggerAt)); A.m_Stagger = (Was > 1e-4f ? A.m_Stagger * (Left / Was) : A.m_Stagger) + B.m_Push; A.m_StaggerAt = Now;
+                const bool bFalls = A.m_bCanFall && !A.m_bDown && !A.m_bKnockDown && !A.m_bTrav && !A.m_bPair && Fells(A, Spin(A.m_Stagger, -YawOf()), Sc, 1.3f);
+                if (bFalls)
+                {
+                    A.m_bDown = true; const float L = std::max(1e-3f, A.m_Stagger.Length()); A.m_FallV = A.m_Stagger * (std::min(L, 3.0f * Sc) / L); A.m_Stagger = xmath::fvec3(0, 0, 0); A.m_bShoveStep = false; A.m_ShoveT = 0;
+                    A.m_bStrikeAsk = false;      // (what he was in the middle of holds this one frame more, below: ended here his pose rose 4 cm in 3 ms, and the body took it for 13 m/s)
+                    std::printf("[AnimCombat] entity 0x%llX struck: pushed %.0f deg at %.1f m/s, %.1f with what was left: down\n", (unsigned long long)Ent.m_Value, std::atan2(Push.m_X, Push.m_Z) * 57.29578f, Power, L); std::fflush(stdout);
+                }
+                int k = bFalls || A.m_bDown ? -1 : xanimation::ChooseReact(Cl.m_Reacts, Push, Power, A.m_bKnockDown); if (k < 0 && !A.m_bDown) k = xanimation::ChooseReact(Cl.m_Reacts, Push, Power, !A.m_bKnockDown);
                 if (k >= 0 && A.m_Fight != fight::DOWN)
                 {
                     const auto& C = Cl.m_Reacts[std::size_t(k)]; const float T0 = std::max(0.0f, C.m_Start - 0.03f);
@@ -547,7 +556,7 @@ namespace xlionrender
                     std::printf("[AnimCombat] entity 0x%llX %s: the limb %.0f cm from its middle, %.2f m up\n", (unsigned long long)Ent.m_Value, bHit ? "hits" : "misses", std::min(Off, 99.0f) * 100, C.m_At.m_Y); std::fflush(stdout);
                 }
             }
-            m_Fighters[Ent.m_Value] = fighter{ Now, A.m_Fight != fight::NONE ? xmath::fvec3(A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * Sc; })) : Body, A.m_Fight == fight::DOWN || (A.m_Fight == fight::REACT && A.m_bStruck) };
+            m_Fighters[Ent.m_Value] = fighter{ Now, A.m_Fight != fight::NONE ? xmath::fvec3(A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * Sc; })) : Body, A.m_bDown || A.m_Fight == fight::DOWN || (A.m_Fight == fight::REACT && A.m_bStruck) };
         }
         // PAIRS, once a frame on a FollowParent character with Pairs on. The one asked finds a partner, casts the parts, places the scene and calls the
         // other; from there each goes its own path on the same clock
@@ -729,6 +738,13 @@ namespace xlionrender
         }
         // (BALANCE: a push, taken by the feet or by steps. The feet hold it while the capture point - where the body comes to rest, v sqrt(h / g) on - stays over them,
         // people step from about 0.4 m/s)
+        // Can his feet catch it? Go: the speed he is given, in his own frame, against CatchSpeed (weaker to a side and backward). He catches himself with his feet: on hands
+        // and knees, getting up or in a roll, hardly at all. Brace: ready for it
+        static bool Fells(const animation& A, const xmath::fvec3& Go, float Scale, float Brace = 1) noexcept
+        {
+            const float Most = std::max(0.1f, Brace * A.m_CatchSpeed * Scale * std::clamp((A.m_HipsUp - 0.4f) / 0.5f, 0.2f, 1.0f));
+            return std::hypot(Go.m_Z / (Go.m_Z >= 0 ? Most : 0.7f * Most), Go.m_X / (0.8f * Most)) > 1;
+        }
         static void TakeShove(animation& A, const xlioncore::locomotion* pLoco, const xlioncore::transform* pT, float Dt) noexcept      // (sway, step or fall)
         {
             const bool bAsked = pLoco && std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) > 0.1f;
@@ -738,8 +754,8 @@ namespace xlionrender
             auto Sh = A.m_Shove; A.m_Shove = xmath::fvec3(0, 0, 0); Sh.m_Y = 0;
             if (A.m_bCanFall && !A.m_bDown && !A.m_bTrav && !A.m_bPair && pT)
             {   // (what the push adds to the speed he is still stepping out of, not to the speed he runs at)
-                const auto Go = pT->m_Rotation.ConjugateCopy() * ((A.m_bShoveStep ? A.m_LeadVel : xmath::fvec3(0, 0, 0)) + Sh); const float Most = std::max(0.1f, A.m_CatchSpeed * pT->m_Scale.m_X * std::clamp((A.m_HipsUp - 0.4f) / 0.5f, 0.2f, 1.0f));      // (he catches himself with his feet: on hands and knees, getting up or in a roll, hardly at all)
-                if (std::hypot(Go.m_Z / (Go.m_Z >= 0 ? Most : 0.7f * Most), Go.m_X / (0.8f * Most)) > 1) { A.m_bDown = true; A.m_FallV = Sh; A.m_bShoveStep = false; A.m_ShoveT = 0; }
+                const auto Go = pT->m_Rotation.ConjugateCopy() * ((A.m_bShoveStep ? A.m_LeadVel : xmath::fvec3(0, 0, 0)) + Sh);
+                if (Fells(A, Go, pT->m_Scale.m_X)) { A.m_bDown = true; A.m_FallV = Sh; A.m_bShoveStep = false; A.m_ShoveT = 0; }
             }
             if (A.m_bDown) return;
             if (!pLoco || !pT || A.m_ClipLead <= 0 || !A.m_bLeading || A.m_bOneShot || A.m_bTrav || A.m_bPair || A.m_Fight != animation::fight::NONE) return;      // (an action holds its own travel)
@@ -1260,8 +1276,9 @@ namespace xlionrender
                     if (!hasComponents<xecs::component::parent>(pParent->m_Value))
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
+                    const bool bWasDown = A.m_bDown;      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
                     { const auto nWas = A.m_nSwitches; Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); if (A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
-                    if (A.m_bDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
+                    if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
@@ -2262,15 +2279,16 @@ namespace xlionrender
                 std::printf("[Ragdoll] entity 0x%llX: hit shapes on (animated)\n", (unsigned long long)Ent.m_Value); std::fflush(stdout);
             }
             float Scale = 1; const auto EW = WorldFrame(T, pParent, Scale); std::vector<xanimation::rigid> W0, W1;
-            if (AnimatedWorlds(Skin, pAnim, EW, Scale, Game.m_Time.m_FixedDeltaTime, W0, W1)) xlioncore::physics::MoveRagdollHitShapes(*R.m_pHitShapes, W1, std::max(Game.m_Time.m_FixedDeltaTime, Game.m_Time.m_DeltaTime));
+            if (AnimatedWorlds(Skin, pAnim, EW, Scale, Game.m_Time.m_FixedDeltaTime, W0, W1)) xlioncore::physics::MoveRagdollHitShapes(*R.m_pHitShapes, W1, std::max(Game.m_Time.m_FixedDeltaTime, Game.m_Time.m_DeltaTime), pAnim == nullptr || pAnim->m_Fight != animation::fight::STRIKE);
             // (at least a whole physics step: given the drawn frame's 3 ms to get there, the shapes flew on for 17 and swung metres off the body)
         }
 
         // A FALL is no firmness anywhere, the hips too: the pose is the body's, the capsule follows the hips (animation_system). It begins as he moved, plus the push.
         // Come to rest, he gets up by the clip for the way he lies, from where he lies
-        struct falling { float m_T = 0, m_Still = 0; bool m_bOn = false; std::vector<xanimation::rigid> m_Hold; std::vector<xmath::fquat> m_Seam; std::array<xmath::fvec3, 2> m_Sh{}; std::array<float, 2> m_Reach{}; };
+        struct falling { float m_T = 0, m_Still = 0; bool m_bOn = false; std::vector<xanimation::rigid> m_Hold; std::vector<xmath::fquat> m_Seam, m_Gave; std::array<xmath::fvec3, 2> m_Sh{}; std::array<float, 2> m_Reach{}; };
         std::unordered_map<std::uint64_t, falling> m_Falls;
-        std::unordered_map<std::uint64_t, bool> m_Folk;      // (who has a body that yields, and its capsule: is it down)
+        struct folk { bool m_bDown = false, m_bCapsule = false, m_bBusy = false; xmath::fvec3 m_At{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_From{ 0, 0, 0 }; double m_Seen = -1, m_FromT = -1; };
+        std::unordered_map<std::uint64_t, folk> m_Folk;      // (who has a body that yields, and its capsule. Busy: a fight, a scene of two or a ledge says how it moves)
         template<typename T_YIELD> void Fall( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, animation& A, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game, T_YIELD& Y, std::uint64_t Id, const xmath::fvec3& Point, const xmath::fvec3& Impulse ) noexcept
         {
             auto& D = m_Falls[Ent.m_Value]; const float Fixed = Game.m_Time.m_FixedDeltaTime; const auto Target = Y.m_Past.back().second; auto W1 = Target; std::vector<xanimation::rigid> W0; Y.At(Fixed, W0);
@@ -2286,7 +2304,7 @@ namespace xlionrender
                     xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr;
                 }
                 for (auto& W : W0) W.m_P = W.m_P - A.m_FallV * Fixed;
-                m_Firm.erase(Ent.m_Value); Y.m_Give.clear();
+                m_Firm.erase(Ent.m_Value); D.m_Gave = std::move(Y.m_Give); Y.m_Give.clear();      // (what the last blow still bent: he was drawn with it, and the seam starts from there)
                 if (!Activate(Ent, R, Skin, &A, T, pParent, Game, &W0, &W1)) { A.m_bDown = false; m_Falls.erase(Ent.m_Value); return; }
                 D.m_bOn = true; R.m_bReaction = true; D.m_Hold = Target;      // (held: the clips go on changing under him, a body on the floor does not follow them)
                 std::printf("[Fall] entity 0x%llX: pushed %.1f m/s, he falls\n", (unsigned long long)Ent.m_Value, A.m_FallV.Length()); std::fflush(stdout);
@@ -2314,7 +2332,7 @@ namespace xlionrender
             if (Left > 0)
             {
                 const auto Local = [&](const std::vector<xanimation::rigid>& W, std::size_t b) { const int p = S.m_Parent[b]; return p < 0 ? W[b].m_Q : W[std::size_t(p)].m_Q.ConjugateCopy() * W[b].m_Q; };
-                if (D.m_Seam.empty()) { D.m_Seam.resize(Now.size()); for (std::size_t b = 0; b < Now.size(); ++b) { auto O = (Local(Target, b) * Local(Now, b).ConjugateCopy()).NormalizeSafeCopy(); D.m_Seam[b] = O.m_W < 0 ? xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W) : O; } }
+                if (D.m_Seam.empty()) { D.m_Seam.resize(Now.size()); for (std::size_t b = 0; b < Now.size(); ++b) { auto O = (Local(Target, b) * (D.m_Gave.size() == Now.size() ? D.m_Gave[b] : xmath::fquat(0, 0, 0, 1)) * Local(Now, b).ConjugateCopy()).NormalizeSafeCopy(); D.m_Seam[b] = O.m_W < 0 ? xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W) : O; } }
                 for (std::size_t b = std::size_t(Hb) + 1; b < Now.size(); ++b)
                 {
                     const auto p = std::size_t(std::max(0, S.m_Parent[b])); const auto& O = D.m_Seam[b]; const auto Ip = Now[p].m_Q.ConjugateCopy();
@@ -2395,7 +2413,12 @@ namespace xlionrender
             xmath::fvec3 Point(0, 0, 0), Impulse(0, 0, 0), Pushed(0, 0, 0); std::uint64_t Id = 0;
             if (const auto It = pAS->m_BodyHits.find(Ent.m_Value); It != pAS->m_BodyHits.end()) { Point = It->second.m_Point; Impulse = It->second.m_Impulse; Id = ++m_BlowId; pAS->m_BodyHits.erase(It); }
             else if (R.m_HitEventId != 0 && R.m_HitEventId != R.m_LastHitId) { Point = R.m_HitPoint; Impulse = R.m_HitImpulse; Id = R.m_LastHitId = R.m_HitEventId; Pushed = Impulse; }
-            m_Folk[Ent.m_Value] = A.m_bDown; if (pParent) m_Folk[pParent->m_Value.m_Value] = A.m_bDown;
+            float Fs = 1; const double Now = Game.m_Time.m_Time; auto& Was = m_Folk[Ent.m_Value]; folk Mine; Mine.m_bDown = A.m_bDown; Mine.m_bBusy = A.m_Fight != animation::fight::NONE || A.m_bPair || A.m_bTrav; Mine.m_At = WorldFrame(T, pParent, Fs).m_P; Mine.m_V = Was.m_V; Mine.m_Seen = Now;
+            Mine.m_From = Was.m_From; Mine.m_FromT = Was.m_FromT;
+            if (const float Dt = float(Now - Was.m_FromT); Was.m_Seen < 0 || Dt < 0 || Dt > 0.25f) { Mine.m_From = Mine.m_At; Mine.m_FromT = Now; Mine.m_V = xmath::fvec3(0, 0, 0); }
+            else if (Dt >= 0.05f) { Mine.m_V = (Mine.m_At - Was.m_From) * (1 / Dt); Mine.m_V.m_Y = 0; Mine.m_From = Mine.m_At; Mine.m_FromT = Now; }      // (over three physics steps: it moves on those, and one drawn frame's worth read 25 m/s of a jog)
+            if (A.m_bLeading) { Mine.m_V = A.m_LeadVel; Mine.m_V.m_Y = 0; }      // (it says so itself: over 0.05 s there are three physics steps or four, and the same jog read 3.7 or 4.8 m/s, stepped aside or fell)
+            Was = Mine; if (pParent) { auto& F = m_Folk[pParent->m_Value.m_Value]; F = Mine; F.m_bCapsule = true; }
             if (Id == 0)
             {   // (a thing that hits it or its capsule: the hardest this frame. What does not move - a wall, a platform - throws nobody. Nor does a character on its feet:
                 // its limbs go where its clip puts them, with no weight a contact could tell, and the kicker was thrown by his own kick. Combat says what a strike gives; a body that falls on him counts)
@@ -2406,10 +2429,23 @@ namespace xlionrender
                 {
                     const int Side = (I.m_A == Me || (Up && I.m_A == Up)) ? 0 : (I.m_B == Me || (Up && I.m_B == Up)) ? 1 : -1; if (Side < 0) continue;
                     const float Mt = Side == 0 ? I.m_MassB : I.m_MassA; if (Mt <= 0) continue;
-                    if (const auto It = m_Folk.find(Side == 0 ? I.m_B : I.m_A); It != m_Folk.end() && !It->second) continue;
+                    if (const auto It = m_Folk.find(Side == 0 ? I.m_B : I.m_A); It != m_Folk.end() && !It->second.m_bDown) continue;
                     const float Dv = I.m_Speed * Mt / (Own + Mt); if (Dv <= Most) continue;
                     Most = Dv; Point = I.m_Point; Impulse = I.m_Normal * ((Side == 0 ? -1.0f : 1.0f) * Dv * Own); Pushed = Impulse;
                 }
+                // BUMPED: two on their feet, one going into the other (their places say so: two capsules that touch raise no hit). Who was not going anywhere gives way, at
+                // half the speed they meet at (equal weights) and to the side he already stands on of the other's way: straight back, a runner pushed a man 20 m along
+                // in front of him. Too hard to step out of, he falls
+                if (Up && !Mine.m_bDown && !Mine.m_bBusy && Now - A.m_BumpAt > 0.5)
+                    for (const auto& [Who, O] : m_Folk)
+                    {
+                        if (Who == Up || !O.m_bCapsule || O.m_bDown || O.m_bBusy || Now - O.m_Seen > 0.25) continue;
+                        auto Off = Mine.m_At - O.m_At; const float Dy = std::fabs(Off.m_Y); Off.m_Y = 0; const float L = Off.Length(), Go = O.m_V.Length(); if (L > 0.7f * Fs || L < 1e-3f || Dy > 1.0f * Fs || Go < 0.3f * Fs) continue;
+                        const float Meet = (O.m_V - Mine.m_V).Dot(Off) / L, Dv = 0.5f * Meet * Go / (Go + Mine.m_V.Length()); if (O.m_V.Dot(Off) <= 0 || Dv < 0.2f * Fs || Dv <= Most) continue;
+                        const auto Way = O.m_V * (1 / Go); const float Sd = Off.m_X * Way.m_Z - Off.m_Z * Way.m_X < 0 ? -1.0f : 1.0f;
+                        Most = Dv; Point = Mine.m_At - Off * (0.28f * Fs / L); Point.m_Y += 1.3f * Fs; Pushed = (Way * 0.64f + xmath::fvec3(Way.m_Z, 0, -Way.m_X) * (0.77f * Sd)) * (Dv * Own); Impulse = Pushed * 0.3f;      // (the shoulder that is met gives, the rest is his balance)
+                        A.m_BumpAt = Now; std::printf("[Bump] entity 0x%llX: met at %.1f m/s, gives way at %.1f to the %s of the other's way\n", (unsigned long long)Ent.m_Value, Meet, Dv, Sd > 0 ? "right" : "left"); std::fflush(stdout);
+                    }
                 if (Most > 0.1f) Id = ++m_BlowId;
             }
             // BALANCE: the struck part gives (below), the whole body gets the push: impulse over mass. (Not a fighter's blow: its reaction clip carries it already)
