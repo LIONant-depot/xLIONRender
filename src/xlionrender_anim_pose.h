@@ -99,7 +99,7 @@ namespace xlionrender
             thread_local xanimation::details::rigid_worlds W, Wr; const auto Par = S.view().m_Parent; const auto Height = [&](const xanimation::pose& P) { xmath::fvec3 At(0, 0, 0); for (int b = Hips; b >= 0; b = Par[std::size_t(b)]) At = P.m_Position[std::size_t(b)] + P.m_Rotation[std::size_t(b)] * At; return At.m_Y; };
             const float Rest = Height(S.m_Rest), Up = Height(m_AnimPose) / std::max(1e-6f, Rest); Tr.m_HipsUp = Up; if (Up > 0.8f) return false;
             const float In = std::clamp((0.8f - Up) / 0.25f, 0.0f, 1.0f);      // (the arms come under it as the hips go down: all at once, a roll's hands jumped 20 cm out of the floor in a frame)
-            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Keep = [&](int a, int b, int c, float w)
             {
                 xanimation::details::Worlds(S.view(), m_AnimPose, W);
@@ -141,7 +141,7 @@ namespace xlionrender
             auto It = m_ArmKeep.find(Entity); if (!bOn && It == m_ArmKeep.end()) return;
             auto& S = m_AnimSkeleton[&Skel]; auto& Tr = m_Tracks[Entity]; const auto Par = S.view().m_Parent; const int Hips = S.m_Warp.m_Hips;
             if (Hips < 0 || P.m_Local.count() != S.view().count()) return;
-            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X), Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
             thread_local xanimation::details::rigid_worlds W; bool bMoved = false, bLeft = false;
             const auto ToW = [&](const xmath::fvec3& p) { return Pos + Rot * (p * Sc); };
@@ -563,7 +563,7 @@ namespace xlionrender
                 auto D = (Goal - At) * (std::max(0.0f, w) * g) - Tr.m_BlowOff; if (const float L = D.Length(); L > BlowStep) D = D * (BlowStep / L);
                 Tr.m_BlowOff = Tr.m_BlowOff + D; return At + Tr.m_BlowOff;
             };
-            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; }
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
             const auto Par = S.view().m_Parent; thread_local xanimation::details::rigid_worlds W;
             if (bBlow && Bl.m_Limb >= 2)            // (a kick: the same for its leg - thigh, calf, foot)
@@ -575,8 +575,10 @@ namespace xlionrender
                 {
                     xanimation::details::Worlds(S.view(), m_AnimPose, W); const std::size_t a = std::size_t(a2), b = std::size_t(b2), c = std::size_t(c2);
                     const auto Goal = Rot.ConjugateCopy() * (A.m_FightGoal - Pos) * (1.0f / Sc);
+                    xmath::fvec3 KneeBend{ 0, 0, 0 }; for (const auto& L : S.m_Warp.m_Legs) if (L.m_Foot == c2) KneeBend = L.m_Bend;
+                    const bool bHinge = KneeBend.LengthSq() > 0;
                     {
-                        const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], BlowTo(W.m_P[c], Goal), W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.985f);
+                        const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], BlowTo(W.m_P[c], Goal), bHinge ? W.m_R[a] * KneeBend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.985f, true, bHinge);
                         const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                         m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
                     }
@@ -589,7 +591,10 @@ namespace xlionrender
                 const auto& Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; xanimation::details::Worlds(S.view(), m_AnimPose, W);
                 const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand);
                 const auto Goal = Rot.ConjugateCopy() * ((bBlow ? A.m_FightGoal : A.m_TravHand[std::size_t(h)]) - Pos) * (1.0f / Sc);
-                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * (A.m_bPair ? A.m_PairHold[std::size_t(h)] : w), W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f);
+                // (the elbow keeps to its hinge: a punch's pose straightens the arm and passes the line a little; the hand held just short of it kept 5 cm of
+                // bend and threw the elbow from one side to the other in two frames - SmokeTests spam course 2026-12-23)
+                static const bool s_Hinge = [] { const char* e = xlionrender::Env("XLION_ELBOW_HINGE"); return !(e && *e == '0'); }(); const bool bHinge = s_Hinge && Arm.m_Bend.LengthSq() > 0;
+                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * (A.m_bPair ? A.m_PairHold[std::size_t(h)] : w), bHinge ? W.m_R[a] * Arm.m_Bend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f, true, bHinge);
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
@@ -814,7 +819,7 @@ namespace xlionrender
             auto It = m_Tracks.find(Entity);
             if (Target <= 0 && (It == m_Tracks.end() || It->second.m_Arms.m_W <= 0)) return;
             auto& Tr = m_Tracks[Entity];
-            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{};
+            if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest);
                 if (Tr.m_ArmsRig.m_nArms == 0) { std::printf("[AnimArms] entity %llu: no arms in its skeleton's roles - balance arms off%c", (unsigned long long)Entity, 10); std::fflush(stdout); } }
             const float Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
             const float Rate = A.m_RecoverArms > A.m_BalanceArms ? A.m_RecoverArmRate : 1.5f;
