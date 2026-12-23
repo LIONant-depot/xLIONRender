@@ -546,6 +546,9 @@ namespace xlionrender
         {
             // (a blow: its fist goes to the one it hits - from where the pose has it, all of it at the hit, gone 0.15 s later)
             const bool bBlow = !A.m_bTrav; const auto& Bl = A.m_FightPath.m_C; const int Hands = A.m_bPair ? (A.m_PairHold[0] > 1e-3f ? 1 : 0) | (A.m_PairHold[1] > 1e-3f ? 2 : 0) : bBlow ? (Bl.m_Limb == 0 || Bl.m_Limb == 1 ? 1 << Bl.m_Limb : 0) : int(A.m_TravPath.m_C.m_Hands);
+            // (the frame the vault hands over to the run is still marked as the vault: the run's time read as the vault's pulled the arm back to the edge, 66 cm for
+            // one frame, whenever the run came in at a time the vault holds on - 2026-12-23)
+            if (!bBlow && !A.m_bPair && A.m_Clip != A.m_TravPath.m_C.m_Clip) return;
             if (bBlow && A.m_FightGoal.LengthSq() < 1e-6f) return;
             const float w = A.m_bPair ? 1.0f : !bBlow ? A.m_TravPath.Hold(A.m_Time) : xanimation::strike_path::Smooth(A.m_Time < Bl.m_Hit ? 1 - (Bl.m_Hit - A.m_Time) / std::max(0.08f, Bl.m_Hit - Bl.m_Go) : 1 - (A.m_Time - Bl.m_Hit) / 0.15f);
             if ((w <= 1e-3f && !bBlow) || (!Hands && !(bBlow && Bl.m_Limb >= 2))) return;
