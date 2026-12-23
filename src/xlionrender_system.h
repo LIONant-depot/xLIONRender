@@ -2422,7 +2422,7 @@ namespace xlionrender
             if (Id == 0)
             {   // (a thing that hits it or its capsule: the hardest this frame. What does not move - a wall, a platform - throws nobody. Nor does a character on its feet:
                 // its limbs go where its clip puts them, with no weight a contact could tell, and the kicker was thrown by his own kick. Combat says what a strike gives; a body that falls on him counts)
-                const std::uint64_t Me = Ent.m_Value, Up = pParent ? pParent->m_Value.m_Value : 0; float Most = 0.1f;
+                const std::uint64_t Me = Ent.m_Value, Up = pParent ? pParent->m_Value.m_Value : 0; float Most = 0.1f; bool bNudge = false;
                 const auto* pRag = R.m_Ragdoll.empty() ? nullptr : static_cast<const xragdoll::ragdoll*>(xlioncore::resources::GetResource(ragdoll_type_guid_v.m_Value, R.m_Ragdoll.m_Instance.m_Value));
                 const float Own = std::max(1.0f, pRag ? pRag->m_TotalMass : 60.0f);
                 for (const auto& I : m_Impacts)
@@ -2445,9 +2445,10 @@ namespace xlionrender
                         const float Meet = (O.m_V - Mine.m_V).Dot(Off) / L, Dv = 0.5f * Meet * Go / (Go + Mine.m_V.Length()); if (O.m_V.Dot(Off) <= 0 || Dv < 0.2f * Fs || Dv <= Most) continue;
                         const auto Way = O.m_V * (1 / Go); const float Sd = Off.m_X * Way.m_Z - Off.m_Z * Way.m_X < 0 ? -1.0f : 1.0f;
                         Most = Dv; Point = Mine.m_At - Off * (0.28f * Fs / L); Point.m_Y += 1.3f * Fs; Pushed = (Way * 0.64f + xmath::fvec3(Way.m_Z, 0, -Way.m_X) * (0.77f * Sd)) * (Dv * Own); Impulse = Pushed * 0.3f;      // (the shoulder that is met gives, the rest is his balance)
-                        A.m_BumpAt = Now; std::printf("[Bump] entity 0x%llX: met at %.1f m/s, gives way at %.1f to the %s of the other's way\n", (unsigned long long)Ent.m_Value, Meet, Dv, Sd > 0 ? "right" : "left"); std::fflush(stdout);
+                        bNudge = Meet < 1.6f * Fs;      // (at walking pace nobody's shoulder gives: a push he keeps his balance against. Yielding, a man walked into slowly went soft and firm again every half second)
+                        A.m_BumpAt = Now; std::printf("[Bump] entity 0x%llX: met at %.1f m/s, gives way at %.1f to the %s of the other's way%s\n", (unsigned long long)Ent.m_Value, Meet, Dv, Sd > 0 ? "right" : "left", bNudge ? " (his balance only)" : ""); std::fflush(stdout);
                     }
-                if (Most > 0.1f) Id = ++m_BlowId;
+                if (Most > 0.1f && !bNudge) Id = ++m_BlowId;
             }
             // BALANCE: the struck part gives (below), the whole body gets the push: impulse over mass. (Not a fighter's blow: its reaction clip carries it already)
             if (Pushed.LengthSq() > 0)
