@@ -1752,6 +1752,7 @@ namespace xlionrender
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
                     Switch(Ent, A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime, SwitchError(A, pPkg, pSkin, A.m_ReturnClip, A.m_ReturnTime, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror)); A.m_ReturnClip = -1;
+                    if (A.m_ReturnEase > 0) { m_Poser.LongerBlend(Ent.m_Value, A.m_ReturnEase); A.m_ReturnEase = 0; }
                     if (A.m_RetSpaceB >= 0 && A.m_bMatching) { A.m_SpaceB = A.m_RetSpaceB; A.m_SpaceW = A.m_RetSpaceW; A.m_SpaceOff = A.m_RetSpaceOff; }      // (back into the space it left)
                     A.m_RetSpaceB = -1;
                     A.m_bOneShot = bAsked; if (!bAsked) { A.m_ClipName.clear(); A.m_RequestHash = 0; } A.m_bFinished = true;
@@ -2391,7 +2392,7 @@ namespace xlionrender
             HandOverToAnimation(Ent, R, Skin, T, pParent, Wa, &E, 0.6f);
             xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr; R.m_bReaction = false; R.m_bGettingUp = true; Y.m_Down.clear(); Y.m_Past.clear(); m_Falls.erase(Ent.m_Value);
             A.m_bDown = false; A.m_DownAt = A.m_RootOff = A.m_RootCatchV = A.m_LeadVel = xmath::fvec3(0, 0, 0); A.m_ClipName = Name; A.m_RequestHash = 0; A.m_RequestStart = Start; A.m_bOneShot = true; A.m_bPlaying = true;
-            if (!R.m_GetUps.empty()) { auto& Rs = m_Recover[Ent.m_Value]; if (!Rs.m_bRestore) { Rs.m_SpeedWas = A.m_Speed; Rs.m_bMirrorWas = A.m_bMirror; Rs.m_bRestore = true; } A.m_bMirror = bMirror; }      // (given back once he is up)
+            if (!R.m_GetUps.empty()) { auto& Rs = m_Recover[Ent.m_Value]; if (!Rs.m_bRestore) { Rs.m_SpeedWas = A.m_Speed; Rs.m_bMirrorWas = A.m_bMirror; Rs.m_bRestore = true; } A.m_bMirror = bMirror; A.m_ReturnEase = 0.8f; }      // (given back once he is up)
         }
         static float WorldFrameY( const xlioncore::transform& T, const xecs::component::parent* pParent ) noexcept { float S = 1; return WorldFrame(T, pParent, S).m_P.m_Y; }
         // Nobody falls on their face with the arms at their sides: while a shoulder comes down, its hand goes to where that shoulder will meet the ground, firm

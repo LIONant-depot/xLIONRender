@@ -256,6 +256,7 @@ namespace xlionrender
         bool                m_bOneShot  = false;    // the requested clip plays once, then the one before it comes back (where it was), both eased in
         bool                m_bFinished = false;    // a one-shot ended THIS frame (the request's result: a game system reads it after the Animation system)
         std::uint32_t       m_RequestHash = 0;      // (the request resolved last; not saved)
+        float               m_ReturnEase = 0;       // (the least ease back from the one-shot that plays, s: used once, then 0; not saved. A get-up ends stooped, 25 cm from the idle)
         float               m_RequestStart = 0;     // (a request's start in its clip, s: used once by the next request, then 0; not saved)
         int                 m_ReturnClip = -1;      // (a one-shot's way back; not saved)
         float               m_ReturnTime = 0;
