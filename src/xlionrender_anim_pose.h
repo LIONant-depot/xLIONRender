@@ -411,7 +411,7 @@ namespace xlionrender
                             if (bClip && pL2W && S.m_LookAt.valid())  // look-at: after the feet (the chain is above the hips), toward a world point in the entity's frame
                             {
                                 auto& Tr = m_Tracks[Entity];
-                                const bool bAhead = LookAtWeight <= 0 && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !m_pSpringAnim->m_bPair && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw)
+                                const bool bAhead = LookAtWeight <= 0 && Tr.m_HipsUp > 0.8f && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !m_pSpringAnim->m_bPair && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw. On his feet: on hands and knees the turned chest took a hand off the floor)
                                 if (LookAtWeight > 0 || Tr.m_Look.m_W > 0 || bAhead)
                                 {
                                     const auto Now = std::chrono::steady_clock::now();

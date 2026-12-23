@@ -2270,6 +2270,7 @@ namespace xlionrender
         // Come to rest, he gets up by the clip for the way he lies, from where he lies
         struct falling { float m_T = 0, m_Still = 0; bool m_bOn = false; std::vector<xanimation::rigid> m_Hold; std::vector<xmath::fquat> m_Seam; std::array<xmath::fvec3, 2> m_Sh{}; std::array<float, 2> m_Reach{}; };
         std::unordered_map<std::uint64_t, falling> m_Falls;
+        std::unordered_map<std::uint64_t, bool> m_Folk;      // (who has a body that yields, and its capsule: is it down)
         template<typename T_YIELD> void Fall( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, animation& A, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game, T_YIELD& Y, std::uint64_t Id, const xmath::fvec3& Point, const xmath::fvec3& Impulse ) noexcept
         {
             auto& D = m_Falls[Ent.m_Value]; const float Fixed = Game.m_Time.m_FixedDeltaTime; const auto Target = Y.m_Past.back().second; auto W1 = Target; std::vector<xanimation::rigid> W0; Y.At(Fixed, W0);
@@ -2279,7 +2280,9 @@ namespace xlionrender
                 if (R.m_pHitShapes) { xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pHitShapes); R.m_pHitShapes = nullptr; }
                 if (R.m_pRuntime)      // (a part of him was yielding already: on from there)
                 {
-                    const auto V = m_State[Ent.m_Value].m_pSD->view(); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 1, Target, W1); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 0, Target, W0);
+                    const auto V = m_State[Ent.m_Value].m_pSD->view(); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 1, Target, W1); std::vector<xanimation::rigid> Wp(Target.size()); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 0, Target, Wp);
+                    float Moved = 0; for (std::size_t b = 0; b < Wp.size(); ++b) Moved = std::max(Moved, (W1[b].m_P - Wp[b].m_P).LengthSq());
+                    if (Moved > 1e-10f) W0 = std::move(Wp);      // (made this very frame it has not stepped yet, before is as now: a runner struck so fell on the spot. His animation knows how he moved)
                     xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr;
                 }
                 for (auto& W : W0) W.m_P = W.m_P - A.m_FallV * Fixed;
@@ -2289,6 +2292,15 @@ namespace xlionrender
                 std::printf("[Fall] entity 0x%llX: pushed %.1f m/s, he falls\n", (unsigned long long)Ent.m_Value, A.m_FallV.Length()); std::fflush(stdout);
             }
             const auto& St = m_State[Ent.m_Value]; const auto& G = *St.m_pGraph; const auto& S = *St.m_pSD; const float Dt = Game.m_Time.m_DeltaTime; D.m_T += Dt;
+            if (D.m_Seam.empty())      // (its first frame: the legs are let go straight. Held as they ran, a shin stood up in the air on a man lying down)
+            {
+                xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), S.m_Rest, Wl); std::vector<std::uint8_t> In(Target.size(), 0); for (const auto& L : S.m_Warp.m_Legs) if (L.m_Thigh > 0) In[std::size_t(L.m_Thigh)] = 1;
+                for (std::size_t b = 1; b < Target.size(); ++b)
+                {
+                    const auto p = std::size_t(std::max(0, S.m_Parent[b])); if (!In[b] && !In[p]) continue; In[b] = 1;
+                    D.m_Hold[b].m_P = D.m_Hold[p].m_P + D.m_Hold[p].m_Q * (Target[p].m_Q.ConjugateCopy() * (Target[b].m_P - Target[p].m_P)); D.m_Hold[b].m_Q = (D.m_Hold[p].m_Q * (Wl.m_R[p].ConjugateCopy() * Wl.m_R[b])).NormalizeSafeCopy();
+                }
+            }
             if (Id != 0) (void)xlioncore::physics::HitRagdoll(getGameMgr(), *R.m_pRuntime, Id, Point, Impulse);
             std::vector<float> Tone(G.m_Joints.size(), 0.1f);      // (the limbs loose, the trunk and the neck not: a person who falls is not a cloth)
             for (int b = S.m_LookAt.m_Head; b >= 0 && b < int(G.m_BoneBody.size()); b = S.m_Parent[std::size_t(b)]) for (std::size_t j = 0; j < Tone.size(); ++j) if (G.m_Joints[j].m_BodyB == G.m_BoneBody[std::size_t(b)]) Tone[j] = 0.5f;
@@ -2302,7 +2314,7 @@ namespace xlionrender
             if (Left > 0)
             {
                 const auto Local = [&](const std::vector<xanimation::rigid>& W, std::size_t b) { const int p = S.m_Parent[b]; return p < 0 ? W[b].m_Q : W[std::size_t(p)].m_Q.ConjugateCopy() * W[b].m_Q; };
-                if (D.m_Seam.empty()) { D.m_Seam.resize(Now.size()); for (std::size_t b = 0; b < Now.size(); ++b) { auto O = (Local(D.m_Hold, b) * Local(Now, b).ConjugateCopy()).NormalizeSafeCopy(); D.m_Seam[b] = O.m_W < 0 ? xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W) : O; } }
+                if (D.m_Seam.empty()) { D.m_Seam.resize(Now.size()); for (std::size_t b = 0; b < Now.size(); ++b) { auto O = (Local(Target, b) * Local(Now, b).ConjugateCopy()).NormalizeSafeCopy(); D.m_Seam[b] = O.m_W < 0 ? xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W) : O; } }
                 for (std::size_t b = std::size_t(Hb) + 1; b < Now.size(); ++b)
                 {
                     const auto p = std::size_t(std::max(0, S.m_Parent[b])); const auto& O = D.m_Seam[b]; const auto Ip = Now[p].m_Q.ConjugateCopy();
@@ -2383,8 +2395,10 @@ namespace xlionrender
             xmath::fvec3 Point(0, 0, 0), Impulse(0, 0, 0), Pushed(0, 0, 0); std::uint64_t Id = 0;
             if (const auto It = pAS->m_BodyHits.find(Ent.m_Value); It != pAS->m_BodyHits.end()) { Point = It->second.m_Point; Impulse = It->second.m_Impulse; Id = ++m_BlowId; pAS->m_BodyHits.erase(It); }
             else if (R.m_HitEventId != 0 && R.m_HitEventId != R.m_LastHitId) { Point = R.m_HitPoint; Impulse = R.m_HitImpulse; Id = R.m_LastHitId = R.m_HitEventId; Pushed = Impulse; }
-            else
-            {   // (a thing that hits it or its capsule: the hardest this frame. What does not move - a wall, a platform - throws nobody)
+            m_Folk[Ent.m_Value] = A.m_bDown; if (pParent) m_Folk[pParent->m_Value.m_Value] = A.m_bDown;
+            if (Id == 0)
+            {   // (a thing that hits it or its capsule: the hardest this frame. What does not move - a wall, a platform - throws nobody. Nor does a character on its feet:
+                // its limbs go where its clip puts them, with no weight a contact could tell, and the kicker was thrown by his own kick. Combat says what a strike gives; a body that falls on him counts)
                 const std::uint64_t Me = Ent.m_Value, Up = pParent ? pParent->m_Value.m_Value : 0; float Most = 0.1f;
                 const auto* pRag = R.m_Ragdoll.empty() ? nullptr : static_cast<const xragdoll::ragdoll*>(xlioncore::resources::GetResource(ragdoll_type_guid_v.m_Value, R.m_Ragdoll.m_Instance.m_Value));
                 const float Own = std::max(1.0f, pRag ? pRag->m_TotalMass : 60.0f);
@@ -2392,6 +2406,7 @@ namespace xlionrender
                 {
                     const int Side = (I.m_A == Me || (Up && I.m_A == Up)) ? 0 : (I.m_B == Me || (Up && I.m_B == Up)) ? 1 : -1; if (Side < 0) continue;
                     const float Mt = Side == 0 ? I.m_MassB : I.m_MassA; if (Mt <= 0) continue;
+                    if (const auto It = m_Folk.find(Side == 0 ? I.m_B : I.m_A); It != m_Folk.end() && !It->second) continue;
                     const float Dv = I.m_Speed * Mt / (Own + Mt); if (Dv <= Most) continue;
                     Most = Dv; Point = I.m_Point; Impulse = I.m_Normal * ((Side == 0 ? -1.0f : 1.0f) * Dv * Own); Pushed = Impulse;
                 }
