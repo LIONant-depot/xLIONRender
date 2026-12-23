@@ -2307,7 +2307,7 @@ namespace xlionrender
                 m_Firm.erase(Ent.m_Value); D.m_Gave = std::move(Y.m_Give); Y.m_Give.clear();      // (what the last blow still bent: he was drawn with it, and the seam starts from there)
                 if (!Activate(Ent, R, Skin, &A, T, pParent, Game, &W0, &W1)) { A.m_bDown = false; m_Falls.erase(Ent.m_Value); return; }
                 D.m_bOn = true; R.m_bReaction = true; D.m_Hold = Target;      // (held: the clips go on changing under him, a body on the floor does not follow them)
-                std::printf("[Fall] entity 0x%llX: pushed %.1f m/s, he falls\n", (unsigned long long)Ent.m_Value, A.m_FallV.Length()); std::fflush(stdout);
+                std::printf("[Fall] entity 0x%llX: pushed %.1f m/s, he falls (hips up %.2f)\n", (unsigned long long)Ent.m_Value, A.m_FallV.Length(), A.m_HipsUp); std::fflush(stdout);
             }
             const auto& St = m_State[Ent.m_Value]; const auto& G = *St.m_pGraph; const auto& S = *St.m_pSD; const float Dt = Game.m_Time.m_DeltaTime; D.m_T += Dt;
             if (D.m_Seam.empty())      // (its first frame: the legs are let go straight. Held as they ran, a shin stood up in the air on a man lying down)
@@ -2432,6 +2432,7 @@ namespace xlionrender
                     if (const auto It = m_Folk.find(Side == 0 ? I.m_B : I.m_A); It != m_Folk.end() && !It->second.m_bDown) continue;
                     const float Dv = I.m_Speed * Mt / (Own + Mt); if (Dv <= Most) continue;
                     Most = Dv; Point = I.m_Point; Impulse = I.m_Normal * ((Side == 0 ? -1.0f : 1.0f) * Dv * Own); Pushed = Impulse;
+                    std::printf("[Yield] entity 0x%llX: thrown by a hit of 0x%llX on 0x%llX at %.2f m/s (masses %.1f / %.1f kg): %.2f m/s, hips up %.2f\n", (unsigned long long)Me, (unsigned long long)I.m_A, (unsigned long long)I.m_B, I.m_Speed, I.m_MassA, I.m_MassB, Dv, A.m_HipsUp); std::fflush(stdout);
                 }
                 // BUMPED: two on their feet, one going into the other (their places say so: two capsules that touch raise no hit). Who was not going anywhere gives way, at
                 // half the speed they meet at (equal weights) and to the side he already stands on of the other's way: straight back, a runner pushed a man 20 m along
@@ -3332,6 +3333,8 @@ namespace xlionrender
             R.m_pRuntime = xlioncore::physics::ActivateRagdoll(getGameMgr(), GE.m_G.m_Graph, GE.m_Rest, W0, W1, Dt, GE.m_G.m_Filter, Params, &Note);
             if (R.m_pRuntime == nullptr) return Fail("the game has no physics world");
             if (pParent) xlioncore::physics::RagdollIgnoreEntity(getGameMgr(), *R.m_pRuntime, pParent->m_Value.m_Value);     // (its carrier's body: the same character)
+            // (its live parts say whose they are: unnamed, a yielding man's arm read as a 14 kg thing thrown at the player, and a roll into him put the player down)
+            xlioncore::physics::NameRagdollBodies(*R.m_pRuntime, Ent.m_Value);
 
             auto& St = m_State[Ent.m_Value];
             {   // (the scorecard and the summary clock survive a re-activation - a get-up must not erase the fall from the score)
