@@ -287,6 +287,7 @@ namespace xlionrender
                 }
                 return true;
             };
+            CrossFade(S, Skel, Entity, bClip ? pPkg : nullptr, iClip, Time, bMirror, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, m_AnimPose);
             Transition(Entity, bClip ? (std::uint64_t(reinterpret_cast<std::uintptr_t>(pPkg)) * 1000003u + std::uint64_t(iClip) * 2 + (bMirror ? 1 : 0) + std::uint64_t(Jumps) * 0x9E3779B97F4A7C15ull) : 1, &Skel, BlendTime, m_AnimPose, NewPrev);
             // KU3 step 1 (areas/animation/plans/fixup_stack_as_data.md): the fix-ups run from an ordered stack - the built-in one is exactly the order
             // they always ran in (equivalence first); a recipe resource will give another order and several instances (step 2)
@@ -298,7 +299,12 @@ namespace xlionrender
                             if (bClip && m_pOverlayAnim) ApplyOverlaySlot(Skel, S, *pPkg, Entity, *m_pOverlayAnim);     // (S1: after the blend, before the fix-ups: warping and the feet see the overlaid pose)
                     break;
                 case fixup::WARP:
-                            if (bClip && pWarp && pWarp->active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, *pWarp);     // (after the blend: the blend's poses stay the clip's own)
+                            if (bClip)                     // (after the blend: the blend's poses stay the clip's own)
+                            {   // (at a change of clip the warp goes over in the fade's time: a walk started by a turn took its 9 degrees in the first frame, every joint of the legs 4-5 cm)
+                                auto& Tr = m_Tracks[Entity]; xanimation::warp_params Wp; if (pWarp) Wp = *pWarp;
+                                if (const float w = FadeWeight(Tr.m_WarpAge, true); w < 1) { const auto& Wf = Tr.m_WarpFrom; if (!Wp.active()) Wp.m_Dir = Wf.m_Dir; Wp.m_Angle = Wf.m_Angle + (Wp.m_Angle - Wf.m_Angle) * w; Wp.m_Stride = Wf.m_Stride + (Wp.m_Stride - Wf.m_Stride) * w; }
+                                Tr.m_WarpNow = Wp; if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp);
+                            }
                     break;
                 case fixup::GROUND:
                             if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights);
@@ -315,7 +321,10 @@ namespace xlionrender
                                 const bool bOff = OffHisFeet(Skel, S, Tr); if (bOff) { Tr.m_Lock = {}; CarryLegs(S, Tr, Entity, bOff, Dt); break; }
                                 // (through a transition's blend a planted foot is held farther: the blend moves the pose's foot between two clips while the body
                                 // goes on, and at the usual 25 cm the lock let go mid-blend - SoccerAnim's feet slid ~125 cm/s around matching jumps)
-                                xanimation::foot_lock_params LockPm; if (Tr.m_In.m_bActive) LockPm.m_MaxPull = 0.6f; { static const bool s_Ease = [] { const char* e = xlionrender::Env("XLION_ANIM_EASEENGAGE"); return e && *e == '1'; }(); LockPm.m_bEaseEngage = s_Ease; }   // (E71 experiment)
+                                xanimation::foot_lock_params LockPm; if (Tr.m_In.m_bActive || !Tr.m_Fade.empty()) LockPm.m_MaxPull = 0.6f;
+                                // (a foot that still moves as the clip puts it down slides to a stand over at most this far, and is caught only once it is slow enough for that)
+                                { static const float s_Brake = [] { const char* e = xlionrender::Env("XLION_ANIM_BRAKE"); return e && *e ? float(std::atof(e)) : 0.05f; }(); LockPm.m_BrakeDist = s_Brake; LockPm.m_BrakeHalf = 0.03f; }
+                                { static const bool s_Ease = [] { const char* e = xlionrender::Env("XLION_ANIM_EASEENGAGE"); return e && *e == '1'; }(); LockPm.m_bEaseEngage = s_Ease; }   // (E71 experiment)
                                 if (m_pSpringAnim && m_pSpringAnim->m_bFootSteps) LockPm.m_StepAt = 0.12f;      // (KS5: model units; Lilly's metres)
                                 if (xlionrender::FeelOff() & xlioncore::game::feel_off_settle) LockPm.m_bSettle = false;        // (the feel switch: the stop planner's settle steps off)
                                 if (xlionrender::FeelOff() & xlioncore::game::feel_off_soft_ik) LockPm.m_bSoftOff = true;       // (and the soft reach - eased out, no pop of its own)
@@ -362,6 +371,18 @@ namespace xlionrender
                                 // before the new clip's contact and flung it 60 cm along the floor at 8 m/s; gaps of a few frames in a turn's contacts made it twitch)
                                 if (!(m_pOverlayAnim && m_pOverlayAnim->m_SpaceB >= 0)) for (std::size_t l = 0; l < nDown; ++l) if (!Down[l])
                                     for (const auto& E : pPkg->getClipEvents(iClip)) if (E.m_iBone == EvFoot(l) && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && E.m_Time > Time && E.m_Time < Time + 0.15f) Down[l] = 2;
+                                // (a cross-fade: a foot is down when the clips that make most of its leg have it down. By the new clip alone a foot still swinging
+                                // in the old one was pinned the moment the fade began)
+                                if (nDown && !Tr.m_Fade.empty())
+                                {
+                                    const auto& L = Tr.m_Fade.back(); const float w = FadeWeight(Tr.m_FadeNow.m_Age, true);
+                                    for (std::size_t l = 0; l < nDown; ++l)
+                                    {
+                                        const int f = S.m_Warp.m_Legs[l].m_Foot, fo = L.m_bMirror && f >= 0 && std::size_t(f) < S.m_Mirror.m_Bones.size() && S.m_Mirror.m_Bones[std::size_t(f)].m_Src >= 0 ? int(S.m_Mirror.m_Bones[std::size_t(f)].m_Src) : f;
+                                        bool bOld = false; for (const auto& E : pPkg->getClipEvents(L.m_Clip)) bOld |= E.m_iBone == fo && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && L.m_Time >= E.m_Time && L.m_Time <= E.m_Time + E.m_Duration;
+                                        if ((Down[l] ? w : 0.0f) + (bOld ? 1 - w : 0.0f) < 0.5f) Down[l] = 0; else if (!Down[l]) Down[l] = 1;
+                                    }
+                                }
                                 // (the blend's hold on each foot, model space: the settle plans against the pose the blend is going to)
                                 std::array<xmath::fvec3, 8> BlendOff{}; std::size_t nOff = 0;
                                 if (Tr.m_bInPair && Tr.m_In.m_bActive && Tr.m_InPre.count() == m_AnimPose.count() && Tr.m_InPost.count() == m_AnimPose.count())
@@ -968,6 +989,8 @@ namespace xlionrender
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             std::vector<xmath::fquat>               m_LegWas, m_LegOff; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false;     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
+            struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; };
+            std::vector<fade_layer>                 m_Fade; fade_layer m_FadeNow; const void* m_pFadePkg = nullptr; xanimation::warp_params m_WarpNow, m_WarpFrom; float m_WarpAge = 1e9f;     // (CrossFade: the clips still playing under the one that plays, oldest first)
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
@@ -1005,6 +1028,84 @@ namespace xlionrender
             xmath::fquat                            m_StabPrevIn, m_StabPrevOut; bool m_bStabPrev = false; double m_StabIn = 0, m_StabOut = 0; int m_StabN = 0;
         };
         std::unordered_map<std::uint64_t, anim_track>   m_Tracks;
+
+        // CROSS-FADE (2026-12-24): between movement clips the old one goes on playing underneath while the new one comes in, so both sides of the change
+        // move as clips do. Easing out a frozen difference in 0.15 s (inertialization) is right for a near pose; the matcher's clips are 15-40 cm of
+        // leg apart, and that took 10-20 cm of it in a single frame. A change during a fade is another layer on top. Actions keep the inertializer
+        // (0.3 s: with our clips and with Unreal's 0.3, 0.4 and 0.5 leave as few jumps, 0.3 the least foot sliding)
+        static float FadeTime(void) noexcept { static const float s = [] { const char* e = xlionrender::Env("XLION_ANIM_XFADE"); return e && *e ? float(std::atof(e)) : 0.3f; }(); return s; }
+        static float FadeWeight(float Age, bool bLeg) noexcept
+        {
+            static const float s_Legs = [] { const char* e = xlionrender::Env("XLION_ANIM_XFADE_LEGS"); return e && *e ? float(std::atof(e)) : 1.0f; }();      // (the legs' fade is this many times quicker)
+            const float x = std::clamp(Age * (bLeg ? s_Legs : 1.0f) / std::max(1e-3f, FadeTime()), 0.0f, 1.0f); return x * x * (3 - 2 * x);
+        }
+        void CrossFade(const xanimation::skeleton_data& S, const xskeleton::skeleton& Skel, std::uint64_t Entity, const xanim_package::anim_package* pPkg, int iClip, float Time, bool bMirror, std::uint64_t Source, xanimation::pose& P) noexcept
+        {
+            if (FadeTime() <= 0) return;
+            auto& Tr = m_Tracks[Entity]; const auto* pA = m_pSpringAnim; auto& N = Tr.m_FadeNow;
+            const bool bHad = Tr.m_pSkel == &Skel && Tr.m_Cur.count() == P.count(), bMoves = pPkg && pA && pA->m_bMatching && (!pA->m_bOneShot || pA->m_bTip) && !pA->m_bTrav && !pA->m_bPair && !pA->m_bDown && pA->m_Fight == animation::fight::NONE && Tr.m_ForceBlend <= 0;
+            const float Dt = bHad ? Elapsed(Tr.m_T, std::chrono::steady_clock::now()) : 0.0f;
+            if (!bHad) Tr.m_WarpAge = 1e9f; else if (Tr.m_Source != Source) { Tr.m_WarpFrom = Tr.m_WarpNow; Tr.m_WarpAge = 0; } else Tr.m_WarpAge += Dt;
+            if (!bHad || !bMoves) { Tr.m_Fade.clear(); N = {}; Tr.m_pFadePkg = nullptr; return; }
+            const auto Len = [&](int c) { const auto& C = pPkg->getClips()[std::size_t(c)]; return C.m_FPS > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 0.0f; };
+            const bool bNew = Tr.m_Source != Source;
+            if (bNew && N.m_Clip >= 0 && Tr.m_pFadePkg == pPkg)
+            {
+                Tr.m_Fade.push_back(N); if (Tr.m_Fade.size() > 4) Tr.m_Fade.erase(Tr.m_Fade.begin());
+                Tr.m_Source = Source; Tr.m_MinBlend = 0; N = {}; N.m_Age = 0;       // (the change is the fade's: nothing for the inertializer to start)
+            }
+            else if (bNew || Tr.m_pFadePkg != pPkg) { Tr.m_Fade.clear(); N = {}; }      // (from an action: the inertializer's)
+            else { if (Dt > 0) if (const float R = (Time - N.m_Time) / Dt; R > 0.2f && R < 2.0f) N.m_Rate = R; N.m_Age += Dt; }
+            N.m_Clip = iClip; N.m_Time = Time; N.m_bMirror = bMirror; N.m_SpaceB = pA->m_SpaceB < int(pPkg->getClips().size()) ? pA->m_SpaceB : -1; N.m_SpaceW = pA->m_SpaceW; N.m_SpaceOff = pA->m_SpaceOff; Tr.m_pFadePkg = pPkg;
+            for (auto& L : Tr.m_Fade)
+            {
+                L.m_Age += Dt; L.m_Time += Dt * L.m_Rate; const float T = Len(L.m_Clip);
+                if (pPkg->getClips()[std::size_t(L.m_Clip)].m_bLoop) { if (T > 0) L.m_Time = std::fmod(L.m_Time, T); } else L.m_Time = std::min(L.m_Time, T);
+            }
+            if (N.m_Age >= FadeTime()) Tr.m_Fade.clear();
+            for (std::size_t k = Tr.m_Fade.size(); k-- > 1; ) if (Tr.m_Fade[k].m_Age >= FadeTime()) { Tr.m_Fade.erase(Tr.m_Fade.begin(), Tr.m_Fade.begin() + std::ptrdiff_t(k)); break; }     // (nothing under a layer that is all there shows)
+            if (Tr.m_Fade.empty()) return;
+            thread_local std::vector<char> Leg; thread_local std::vector<float> W; Leg.assign(std::size_t(P.count()), 0); W.resize(std::size_t(P.count()));
+            { const auto Ro = Skel.getRoles(); const auto Bn = Skel.getBones(); if (Ro.size() == Bn.size() && Bn.size() == Leg.size()) for (int i = 0; i < int(Leg.size()); ++i) for (int j = i; j >= 0; j = Bn[std::size_t(j)].m_iParent) { const int q = int(Ro[std::size_t(j)]); if (q >= 10) { Leg[std::size_t(i)] = 1; break; } if (q >= 1) break; } }
+            const auto Sample = [&](const anim_track::fade_layer& L, xanimation::pose& Q)
+            {
+                if (!xanimation::SampleClip(S, *pPkg, L.m_Clip, L.m_Time, L.m_bMirror, Q, m_AnimScratch) || Q.count() != P.count()) return false;
+                if (const float La = Len(L.m_Clip), Lb = L.m_SpaceB >= 0 ? Len(L.m_SpaceB) : 0.0f; La > 0 && Lb > 0)
+                { thread_local xanimation::pose Qb, Mx; if (xanimation::SampleClip(S, *pPkg, L.m_SpaceB, std::fmod(L.m_Time / La * Lb + L.m_SpaceOff + 2 * Lb, Lb), L.m_bMirror, Qb, m_AnimScratch)) { xanimation::Blend(Q, Qb, L.m_SpaceW, Mx); Q = Mx; } }
+                return true;
+            };
+            const auto Over = [&](xanimation::pose& Under, const xanimation::pose& Top, float Age)
+            { for (std::size_t i = 0; i < W.size(); ++i) W[i] = FadeWeight(Age, Leg[i] != 0); thread_local xanimation::pose Mx; xanimation::BlendMasked(Under, Top, 1.0f, W, Mx); Under = Mx; };
+            // FEET: turning each joint half way between two poses does not put the foot half way: a bent and a straight leg mix into one that reaches 5-7 cm under
+            // the floor. Each foot is held as high over the floor as the clips have it, mixed by the same weights
+            const std::size_t nLeg = S.m_Warp.m_Legs.size(); const bool bFeet = S.m_Warp.valid() && S.m_FootHeights.size() >= nLeg && nLeg <= 8; const auto View = S.view(); thread_local xanimation::details::rigid_worlds Wf;
+            const auto Clear = [&](const xanimation::pose& X)
+            {
+                std::array<float, 8> C{}; xanimation::details::Worlds(View, X, Wf);
+                for (std::size_t l = 0; l < nLeg; ++l)
+                {
+                    const int f = S.m_Warp.m_Legs[l].m_Foot; C[l] = Wf.m_P[std::size_t(f)].m_Y - S.m_FootHeights[l];
+                    if (S.m_FootHeights.size() >= 2 * nLeg && S.m_FootHeights[nLeg + l] >= 0) for (std::size_t b = 0; b < Leg.size(); ++b) if (View.m_Parent[b] == f) { C[l] = std::min(C[l], Wf.m_P[b].m_Y - S.m_FootHeights[nLeg + l]); break; }
+                }
+                return C;
+            };
+            thread_local xanimation::pose R, Q; if (!Sample(Tr.m_Fade.front(), R)) return;
+            std::array<float, 8> Want{}; if (bFeet) Want = Clear(R);
+            const auto Mix = [&](const xanimation::pose& Top, float Age) { if (bFeet) { const auto C = Clear(Top); const float w = FadeWeight(Age, true); for (std::size_t l = 0; l < nLeg; ++l) Want[l] += (C[l] - Want[l]) * w; } Over(R, Top, Age); };
+            for (std::size_t k = 1; k < Tr.m_Fade.size(); ++k) if (Sample(Tr.m_Fade[k], Q)) Mix(Q, Tr.m_Fade[k].m_Age);
+            Mix(P, N.m_Age); P = R;
+            static const bool s_Feet = [] { const char* e = xlionrender::Env("XLION_ANIM_XFADE_FEET"); return !(e && *e == '0'); }();
+            if (bFeet && s_Feet)
+            {
+                const auto Is = Clear(P); std::array<xmath::fvec3, 8> To; bool bAny = false;
+                for (std::size_t l = 0; l < nLeg; ++l) { const float d = Want[l] - Is[l]; To[l] = Wf.m_P[std::size_t(S.m_Warp.m_Legs[l].m_Foot)] + xmath::fvec3(0, d, 0); bAny |= std::fabs(d) > 1e-4f; }
+                if (bAny)
+                {   // (eased in over the first centimetre: solving a nearly straight leg onto its own foot moves its knee)
+                    Q = P; xanimation::ReachLegs(View, S.m_Warp, P, std::span<const xmath::fvec3>(To.data(), nLeg), 0.0f, Wf);
+                    for (std::size_t l = 0; l < nLeg; ++l) if (const float w = std::min(1.0f, std::fabs(Want[l] - Is[l]) / 0.01f); w < 1) for (const int j : { S.m_Warp.m_Legs[l].m_Thigh, S.m_Warp.m_Legs[l].m_Calf, S.m_Warp.m_Legs[l].m_Foot }) P.m_Rotation[std::size_t(j)] = xmath::fquat(Q.m_Rotation[std::size_t(j)]).SlerpAccurate(P.m_Rotation[std::size_t(j)], w).NormalizeCopy();
+                }
+            }
+        }
 
         void Transition(std::uint64_t Entity, std::uint64_t Source, const void* pSkel, float BlendTime, xanimation::pose& P, const std::function<bool(float, xanimation::pose&)>& NewPrevOf = {})
         {
