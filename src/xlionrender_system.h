@@ -719,6 +719,8 @@ namespace xlionrender
             Switch(Ent, A, animation::switch_reason::REQUEST, C.m_Clip, T0, Pose);
             pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = xmath::fvec3(0, 0, 0); pLoco->m_GuideVel = V; pLoco->m_DriveT = 0;
         }
+        // How hard a landing brakes what the body came down with, over what he can do himself: feet that stop a fall in a tenth of a second hold sideways 0.6 of that. World units/s^2
+        static float Blow(const animation& A) noexcept { return A.m_AirPart == animation::air_part::LAND && !A.m_bAirNow && A.m_Time < A.m_AirClip.m_Touch + 0.2f ? 6.0f * A.m_AirHit : 0.0f; }
         // IN THE AIR, once a frame on a FollowParent character: thrown up by a jump or off an edge, the take-off that goes the way it goes, at the time in it where the
         // body is; a long way down, the fall; before the floor, the landing that goes on the way asked and gives as much as the height wants, entered so that its
         // feet and the body touch together. The capsule is the physics' until it stands: then the landing leads it as its own feet go. true: it set the clip's time
@@ -726,6 +728,7 @@ namespace xlionrender
         {
             using part = animation::air_part; constexpr float G = 9.81f, Ahead = 0.2f;      // (s before the floor the landing begins: its blend)
             const bool bAir = pLoco && pLoco->m_bAir; A.m_bAirNow = bAir;
+            if (!bAir) A.m_AirFloor = Body.m_Y; A.m_AirRise = pT ? std::max(0.0f, Body.m_Y - A.m_AirFloor) / std::max(1e-6f, pT->m_Scale.m_X) : 0.0f;
             const bool bMine = A.m_AirPart != part::NONE && pPkg && A.m_bOneShot && A.m_ReturnClip >= 0 && A.m_Clip == A.m_AirClip.m_Clip && !A.m_bDown && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE;
             if (A.m_AirPart != part::NONE && !bMine) A.m_AirPart = part::NONE;
             const bool bMay = A.m_bAirClips && pLoco && pPkg && pT && pSkin && Dt > 0 && A.m_bMatching && !A.m_bDown && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && A.m_InteractPhase == 0 && A.m_Clip >= 0;
@@ -788,16 +791,19 @@ namespace xlionrender
             {
                 const bool bLong = A.m_AirPart != part::NONE; const float Fell = A.m_AirTop - Body.m_Y; A.m_AirT = 0;
                 if (bLong && A.m_AirPart != part::LAND && !Land(0, Fell)) { Done(); return true; }
-                if (A.m_AirPart == part::LAND) { if (A.m_AirClip.m_Touch - A.m_Time > 0.04f) { bSet = true; A.m_Time = A.m_AirClip.m_Touch; } A.m_ActWant = xmath::fvec3(1e9f, 0, 0); A.m_ActVel = V; A.m_AirTop = Body.m_Y; }
+                if (A.m_AirPart == part::LAND) { if (A.m_AirClip.m_Touch - A.m_Time > 0.04f) { bSet = true; A.m_Time = A.m_AirClip.m_Touch; } A.m_ActWant = xmath::fvec3(1e9f, 0, 0); A.m_ActVel = V; A.m_AirTop = Body.m_Y; A.m_AirHit = std::sqrt(2 * G * std::max(0.0f, Fell)); }
             }
             if (A.m_AirPart != part::LAND) return bSet;
-            // (the landing leads: the body goes as its feet go, what it came down with is taken up at LeadAccel; as fast as he asks, a fifth either way)
+            // (the landing leads: the body goes as its feet go, from moment to moment: the legs that take the fall brake for a tenth of a second, and over half a second that was gone - the body ran
+            // 12 cm ahead of the planted foot, until its leg was straight and the knee snapped 7 cm. What it came down with is taken up at LeadAccel, and in the first tenth by the
+            // blow itself: feet that stop a fall hold sideways 0.6 of it; as fast as he asks, a fifth either way)
+            constexpr float Near = 0.1f;
             const auto Out = Rw * A.m_AirClip.m_VelOut * Sc; const xmath::fvec3 Ask(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_ActTravel = Out;
-            const float So = Out.Length(), s = So > 0.5f * Sc && Ask.Length() > 0.3f * Sc ? std::clamp(Ask.Length() / So, 0.8f, 1.2f) : 1.0f; auto Vc = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, xanimation::GroundTime(A.m_AirClip, A.m_Time)); Vc.m_Y = 0; const auto Want = Rw * Vc * (Sc * s);
+            const float So = Out.Length(), s = So > 0.5f * Sc && Ask.Length() > 0.3f * Sc ? std::clamp(Ask.Length() / So, 0.8f, 1.2f) : 1.0f; auto Vc = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, xanimation::GroundTime(A.m_AirClip, A.m_Time, Near), Near); Vc.m_Y = 0; const auto Want = Rw * Vc * (Sc * s);
             if (A.m_ActWant.m_X > 1e8f) A.m_ActWant = Want;
             if ((V - A.m_ActVel).Length() > 0.8f * Sc) A.m_ActVel = V;
-            auto Left = A.m_ActVel - A.m_ActWant; Left.m_Y = 0; const float Mx = A.m_LeadAccel * Sc * Dt, L = Left.Length(); Left = L > Mx ? Left * ((L - Mx) / L) : xmath::fvec3(0, 0, 0);
-            A.m_ActWant = Want; A.m_ActVel = Want + Left; pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1; return bSet;
+            auto Left = A.m_ActVel - A.m_ActWant; Left.m_Y = 0; const float Can = std::max(1e-3f, A.m_LeadAccel * Sc), Mx = (Can + Blow(A)) * Dt, L = Left.Length(); Left = L > Mx ? Left * ((L - Mx) / L) : xmath::fvec3(0, 0, 0);
+            A.m_ActWant = Want; A.m_ActVel = Want + Left; pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1 + Blow(A) / Can; return bSet;
         }
         // (a landing opens once it has taken the fall: to another action soon after the touch, to the stick when he is half up again)
         static xanimation::action_windows WindowsOf(const animation& A, const xanim_package::anim_package& Pkg) noexcept
@@ -1442,6 +1448,8 @@ namespace xlionrender
                 TakeShove(A, pLoco, pT, pGame->m_Time.m_DeltaTime);
                 if (A.m_bDown) { A.m_Move = xmath::fvec3(0, 0, 0); A.m_bLeadHold = true; A.m_TravArm = 0; A.m_PairAsk.clear(); A.m_bStrikeAsk = false; }
                 PlanFacing(A, V, pLoco);
+                // (the stick let go while he goes aside or back, in the middle of a turn: he stops as he faces. Turned on toward where he slid, a stop to the left ended with its legs 90 degrees round)
+                if (auto& Ff = A.m_FacePlan.m_FollowFace; pT && Ff.LengthSq() > 0 && A.m_Ask.Length() < 0.1f) if (const auto F = pT->m_Rotation.ConjugateCopy() * Ff; std::fabs(std::atan2(F.m_X, F.m_Z)) > 0.7854f) Ff = xmath::fvec3(0, 0, 0);
                 FollowFace = A.m_FacePlan.m_FollowFace;
                 if (A.m_bActTravel && A.m_bOneShot && A.m_ActTravel.LengthSq() > 0 && A.m_ActWant.m_X < 1e8f && pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()))
                 {   // (an action faces so that its clip as a whole goes the way asked: facing wherever it went, a roll's own swing to a side turned the body with it and its legs back by 22 degrees)
@@ -1501,7 +1509,12 @@ namespace xlionrender
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
-                    else if (A.m_AirPart != animation::air_part::NONE && A.m_bAirNow) { A.m_RootOff = A.m_RootOff * std::exp(-Dt / 0.1f); A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (in the air the drawn body is where the physics has it)
+                    else if (A.m_AirPart != animation::air_part::NONE && A.m_bAirNow)
+                    {   // (in the air the drawn body comes to where the physics has it: a spring that starts from the speed it had, home before the landing. At once, a jump
+                        // on the spot slid 20 cm sideways from its first frame, 1.9 m/s)
+                        const float y = 2 * 0.69314718f / 0.15f, e = std::exp(-y * Dt); auto Vo = A.m_RootCatchV * -1.0f; const auto j = Vo + A.m_RootOff * y;
+                        A.m_RootOff = (A.m_RootOff + j * Dt) * e; A.m_RootCatchV = (Vo - j * (y * Dt)) * -e;
+                    }
                     else if (A.m_bRootOff)
                     {
                         const bool bTipLeft = std::exchange(A.m_bTipLeft, false);
@@ -1692,7 +1705,7 @@ namespace xlionrender
                 {
                     if (A.m_VelClip != A.m_Clip || A.m_VelJumps != std::uint32_t(A.m_MatchJumps)) { if (A.m_VelClip >= 0 && !A.m_bTip) A.m_VelCarry = VelWas - A.m_ClipVel; A.m_VelClip = A.m_Clip; A.m_VelJumps = std::uint32_t(A.m_MatchJumps); }
                     if (A.m_bTip) A.m_VelCarry = xmath::fvec3(0, 0, 0);
-                    const float L = A.m_VelCarry.Length(), Dn = s_Carry * A.m_LeadAccel * (pT ? pT->m_Scale.m_X : 1.0f) * pGame->m_Time.m_DeltaTime;
+                    const float L = A.m_VelCarry.Length(), Dn = (s_Carry * A.m_LeadAccel * (pT ? pT->m_Scale.m_X : 1.0f) + Blow(A)) * pGame->m_Time.m_DeltaTime;
                     A.m_VelCarry = L > Dn ? A.m_VelCarry * ((L - Dn) / L) : xmath::fvec3(0, 0, 0);
                     A.m_ClipVel = A.m_ClipVel + A.m_VelCarry;
                     if (A.m_bTrav || A.m_Fight != animation::fight::NONE) { A.m_ClipVel = VelWas; A.m_VelCarry = xmath::fvec3(0, 0, 0); }
@@ -1919,9 +1932,13 @@ namespace xlionrender
                     Max *= A.m_TurnRamp * A.m_TurnRamp * (3 - 2 * A.m_TurnRamp);
                 }
                 if (A.m_bLeadHold) Max = 0;                         // (LookLead: the body waits for the head)
-                const float Turn = std::clamp(Err, -Max, Max);
+                // (it goes with the way asked as that turns, and closes what is between them softly: at once, a turning start that ended 4 degrees past the travel was put back in one frame,
+                // legs and all, and every turn stopped dead from 270 degrees a second)
+                const float To = std::atan2(A.m_Face.m_X, A.m_Face.m_Z), With = A.m_FaceToT > 0 ? std::remainder(To - A.m_FaceTo, 6.2831853f) : 0.0f, w = std::fabs(With) < 0.1f ? With : 0.0f; A.m_FaceTo = To; A.m_FaceToT = 2;
+                const float Turn = std::clamp(w + (Err - w) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.05f)), -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
+            A.m_FaceToT = std::max(0, A.m_FaceToT - 1);
             A.m_bLow = pLoco && pLoco->m_bLow;
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
             if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); const auto& Fa = pLoco->m_Face; const auto& Mo = pLoco->m_Move; const float To = (Fa.m_X != 0 || Fa.m_Z != 0) && (Mo.m_X != 0 || Mo.m_Z != 0) ? std::atan2(Mo.m_X, Mo.m_Z) - std::atan2(Fa.m_X, Fa.m_Z) : 0.0f; const auto& Ws = It->second.m_Ways;      // (facing one way, back and aside go slower than ahead)

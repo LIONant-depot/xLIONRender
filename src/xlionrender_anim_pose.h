@@ -97,7 +97,7 @@ namespace xlionrender
         {
             const int Hips = S.m_Warp.m_Hips; if (Hips < 0 || S.m_Warp.m_Legs.empty()) return false;
             thread_local xanimation::details::rigid_worlds W, Wr; const auto Par = S.view().m_Parent; const auto Height = [&](const xanimation::pose& P) { xmath::fvec3 At(0, 0, 0); for (int b = Hips; b >= 0; b = Par[std::size_t(b)]) At = P.m_Position[std::size_t(b)] + P.m_Rotation[std::size_t(b)] * At; return At.m_Y; };
-            const float Rest = Height(S.m_Rest), Up = Height(m_AnimPose) / std::max(1e-6f, Rest); Tr.m_HipsUp = Up; if (Up > 0.8f || (m_pSpringAnim && m_pSpringAnim->m_bAirNow && m_pSpringAnim->m_AirPart != animation::air_part::NONE)) return false;      // (in the air there is no floor at his origin: a foot below it was pushed up, the knee 32 cm in a frame)
+            const float Rest = Height(S.m_Rest), Up = Height(m_AnimPose) / std::max(1e-6f, Rest); Tr.m_HipsUp = Up; if (Up > 0.8f || (m_pSpringAnim && (m_pSpringAnim->m_bTrav || (m_pSpringAnim->m_bAirNow && m_pSpringAnim->m_AirPart != animation::air_part::NONE)))) return false;      // (in the air there is no floor at his origin: a foot below it was pushed up, the knee 32 cm in a frame. Nor over a fence or up a ledge)
             const float In = std::clamp((0.8f - Up) / 0.25f, 0.0f, 1.0f);      // (the arms come under it as the hips go down: all at once, a roll's hands jumped 20 cm out of the floor in a frame)
             if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Keep = [&](int a, int b, int c, float w)
@@ -128,18 +128,21 @@ namespace xlionrender
             {   // (what the rules make of the clip's legs, before and now - not what the clip itself did in this frame: held for a fifth of a second, the knees that bend as he lands
                 // stayed straight and pushed the feet 17 cm into the floor)
                 const bool bClipWas = Tr.m_LegClipWas.size() == n && Tr.m_LegClip.size() == n; Tr.m_LegOff.resize(n); Tr.m_LegFade = 1;
+                // (and the hips: they stand a little lower than the clip's so that the legs reach, and rose 2 cm at once as he left the floor)
+                Tr.m_HipOff = bClipWas && S.m_Warp.m_Hips >= 0 ? (Tr.m_HipWas - Tr.m_HipClipWas) - (m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)] - Tr.m_HipClip) : xmath::fvec3(0, 0, 0);
                 for (std::size_t i = 0; i < n; ++i) Tr.m_LegOff[i] = bClipWas ? (Tr.m_LegWas[i] * Tr.m_LegClipWas[i].ConjugateCopy()) * (Q[At(i)] * Tr.m_LegClip[i].ConjugateCopy()).ConjugateCopy() : Tr.m_LegWas[i] * Q[At(i)].ConjugateCopy();
             }
             Tr.m_bOffFeet = bOff;
             if (Tr.m_LegFade > 0 && Tr.m_LegOff.size() == n)
             {
                 const float f = Tr.m_LegFade, w = f * f * (3 - 2 * f); Tr.m_LegFade = std::max(0.0f, f - Dt / 0.2f);
+                if (bOff && S.m_Warp.m_Hips >= 0) { auto& Ph = m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)]; Ph = Ph + Tr.m_HipOff * w; }
                 for (std::size_t i = 0; i < n; ++i) { auto O = Tr.m_LegOff[i]; if (O.m_W < 0) O = xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W); Q[At(i)] = (xmath::fquat(O.m_X * w, O.m_Y * w, O.m_Z * w, 1 + (O.m_W - 1) * w).NormalizeSafeCopy() * Q[At(i)]).NormalizeSafeCopy(); }
             }
             Tr.m_LegWas.resize(n); for (std::size_t i = 0; i < n; ++i) Tr.m_LegWas[i] = Q[At(i)];
-            Tr.m_LegClipWas = Tr.m_LegClip;
+            Tr.m_LegClipWas = Tr.m_LegClip; if (S.m_Warp.m_Hips >= 0) { Tr.m_HipWas = m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)]; Tr.m_HipClipWas = Tr.m_HipClip; }
         }
-        struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; };
+        struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; xanimation::pole_side m_Side; };
         std::unordered_map<std::uint64_t, std::array<arm_keep, 4>> m_ArmKeep;      // (two arms, two legs)
         template<typename T_RAY> void KeepLimbsOut(const xskeleton::skeleton& Skel, std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, bool bOn, T_RAY&& Ray)
         {
@@ -176,9 +179,9 @@ namespace xlionrender
                 auto& K = It->second[std::size_t(h)];
                 const auto Ease = [&](xmath::fvec3& V, const xmath::fvec3& To) { auto D = To - V; const float L = D.Length(); if (To.LengthSq() >= V.LengthSq()) { if (L > 3 * Sc * Dt) D = D * (3 * Sc * Dt / L); } else D = D * (1 - std::exp(-Dt / 0.1f)); V = V + D; };
                 Ease(K.m_Hand, Want.m_Hand); Ease(K.m_Elbow, Want.m_Elbow);
-                if (K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() < 1e-6f) { K = {}; continue; }
+                if (K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() < 1e-6f && K.m_Side.Home()) { K = {}; continue; }
                 bLeft = bMoved = true; const auto ToM = [&](const xmath::fvec3& v) { return Rot.ConjugateCopy() * v * (1 / Sc); };
-                const auto R = xanimation::SolveTwoBonePole(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + ToM(K.m_Hand), W.m_P[b] + ToM(K.m_Elbow));
+                const auto R = xanimation::SolveTwoBonePole(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + ToM(K.m_Hand), W.m_P[b] + ToM(K.m_Elbow), &K.m_Side, Dt);
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 P.m_Local.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); P.m_Local.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); P.m_Local.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
@@ -324,6 +327,7 @@ namespace xlionrender
                             {
                                 auto& Tr = m_Tracks[Entity];
                                 Tr.m_LegClip.clear(); for (const auto& L : S.m_Warp.m_Legs) for (const int b : { L.m_Thigh, L.m_Calf, L.m_Foot }) Tr.m_LegClip.push_back(m_AnimPose.m_Rotation[std::size_t(b)]);
+                                if (S.m_Warp.m_Hips >= 0) Tr.m_HipClip = m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)];
                                 const auto Now = std::chrono::steady_clock::now();
                                 const float Dt = Tr.m_LockT.time_since_epoch().count() ? Elapsed(Tr.m_LockT, Now) : 0.0f;
                                 Tr.m_LockT = Now;
@@ -1000,8 +1004,8 @@ namespace xlionrender
             xanimation::inertializer                m_In;
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
-            std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false;     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
-            struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; };
+            std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false; xmath::fvec3 m_HipClip{ 0, 0, 0 }, m_HipClipWas{ 0, 0, 0 }, m_HipWas{ 0, 0, 0 }, m_HipOff{ 0, 0, 0 };     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
+            struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; bool m_bAir = false; };      // (bAir: a clip of the air; the others stay on the floor they ran on while a jump leaves it)
             std::vector<fade_layer>                 m_Fade; fade_layer m_FadeNow; const void* m_pFadePkg = nullptr; xanimation::warp_params m_WarpNow, m_WarpFrom; float m_WarpAge = 1e9f, m_Whole = 0, m_PoseDt = -1;     // (CrossFade: the clips still playing under the one that plays, oldest first)
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
@@ -1080,7 +1084,7 @@ namespace xlionrender
             }
             else if (bNew || Tr.m_pFadePkg != pPkg) { Tr.m_Fade.clear(); N = {}; }      // (from an action: the inertializer's)
             else { if (Dt > 0) if (const float R = (Time - N.m_Time) / Dt; R > 0.2f && R < 2.0f) N.m_Rate = R; N.m_Age += Dt; }
-            N.m_Clip = iClip; N.m_Time = Time; N.m_bMirror = bMirror; N.m_SpaceB = pA->m_SpaceB < int(pPkg->getClips().size()) ? pA->m_SpaceB : -1; N.m_SpaceW = pA->m_SpaceW; N.m_SpaceOff = pA->m_SpaceOff; Tr.m_pFadePkg = pPkg;
+            N.m_Clip = iClip; N.m_Time = Time; N.m_bMirror = bMirror; N.m_SpaceB = pA->m_SpaceB < int(pPkg->getClips().size()) ? pA->m_SpaceB : -1; N.m_SpaceW = pA->m_SpaceW; N.m_SpaceOff = pA->m_SpaceOff; N.m_bAir = pA->m_AirPart != animation::air_part::NONE; Tr.m_pFadePkg = pPkg;
             for (auto& L : Tr.m_Fade)
             {
                 L.m_Age += Dt; L.m_Time += Dt * L.m_Rate; const float T = Len(L.m_Clip);
@@ -1094,9 +1098,10 @@ namespace xlionrender
             const auto Sample = [&](const anim_track::fade_layer& L, xanimation::pose& Q)
             {
                 if (!xanimation::SampleClip(S, *pPkg, L.m_Clip, L.m_Time, L.m_bMirror, Q, m_AnimScratch) || Q.count() != P.count()) return false;
+                const auto Floor = [&] { if (!L.m_bAir) Q.m_Position[0].m_Y -= pA->m_AirRise; return true; };
                 if (const float La = Len(L.m_Clip), Lb = L.m_SpaceB >= 0 ? Len(L.m_SpaceB) : 0.0f; La > 0 && Lb > 0)
                 { thread_local xanimation::pose Qb, Mx; if (xanimation::SampleClip(S, *pPkg, L.m_SpaceB, std::fmod(L.m_Time / La * Lb + L.m_SpaceOff + 2 * Lb, Lb), L.m_bMirror, Qb, m_AnimScratch)) { xanimation::Blend(Q, Qb, L.m_SpaceW, Mx); Q = Mx; } }
-                return true;
+                return Floor();
             };
             const auto Over = [&](xanimation::pose& Under, const xanimation::pose& Top, float Age, float T)
             { for (std::size_t i = 0; i < W.size(); ++i) W[i] = FadeWeight(Age, Leg[i] != 0, T); thread_local xanimation::pose Mx; xanimation::BlendMasked(Under, Top, 1.0f, W, Mx); Under = Mx; };

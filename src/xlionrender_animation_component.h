@@ -182,7 +182,7 @@ namespace xlionrender
         air_part            m_AirPart = air_part::NONE; // (runtime, like the rest)
         bool                m_bAirNow = false;          // nothing under the feet
         xanimation::air_clip m_AirClip;
-        float               m_AirT = 0, m_AirUp = 0, m_AirTop = 0, m_AirWait = 0;      // s off the floor, how fast up as it left it, the highest it was, s a landing waits for the floor
+        float               m_AirT = 0, m_AirUp = 0, m_AirTop = 0, m_AirWait = 0, m_AirHit = 0, m_AirFloor = 0, m_AirRise = 0;      // s off the floor, how fast up as it left it, the highest it was, s a landing waits for the floor, how fast down it met it
         xmath::fvec3        m_AirFace{ 0, 0, 0 };       // the way it faced as it left
         std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)
         // S1 (KINEMATION superset): an overlay slot - a second clip of the package played over the pose on a part of the body
@@ -288,6 +288,7 @@ namespace xlionrender
         float               m_TipScale = 1;         // (turn in place: the clip's root turn scaled to land on the facing asked; not saved)
         float               m_TipRate = 1;          // (turn in place: its clip's playback rate - a turn into a start goes quicker; not saved)
         bool                m_bTipTravel = false;   // (a turn-around at a run: its clip brakes, plants, turns and pushes off, and the capsule goes as the clip does; not saved)
+        float               m_FaceTo = 0; int m_FaceToT = 0;     // (the way asked to face at the last update, world, and whether there was one; not saved)
         bool                m_bTipLeft = false;     // (it ended the update before: the clip has no speed to read yet, the drawn body still goes as the capsule was sent; not saved)
         float               m_TipCap = 0;           // (after a turn into a start: the root offset's cap, coming down as the body closes the gap - no snap; not saved)
         bool                m_bTipStart = false;    // (turn in place into a start: a move asked behind the body; the move does not end it; not saved)
