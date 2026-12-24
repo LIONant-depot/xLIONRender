@@ -2204,7 +2204,6 @@ namespace xlionrender
                         }
                 }
                 xanimation::matching_weights Wt; if (const char* e = xlionrender::Env("XLION_ANIM_TRUNK")) Wt.m_Trunk = float(std::atof(e));      // (0: the search without the trunk, for comparing)
-                if (const char* e = xlionrender::Env("XLION_ANIM_POSEROOT")) Wt.m_bPoseByRoot = *e == '1';
                 M.m_Db = xanimation::BuildMatchingDb(SD.view(), SD.m_Warp, SD.m_Rest, M.m_Clips, Wt);
                 if (M.m_SideOn != 0) for (float& y : M.m_Db.m_EntryHipsYaw) y = std::remainder(y - M.m_SideOn, 6.2831853f);      // (the twist a lock-on counts: from how it stands)
                 M.m_Limits = xanimation::MeasureVehicleLimits(Pkg);
