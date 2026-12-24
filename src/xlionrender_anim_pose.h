@@ -670,7 +670,9 @@ namespace xlionrender
                 // (the elbow keeps to its hinge: a punch's pose straightens the arm and passes the line a little; the hand held just short of it kept 5 cm of
                 // bend and threw the elbow from one side to the other in two frames - SmokeTests spam course 2026-12-23)
                 static const bool s_Hinge = [] { const char* e = xlionrender::Env("XLION_ELBOW_HINGE"); return !(e && *e == '0'); }(); const bool bHinge = s_Hinge && Arm.m_Bend.LengthSq() > 0;
-                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : W.m_P[c] + (Goal - W.m_P[c]) * (A.m_bPair ? A.m_PairHold[std::size_t(h)] : w), bHinge ? W.m_R[a] * Arm.m_Bend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.97f, true, bHinge);
+                static const bool s_bPulled = [] { const char* e = xlionrender::Env("XLION_ANIM_HANDGO"); return e && *e == '0'; }();      // (0: held to the place while it lets go, as before 2026-12-25)
+                const float Reach = 0.97f * ((W.m_P[b] - W.m_P[a]).Length() + (W.m_P[c] - W.m_P[b]).Length());
+                const auto R = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], bBlow ? BlowTo(W.m_P[c], Goal) : !A.m_bPair && !s_bPulled ? Tr.m_Held[std::size_t(h)].Update(W.m_P[c], Goal, W.m_P[a], Reach, w, A.m_TravPath.Leans(A.m_Time)) : W.m_P[c] + (Goal - W.m_P[c]) * (A.m_bPair ? A.m_PairHold[std::size_t(h)] : w), bHinge ? W.m_R[a] * Arm.m_Bend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, bBlow || A.m_bPair || s_bPulled ? 0.97f : 1.0f - 0.03f * std::clamp(w, 0.0f, 1.0f), true, bHinge);      // (kept short of straight as much as it is held: all at once, a straight arm bent in the first frame)
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
@@ -1068,6 +1070,7 @@ namespace xlionrender
             std::vector<int>                        m_LeanChain;
             float                                   m_LeanMax = 0; int m_LeanN = 0; std::vector<float> m_LeanSeen;
             std::uint32_t                           m_FlinchSerial = 0; float m_FlinchAge = 1e9f;      // KN3
+            std::array<xanimation::held_hand, 2>    m_Held{};       // (a traversal's hands: how far each was off its clip's as it let go)
             xmath::fvec3                            m_BlowOff{ 0, 0, 0 }; std::uint32_t m_BlowSwitch = 0;      // (a blow's limb: how far it is pushed to its goal now)
             xanimation::balance_arms_state          m_Arms; xanimation::reflex_rig m_ArmsRig; const xskeleton::skeleton* m_pArmsSkel = nullptr; float m_ArmsPeakW = 0, m_ArmsPeakDeg = 0, m_ArmsPeakAdd = 0;      // v2 stage 2
             const xanimation::aim_space*            m_pAimSpace = nullptr; xanimation::look_at_chain m_AimPoseChain; xanimation::look_at_state m_AimSt; std::vector<float> m_AimMask; std::chrono::steady_clock::time_point m_AimT;     // aim poses
