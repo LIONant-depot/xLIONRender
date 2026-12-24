@@ -165,6 +165,16 @@ namespace xlionrender
         bool                m_bTipBend = false;     // (runtime: the turn at a run is a bend, not a turn-around; TipAsk: the move it was picked for, BendOff: s the stick has asked for something else)
         xmath::fvec3        m_TipAsk{ 0, 0, 0 };
         float               m_BendOff = 0;
+        // STANDING FOR A WHILE: the package's own idle variations (clips that stand at both ends and are not marked for anything), one now and then, never the same
+        // twice running; anything asked ends it
+        float               m_IdleVary = 8.0f;
+        float               m_StillT = 0;           // (runtime: s it has stood)
+        int                 m_BreakLast = -1, m_nBreaks = 0;    // (runtime: the last one played, how many)
+        bool                m_bIdleBreak = false;   // (runtime: the clip on the spot is one)
+        xanimation::curve_rate m_Curve;             // (runtime: how fast the way asked goes round)
+        float               m_CurveAccel = 0;       // (runtime: how hard the set's own tightest curve pulls to the side, units/s2; 0: it has none)
+        bool                m_bTipFlip = false;     // (runtime: the turning clip is a reversal, made facing one way: motion/xanimation_reversal.h)
+        float               m_FlipFrom = 0, m_FlipGoes = 0, m_FlipOff[2] = { 0, 0 };     // (runtime: the clip's second it was entered at and goes the new way from; how far the ways he goes are off the clip's, rad)
         // IN THE AIR (motion/xanimation_air.h): the physics throws the body up, carries it and brings it down; the package's take-offs, falls and landings
         // follow it. Which clip is which is read from the height of its root (root motion XYZ): nothing to name or mark
         bool                m_bAirClips = true;
@@ -366,6 +376,7 @@ namespace xlionrender
         , obj_member<"RootLag", &animation::m_RootLag, member_help<"FollowParent: the drawn body follows its clip's own motion and lags the capsule it follows, the gap closing with this half-life in seconds (R228: the capsule stays game-fast, the body absorbs the gap - a turn or a stop eases in the body while the capsule snaps). 0: the body sits on the capsule">>
         , obj_member<"RootLagCap", &animation::m_RootLagCap, member_help<"FollowParent with RootLag: the farthest the body may be from its capsule, metres">>
         , obj_member<"ClipLead", &animation::m_ClipLead, member_help<"FollowParent with a Locomotion: the clip leads the travel. A start, stop or turn clip sets the character's speed as it was performed - it leans, then it moves - and the capsule follows it; a loop is led by the ask as before, at LeadAccel. The number is the budget: how far, in metres, the travel may fall behind what the player asked before the ask takes over. 0: off">>
+        , obj_member<"IdleVary", &animation::m_IdleVary, member_help<"Standing with nothing asked, it plays one of the package's idle variations about every so many seconds (0: never). They are the clips that stand still at both ends, do not loop and have no marker; without any, nothing happens. Whatever is asked ends it at once">>
         , obj_member<"AirClips", &animation::m_bAirClips, member_help<"In the air the package's take-off, fall and landing clips play, with the physics deciding the flight: it jumps as high as they do, and lands on the clip that goes on the way it is asked to. Found by themselves, from the height of each clip's root (RootMotion XYZ)">>
         , obj_member<"ActionControl", &animation::m_bActionControl, member_help<"A Locomotion's Action (a roll, a jump, a strike) commits: it keeps its travel, and an action asked meanwhile waits. Then it opens: the next action may start, and the stick takes over when it asks for something else and the pose is near a walking one. Markers named Cancel and Exit in the clip say when (none: 60 % and 45 % of it). An action asked as +Name starts at once (a hit, the next piece of a chain). Off: an action plays to its end and a new one cuts in on any frame">>
         , obj_member<"Combat", &animation::m_bCombat, member_help<"It can strike and be struck. The Locomotion's Action Strike takes the package's strike clip (marker Strike) that reaches the nearest other character with Combat on, and bends its way so that the fist or the foot lands on it; at that moment the other one plays the reaction (marker React) that goes the way it was pushed. Which limb hits, when and how hard, and which way a reaction goes, are measured from the clips">>
