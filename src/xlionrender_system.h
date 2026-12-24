@@ -1569,7 +1569,7 @@ namespace xlionrender
                     xmath::fvec3 Want = A.m_FacePlan.m_Head;      // (the facing arbiter's)
                     if (Want.Length() < 0.1f) Want = A.m_MoveAhead.Length() > 0.3f ? A.m_MoveAhead : xmath::fvec3(0, 0, 0);
                     float Yaw = 0;
-                    if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = std::atan2(F.m_X, F.m_Z); }
+                    if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), A.m_bTip ? 0.0f : A.m_AheadYaw); }      // (a clip that turns goes round its own way)
                     A.m_AheadYaw = std::clamp(Yaw, -1.2217305f, 1.2217305f);        // (the look-at chain's 70 deg)
                 }
             }
@@ -1674,7 +1674,7 @@ namespace xlionrender
             {
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_AirPart == animation::air_part::LAND ? xanimation::GroundTime(A.m_AirClip, Before) : Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
-                Wp = xanimation::WarpFor(CV, A.m_Move);
+                Wp = xanimation::WarpFor(CV, A.m_Move, {}, SideOf(A));
                 // (an action has its own time, a leap falls no faster because the body still slides: a jump on the spot asked as a run ended played at twice its
                 // speed, up at 11 m/s. A roll may still give a little)
                 // (an action on the spot, asked while he still slides: its legs do not step the way he goes. A jump's were turned 84 degrees)
@@ -1687,8 +1687,9 @@ namespace xlionrender
             // the AnimDemo pops, seen in the motion trace. The pose and the root motion both take the eased values)
             {
                 const float K = A.m_bWarpEased ? 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.15f) : 1.0f;
-                float d = Wp.m_Angle - A.m_WarpAngleEased; while (d > 3.14159265f) d -= 6.2831853f; while (d < -3.14159265f) d += 6.2831853f;
-                A.m_WarpAngleEased += d * K; A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
+                const auto Fw = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1); const float Body = std::atan2(Fw.m_X, Fw.m_Z), Turned = A.m_bWarpEased ? std::remainder(Body - A.m_WarpBody, 6.2831853f) : 0.0f; A.m_WarpBody = Body;
+                static const bool s_bPast = [] { const char* e = xlionrender::Env("XLION_ANIM_BENDPAST"); return e && *e == '1'; }();      // (1: the bend goes past the way asked, as before 2026-12-25)
+                A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
                 Wp.m_Angle = A.m_WarpAngleEased; Wp.m_Stride = A.m_WarpStrideEased;
                 // (the stride's direction turned by the EASED angle, as the legs and the root motion are: from the target angle, during every turn
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
@@ -1926,7 +1927,7 @@ namespace xlionrender
             if (pT && (!A.m_bTip || A.m_bTipFlip) && !A.m_bTrav && A.m_Fight == animation::fight::NONE && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s); not while a turn in place plays
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
-                const float Err = std::atan2(F.m_X, F.m_Z); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
+                const float Err = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), A.m_FacePlan.m_bFaceIsTravel ? SideOf(A) : 0.0f); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
                 static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAheadTurn)
                 {   // look first: the body starts turning once the head has had LookLead to lead, then its rate eases in over TurnEase (the head's
@@ -2128,6 +2129,9 @@ namespace xlionrender
                 std::printf("[AnimFace] %s -> %s\n", Names[int(Was)], Names[int(P.m_Mode)]); std::fflush(stdout);
             }
         }
+
+        // Which way round he goes when what is asked is behind him: the way his legs bend already, or before they do, the way his head looks (radians, 0: not chosen)
+        static float SideOf(const animation& A) noexcept { return std::fabs(A.m_WarpAngleEased) > 0.0175f ? A.m_WarpAngleEased : A.m_AheadYaw; }
 
         void Match(animation& A, const skinned_mesh& Skin, const xanim_package::anim_package& Pkg, const xlioncore::transform* pT, const xecs::component::entity& Ent, const xecs::component::parent* pParent, bool bFaceIsTravel = false) noexcept
         {

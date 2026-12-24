@@ -70,7 +70,7 @@ namespace xlionrender
         float               m_WarpAngle  = 0;       //   radians about +Y from the clip's travel to Move
         xmath::fvec3        m_WarpDir   {0, 0, 1};  //   the travel the stride is along (model space)
         xmath::fvec3        m_WarpClipDir{0, 0, 0}; //   (runtime: the clip's own travel line, eased as the angle is; not saved)
-        float               m_WarpAngleEased = 0, m_WarpStrideEased = 1; bool m_bWarpEased = false;     // (the warp eased toward what is asked: no snap at a jump)
+        float               m_WarpAngleEased = 0, m_WarpStrideEased = 1, m_WarpBody = 0; bool m_bWarpEased = false;     // (the warp eased toward what is asked: no snap at a jump)
         bool                m_bMatching = false;    // K4: motion matching picks the clip and time from the package's clips by Move (a database built once per package)
         bool                m_bFaceMove = false;    // with MotionMatching: the character turns to face where it moves (the turn clips are chosen); off: it keeps its facing, the legs warp toward the move
         bool                m_bMoveInWorld = false; // Move is a world direction (not the entity's frame): "go there" stays there while the character turns
