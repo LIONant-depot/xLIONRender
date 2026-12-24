@@ -157,7 +157,7 @@ namespace xlionrender
         xanimation::action_buffer m_ActWait;        // (runtime: the action waiting, and for how long)
         std::string         m_ActWaitName;          // (runtime)
         std::uint32_t       m_ActSwitch = 0;        // (runtime: the clip change the travel below belongs to)
-        xmath::fvec3        m_ActTravel {0, 0, 0}, m_ActVel {0, 0, 0};     // (runtime, world m/s: where the action goes, and the speed on the way to it)
+        xmath::fvec3        m_ActTravel {0, 0, 0}, m_ActVel {0, 0, 0}, m_ActWant {0, 0, 0};     // (runtime, world m/s: where the action goes, and the speed on the way to it)
         float               m_AirHold = 0;          // (runtime: s an ended action has held its last pose in the air)
         bool                m_bActTravel = false;   // (runtime: the action holds the capsule)
         std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)

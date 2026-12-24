@@ -731,13 +731,25 @@ namespace xlionrender
                     A.m_ActTravel = S >= 0.5f * Sc && Dir.Length() > 1e-4f ? Dir * (S / Dir.Length()) : xmath::fvec3(0, 0, 0);
                 }
                 if (!A.m_bActTravel) A.m_ActVel = V;
-                A.m_bActTravel = true; A.m_ActSwitch = A.m_nSwitches;
+                A.m_bActTravel = true; A.m_ActSwitch = A.m_nSwitches; A.m_ActWant = xmath::fvec3(1e9f, 0, 0);
             }
+            // (it goes as its clip goes from moment to moment, not at its average: a roll slows as he goes over his back and speeds up as he comes to his feet. Held
+            // to one speed, its legs were made to step from 0.79 to 1.34 of their own and turned 22 degrees either way to keep up)
+            auto Want = A.m_ActTravel;
+            static const bool s_Pace = [] { const char* e = xlionrender::Env("XLION_ANIM_ACT_PACE"); return !(e && *e == '0'); }();
+            if (const auto Vo = xanimation::ClipVelocity(*pPkg, A.m_Clip), Vc = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_Time); s_Pace && A.m_ActTravel.LengthSq() > 0 && std::hypot(Vo.m_X, Vo.m_Z) >= 0.5f)
+            {
+                const float So = std::hypot(Vo.m_X, Vo.m_Z), Sn = std::min(2 * So, std::hypot(Vc.m_X, Vc.m_Z)), L = A.m_ActTravel.Length();
+                float Aside = Sn > 0.1f * So ? std::atan2(Vo.m_Z * Vc.m_X - Vo.m_X * Vc.m_Z, Vo.m_X * Vc.m_X + Vo.m_Z * Vc.m_Z) : 0.0f; if (A.m_bMirror) Aside = -Aside;
+                if (std::fabs(Aside) > 0.8f) Aside = 0;      // (a clip that turns: its speed only)
+                Want = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Aside) * A.m_ActTravel * (Sn * Sc * A.m_Speed / L);
+            }
+            if (A.m_ActWant.m_X > 1e8f) A.m_ActWant = Want;
             if ((V - A.m_ActVel).Length() > 0.8f * Sc) A.m_ActVel = V;            // (held back by the world)
             if (A.m_Time >= ActionWindowsOf(*pPkg, A.m_Clip).m_Exit && !xanimation::MoveDisagrees(A.m_ActTravel, Ask)) { A.m_ActVel = V; pLoco->m_DriveT = 0; return; }
-            auto dV = A.m_ActTravel - A.m_ActVel; dV.m_Y = 0;
-            const float Mx = A.m_LeadAccel * Sc * Dt, L = dV.Length();
-            A.m_ActVel = A.m_ActVel + (L > Mx ? dV * (Mx / L) : dV);
+            // (what he brought into it is taken up at LeadAccel; the clip's own speeding up and slowing down is followed)
+            auto Left = A.m_ActVel - A.m_ActWant; Left.m_Y = 0; const float Mx = A.m_LeadAccel * Sc * Dt, L = Left.Length();
+            Left = L > Mx ? Left * ((L - Mx) / L) : xmath::fvec3(0, 0, 0); A.m_ActWant = Want; A.m_ActVel = Want + Left;
             pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1;
         }
         // (BALANCE: a push, taken by the feet or by steps. The feet hold it while the capture point - where the body comes to rest, v sqrt(h / g) on - stays over them,
@@ -1234,6 +1246,11 @@ namespace xlionrender
                 if (A.m_bDown) { A.m_Move = xmath::fvec3(0, 0, 0); A.m_bLeadHold = true; A.m_TravArm = 0; A.m_PairAsk.clear(); A.m_bStrikeAsk = false; }
                 PlanFacing(A, V, pLoco);
                 FollowFace = A.m_FacePlan.m_FollowFace;
+                if (A.m_bActTravel && A.m_bOneShot && A.m_ActTravel.LengthSq() > 0 && A.m_ActWant.m_X < 1e8f && pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()))
+                {   // (an action faces so that its clip as a whole goes the way asked: facing wherever it went, a roll's own swing to a side turned the body with it and its legs back by 22 degrees)
+                    auto Vo = xanimation::ClipVelocity(*pPkg, A.m_Clip); if (A.m_bMirror) Vo.m_X = -Vo.m_X; const float a = std::atan2(Vo.m_X, Vo.m_Z);
+                    if (std::fabs(a) < 0.8f && FollowFace.LengthSq() > 0) FollowFace = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), -a) * A.m_ActTravel;
+                }
                 if (A.m_bShoveStep) { FollowFace = A.m_ShoveFace; A.m_FacePlan.m_FollowFace = xmath::fvec3(0, 0, 0); }      // (pushed, he keeps facing the way he did: it steps back or aside)
                 {   // (where the velocity is heading: matching searched with the velocity now only and the clip lagged the body's starts and
                     // brakes - SoccerAnim feet ~130 cm/s; Fable's order: an acceleration-aware wish first)
@@ -1441,6 +1458,8 @@ namespace xlionrender
                 Wp = xanimation::WarpFor(CV, A.m_Move);
                 // (an action has its own time, a leap falls no faster because the body still slides: a jump on the spot asked as a run ended played at twice its
                 // speed, up at 11 m/s. A roll may still give a little)
+                // (an action on the spot, asked while he still slides: its legs do not step the way he goes. A jump's were turned 84 degrees)
+                if (A.m_bOneShot && std::hypot(xanimation::ClipVelocity(*pPkg, A.m_Clip).m_X, xanimation::ClipVelocity(*pPkg, A.m_Clip).m_Z) < 0.5f) { Wp.m_Stride = 1; Wp.m_Angle = 0; Wp.m_Slide = xmath::fvec3(0, 0, 0); }
                 if (A.m_bOneShot) Wp.m_Rate = CV.Length() > 0.5f * pT->m_Scale.m_X ? std::clamp(Wp.m_Rate, 0.8f, 1.25f) : 1.0f;
                 if (const float L = CV.Length(); L > 1e-4f) { ClipDir = CV * (1.0f / L); ClipSpeed = L; }
                 A.m_Time = Before + pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate * Wp.m_Rate * SpaceRate;
@@ -1580,11 +1599,13 @@ namespace xlionrender
             // warped up to 71 deg while the code spun it at 270 deg/s - the turn-around starts that crossed its legs
             // At a run (2026-12-22): asked back the way it came (more than 135 deg off its travel), it plays a turn clip that TRAVELS - runs on, plants,
             // turns, pushes off - and the capsule goes as the clip does (LeadTravel). A clip that travels is never the turn of a body that stands
-            xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false, bTipTravel = false, bTipAside = false;      // (Aside: to the side, not behind - only a start that turns does it, never a turn on the spot first)
+            // Round a bend (2026-12-24): asked 35 to 135 deg off its travel at a run, a clip that takes the body round by about as much, if the set has one
+            xmath::fvec3 TipAsk(0, 0, 0); bool bTipStart = false, bTipTravel = false, bTipBend = false, bTipAside = false;      // (Aside: to the side, not behind - only a start that turns does it, never a turn on the spot first)
             if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0 && A.m_ClipLead > 0 && A.m_bLeading && !A.m_bTip && A.m_FacePlan.m_bMayTipStart)
             {
+                static const bool s_bBends = [] { const char* e = xlionrender::Env("XLION_ANIM_BENDS"); return !(e && *e == '0'); }();
                 const float Sr = A.m_LeadVel.Length(), Sa = A.m_MoveAhead.Length();
-                if (Sr > 2.0f * std::max(1e-6f, pT->m_Scale.m_X) && Sa > 1.0f && A.m_LeadVel.Dot(A.m_MoveAhead) < -0.7071f * Sr * Sa) { TipAsk = A.m_MoveAhead; bTipStart = bTipTravel = true; }
+                if (Sr > 2.0f * std::max(1e-6f, pT->m_Scale.m_X) && Sa > 1.0f && A.m_LeadVel.Dot(A.m_MoveAhead) < (s_bBends ? 0.82f : -0.7071f) * Sr * Sa) { TipAsk = A.m_MoveAhead; bTipStart = bTipTravel = true; bTipBend = A.m_LeadVel.Dot(A.m_MoveAhead) >= -0.7071f * Sr * Sa; }
             }
             if (A.m_bMatching && A.m_bFollowParent && pParent && pT && !A.m_bOneShot && !A.m_bRootMotion && A.m_Clip >= 0
                 && !bTipTravel && (A.m_ClipLead <= 0 || A.m_LastVel.Length() < 0.5f * pT->m_Scale.m_X)      // (a turn on the spot is for a body that stands, whatever its clip)
@@ -1598,7 +1619,7 @@ namespace xlionrender
             if (TipAsk.LengthSq() > 0)
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * TipAsk; const float Err = std::atan2(F.m_X, F.m_Z);
-                if (std::fabs(Err) > (bTipAside ? 0.7f : 1.0472f))
+                if (std::fabs(Err) > (bTipBend ? 0.6f : bTipAside ? 0.7f : 1.0472f))
                 {
                     bool bCanMirror = false; const xanimation::skeleton_data* pSd = nullptr;
                     if (pSkin && !pSkin->m_Geom.empty())
@@ -1631,7 +1652,7 @@ namespace xlionrender
                         const auto& Cc = pPkg->getClips()[std::size_t(c)];
                         if (Cc.m_bLoop || Cc.m_FPS <= 0 || Cc.m_nFrames <= 0 || (!bTipTravel && !bTipStart && Cc.m_Speed >= 0.5f) || Cc.m_RootMotionMode == xanim_package::root_motion_mode::NONE) continue;
                         const float Tt = xanimation::RootTurnAt(*pPkg, c, float(Cc.m_nFrames) / float(Cc.m_FPS)) - xanimation::RootTurnAt(*pPkg, c, 0.0f);
-                        if (std::fabs(Tt) < 1.0f) continue;
+                        if (std::fabs(Tt) < (bTipBend ? 0.6f : 1.0f)) continue;
                         bool bSetsOff = false; float Gait = 0;        // (a START THAT TURNS: from rest it turns while it already goes, and leaves the way it then faces)
                         {   // (how far it goes before it comes back)
                             const float Lc = float(Cc.m_nFrames) / float(Cc.m_FPS); float Out = 0; const auto R0 = xanimation::RootMotionAt(*pPkg, c, 0.0f);
@@ -1645,7 +1666,8 @@ namespace xlionrender
                             if (bTipTravel)     // (it comes in running and leaves back the way it came: not a start that turns)
                             {
                                 const auto In = xanimation::RootMotionAt(*pPkg, c, 0.1f) - R0, Back = xanimation::RootMotionAt(*pPkg, c, Lc) - xanimation::RootMotionAt(*pPkg, c, Lc - 0.1f);
-                                if (std::hypot(In.m_X, In.m_Z) < 0.15f || In.m_X * Back.m_X + In.m_Z * Back.m_Z > -0.5f * std::hypot(In.m_X, In.m_Z) * std::hypot(Back.m_X, Back.m_Z)) continue;
+                                const float Along = In.m_X * Back.m_X + In.m_Z * Back.m_Z, Li = std::hypot(In.m_X, In.m_Z), Lb = std::hypot(Back.m_X, Back.m_Z);
+                                if (Li < 0.15f || (bTipBend ? Lb < 0.15f || std::fabs(std::remainder(std::atan2(In.m_Z * Back.m_X - In.m_X * Back.m_Z, Along) - Tt, 6.2831853f)) > 0.5f : Along > -0.5f * Li * Lb)) continue;
                             }
                         }
                         for (int m = 0; m < (bCanMirror ? 2 : 1); ++m)
@@ -1659,7 +1681,7 @@ namespace xlionrender
                             for (const float Ea : { Err, Err - std::copysign(6.2831853f, Err) })     // (nearly behind it, both ways round are open: the one whose first pose is nearer)
                             {
                                 const float Sc = Ea / Te;
-                                if (std::fabs(Ea) > 3.7f || Sc < 0.6f || Sc > 1.5f) continue;
+                                if (std::fabs(Ea) > 3.7f || Sc < (bTipBend ? 0.75f : 0.6f) || Sc > (bTipBend ? 1.3f : 1.5f)) continue;
                                 const float Cost = std::fabs(Ea - Te) + (m ? 0.05f : 0.0f) + Fit + (bSetsOff ? 0.3f * std::fabs(Gait - TipAsk.Length()) - 1.0f : 0.0f);     // (the clip as authored when both fit)
                                 if (Cost < BestCost) { BestCost = Cost; Best = c; bMir = m != 0; bBestSetsOff = bSetsOff; BestT0 = T0; BestTurn = Te; BestAsk = Ea; }
                             }
@@ -2129,7 +2151,7 @@ namespace xlionrender
             thread_local xanimation::pose P, Scratch;
             const float t = A.m_bLoop ? A.m_Time - Length * std::floor(A.m_Time / Length) : std::clamp(A.m_Time, 0.0f, Length);
             if (!xanimation::SampleClip(SD, Pkg, A.m_Clip, t, A.m_bMirror, P, Scratch)) { A.m_nGround = 0; return; }
-            xanimation::warp_params Wp; Wp.m_Stride = A.m_WarpStride; Wp.m_Angle = A.m_WarpAngle; Wp.m_Dir = A.m_WarpDir;
+            xanimation::warp_params Wp; Wp.m_Stride = A.m_WarpStride; Wp.m_Angle = A.m_WarpAngle; Wp.m_Dir = A.m_WarpDir; Wp.m_Whole = A.m_bOneShot && !A.m_bTip ? 1.0f : 0.0f;
             xanimation::WarpPose(SD.view(), Rig, P, Wp);
             std::array<xanimation::ground_contact, 4> Now;
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), P, W);
