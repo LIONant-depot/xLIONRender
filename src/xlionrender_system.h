@@ -313,7 +313,7 @@ namespace xlionrender
             {
                 if (!xanimation::HasMarker(Pkg, c, { Traverse })) continue;
                 const auto M = xanimation::PackageTraversal(SD, Limbs, Pkg, c);
-                std::printf("[AnimTraverse] clip %d: %s, %.2f m high, hand %.2f m up and %.2f m ahead at %.2f-%.2f s, off %.2f land %.2f, %.1f m/s, feet clear %.2f m, edge %.2f m ahead, met at %.2f s\n", c, !M.valid() ? (M.m_Clear > 0 ? "a leg passes under the hand - not used, over" : "no hand plant found - not used") : M.m_bOnto ? "onto" : "over", M.m_Height, M.m_HandY, M.m_HandAhead, M.m_Hand0, M.m_Hand1, M.m_Off, M.m_Land, M.m_Speed, M.m_Clear, M.m_HandAhead - M.m_Inset, M.m_Meet);
+                std::printf("[AnimTraverse] clip %d: %s, %.2f m high, hand %.2f m up and %.2f m ahead at %.2f-%.2f s, off %.2f land %.2f, %.1f m/s, feet clear %.2f m, edge %.2f m ahead, met at %.2f s\n", c, !M.valid() ? (M.m_Clear > 0 ? "a leg passes under the hand - not used, over" : "no hand plant found - not used") : M.m_bOnto ? "onto" : M.m_bFalls ? "over, a drop behind" : "over", M.m_Height, M.m_HandY, M.m_HandAhead, M.m_Hand0, M.m_Hand1, M.m_Off, M.m_Land, M.m_Speed, M.m_Clear, M.m_HandAhead - M.m_Inset, M.m_Meet);
                 if (M.valid()) Out.push_back(M);
             }
             std::fflush(stdout); return Out;
@@ -669,6 +669,12 @@ namespace xlionrender
             if (A.m_bTrav && !bOn) { A.m_bTrav = false; if (pLoco) pLoco->m_bGuide = false; }
             if (!pLoco || !pPkg || !pT || !pSkin || Dt <= 0) return;
             const int c = A.m_TravPath.m_C.m_Clip; auto Root = [&](float t) { return xanimation::RootMotionAt(*pPkg, c, t) * pT->m_Scale.m_X; };
+            if (bOn && A.m_TravPath.m_C.m_bFalls && A.m_bAirClips && A.m_Time >= A.m_TravPath.m_C.m_Land)
+            {   // (over it, and a drop behind: from here the physics has him, at the path's own speed; the clip goes on as his fall until a landing takes over. Air has the rest)
+                const auto& Cv = A.m_TravPath.m_C; A.m_AirClip = {}; A.m_AirClip.m_Clip = c; A.m_AirClip.m_Length = Cv.m_Length; A.m_AirClip.m_bFalls = true; A.m_AirPart = animation::air_part::FALL; A.m_AirFace = Rp * (pT->m_Rotation * xmath::fvec3(0, 0, 1));
+                A.m_AirT = Dt; A.m_AirUp = A.m_AirWait = 0; A.m_AirTop = A.m_TravFrom.m_Y + Cv.m_Height + A.m_TravPath.m_Up; A.m_bTrav = false; pLoco->m_bGuide = false; pLoco->m_bAir = true;
+                std::printf("[AnimTraverse] entity 0x%llX: over it, he falls on from %.2f s of clip %d, %.1f m/s down\n", (unsigned long long)Ent.m_Value, A.m_Time, c, -pLoco->m_GuideVel.m_Y); std::fflush(stdout); return;
+            }
             if (bOn)
             {
                 const float Rate = A.m_TravPath.m_Rate, t = A.m_Time, h = 1.0f / 120;
@@ -776,6 +782,7 @@ namespace xlionrender
                     if (t >= End) for (int i = 0; i < int(Set.m_Clips.size()) && k < 0; ++i) if (Set.m_Clips[std::size_t(i)].m_bFalls) k = i;
                     if (k >= 0) Begin(k, part::FALL, 0); else A.m_Time = std::min(t, End);
                 }
+                else if (int k = -1; A.m_AirPart == part::FALL && !A.m_AirClip.m_bLoop && A.m_Time > A.m_AirClip.m_Length - 0.35f && [&] { for (int i = 0; i < int(Set.m_Clips.size()) && k < 0; ++i) if (Set.m_Clips[std::size_t(i)].m_bFalls && Set.m_Clips[std::size_t(i)].m_Clip != A.m_AirClip.m_Clip) k = i; return k >= 0; }()) Begin(k, part::FALL, 0);      // (a vault's fall is as long as its clip)
                 else if (A.m_AirPart == part::FALL) A.m_Time = std::fmod(std::max(0.0f, A.m_Time), std::max(0.1f, A.m_AirClip.m_Length - (A.m_AirClip.m_bLoop ? 0.0f : 0.1f)));
                 if (A.m_AirPart != part::LAND) { if (In <= Ahead && Vy < 0.5f) (void)Land(In, A.m_AirTop - Body.m_Y + High); }
                 else
