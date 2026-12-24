@@ -979,6 +979,7 @@ namespace xlionrender
             if (static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLog) std::printf("[AnimIdle] an idle variation: clip %d, pose %.1f cm off\n", Best, BestE * 100);
         }
 
+        static bool MixLate() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_MIXLATE"); return e && *e == '1'; }(); return b; }      // (1: as before 2026-12-25)
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
             const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
@@ -1354,8 +1355,10 @@ namespace xlionrender
             {
                 const float Va = xanimation::ClipVelocity(*pPkg, A.m_Clip).Length(), Vb = xanimation::ClipVelocity(*pPkg, A.m_SpaceB).Length();
                 const float Asked = std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * (pT ? pT->m_Scale.m_X : 1.0f));
-                const float Wt = std::clamp((Asked - Va) / (std::fabs(Vb - Va) > 1e-3f ? Vb - Va : 1e-3f), 0.0f, 1.0f);
-                A.m_SpaceW += (Wt - A.m_SpaceW) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.3f));
+                const float Wt = xanimation::ShareOfFast(Asked, Va, Vb);
+                // (led by the clips his speed is already a person's, and the mix keeps up with it: 0.3 s late it was too slow a run as he sped up, the steps were stretched by 1.2 to make up
+                // for it for 0.4 s after every running start, and the leg ran out of length, 2026-12-25)
+                A.m_SpaceW += (Wt - A.m_SpaceW) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / (A.m_bLeading && !MixLate() ? 0.1f : 0.3f)));
                 const float Ls = Length + (LenB - Length) * A.m_SpaceW;
                 SpaceRate = Length / std::max(1e-4f, Ls); A.m_Time = Before + (A.m_Time - Before) * SpaceRate;
             }
@@ -2344,12 +2347,13 @@ namespace xlionrender
                 {
                     const float W = float(St.m_Clip - M.m_nPkg) / float(M.m_SpN - 1), Ls = M.m_Clips[std::size_t(St.m_Clip)].m_Length;
                     SwitchClip(A, animation::switch_reason::MATCH, M.m_SpA, A.m_Time); A.m_SpaceB = M.m_SpB; A.m_SpaceW = W; A.m_SpaceOff = M.m_SpOff; A.m_bMirror = false;
+                    if (A.m_bLeading && !MixLate()) A.m_SpaceW = xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * (pT ? pT->m_Scale.m_X : 1.0f)), xanimation::ClipVelocity(Pkg, M.m_SpA).Length(), xanimation::ClipVelocity(Pkg, M.m_SpB).Length());      // (at the speed he has: the switch is blended)
                     A.m_Time = St.m_Time / std::max(1e-4f, Ls) * M.m_Clips[std::size_t(M.m_SpA)].m_Length;
                 }
                 else { Switch(Ent, A, animation::switch_reason::MATCH, St.m_Clip, St.m_Time, SwitchError(A, &Pkg, &Skin, St.m_Clip, St.m_Time, false)); A.m_SpaceB = -1; A.m_bMirror = false; }
                 A.m_bPlaying = true;
                 if (bLog) std::printf("[AnimMatch] jump %d: clip %d at %.2f s -> clip %d at %.2f s%s\n", St.m_Jumps, FromClip, FromTime, St.m_Clip, St.m_Time
-                                     , A.m_SpaceB >= 0 ? std::format(" (motion space: clip {} <-> {} at weight {:.2f})", A.m_Clip, A.m_SpaceB, A.m_SpaceW).c_str() : A.m_bMirror ? " (mirrored)" : "");      // (design item 6: the space and its coordinate inspectable)
+                                     , A.m_SpaceB >= 0 ? std::format(" (motion space: clip {} <-> {} at weight {:.2f} from {:.2f} s)", A.m_Clip, A.m_SpaceB, A.m_SpaceW, A.m_Time).c_str() : A.m_bMirror ? " (mirrored)" : "");      // (design item 6: the space and its coordinate inspectable)
             }
             A.m_MatchSince = St.m_Since; A.m_MatchSinceJump = St.m_SinceJump; A.m_MatchJumps = std::uint32_t(St.m_Jumps);
             for (std::size_t g = 0; g < St.m_Played.size(); ++g) A.m_MatchPlayed[g] = { float(St.m_Played[g].m_Clip), St.m_Played[g].m_From, St.m_Played[g].m_To, St.m_Played[g].m_Age };
