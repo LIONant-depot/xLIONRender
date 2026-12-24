@@ -195,7 +195,7 @@ namespace xlionrender
                           std::vector<xanimation::reversal> m_Flips; float m_CurveAccel = 0; std::array<float, 8> m_Ways[3]{};       // (its reversals made facing one way; how fast it goes in each direction: walk, run, low)
                           xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
                           int m_nPkg = -1; const void* m_pOf = nullptr; int m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
-                          std::vector<int> m_MirSrc, m_MirOf; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
+                          std::vector<int> m_MirSrc, m_MirOf; float m_SideOn = 0; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
         // The decision sensor in the game: each character's last 20 s of motion-matching searches (the record DecideMatching fills, the wish,
         // where it was, its mover's look-ahead); MarkIssue writes them as JSON lines (xanimation::DecisionJson), the bench's own format.
         struct decision_rec { double m_T; xanimation::matching_decision m_D; xanimation::matching_wish m_W; std::string m_Extra; };
@@ -2186,7 +2186,8 @@ namespace xlionrender
                     // database MIRRORED through the skeleton's table - one authored side covers both (mm_accept MM-26). A clip and its mirror share a
                     // matching group: no jump between them
                     M.m_MirSrc.assign(M.m_Clips.size(), -1); M.m_MirOf.assign(std::size_t(M.m_nPkg), -1);
-                    if (!SD.m_Mirror.empty())
+                    M.m_SideOn = xanimation::StandsSideOn(SD, AsMade, M.m_Map); if (M.m_SideOn != 0) std::printf("[ClipMap] it stands side on, %.0f deg: nothing mirrored\n", M.m_SideOn * 57.29578f);
+                    if (!SD.m_Mirror.empty() && M.m_SideOn == 0)
                         for (int c = 0; c < M.m_nPkg; ++c)
                         {
                             if (M.m_Clips[std::size_t(c)].m_Length <= 0) continue;
@@ -2203,7 +2204,9 @@ namespace xlionrender
                         }
                 }
                 xanimation::matching_weights Wt; if (const char* e = xlionrender::Env("XLION_ANIM_TRUNK")) Wt.m_Trunk = float(std::atof(e));      // (0: the search without the trunk, for comparing)
+                if (const char* e = xlionrender::Env("XLION_ANIM_POSEROOT")) Wt.m_bPoseByRoot = *e == '1';
                 M.m_Db = xanimation::BuildMatchingDb(SD.view(), SD.m_Warp, SD.m_Rest, M.m_Clips, Wt);
+                if (M.m_SideOn != 0) for (float& y : M.m_Db.m_EntryHipsYaw) y = std::remainder(y - M.m_SideOn, 6.2831853f);      // (the twist a lock-on counts: from how it stands)
                 M.m_Limits = xanimation::MeasureVehicleLimits(Pkg);
                 std::printf("[AnimMatch] limits (R114): top speed %.2f m/s, acceleration %.2f m/s2, turn %.0f deg/s\n", M.m_Limits.m_Speed, M.m_Limits.m_Accel, M.m_Limits.m_Turn * 57.29578f);
                 std::printf("[AnimMatch] database: %zu entries of %d floats from %d clips; travel directions (deg@m/s):", M.m_Db.m_Entries.size(), M.m_Db.m_Dim, int(Pkg.m_nClips));
@@ -2299,6 +2302,8 @@ namespace xlionrender
                 if (s_Commit > 1 && d < -0.2f && std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) < 0.05f) Pm.m_StartBias = s_StartBias;
             }
             if (M.m_Map.m_Low > 0) Pm.m_Stance = A.m_bLow;
+            static const bool s_Bend = [] { const char* e = xlionrender::Env("XLION_ANIM_MAXBEND"); return !e || *e != '0'; }();      // (0: a loop to the side may be bent round, as before 2026-12-25)
+            if (bFaceIsTravel && s_Bend) Pm.m_MaxBend = 1.0472f;      // (he turns to where he goes: only what goes ahead)
             Pm.m_TurnCost = A.m_FacePlan.m_TurnCost; Pm.m_MaxTurn = A.m_FacePlan.m_MaxTurn;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
             auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked, A.m_bLeading ? 0.3f : 0.2f);
