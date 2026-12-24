@@ -417,12 +417,13 @@ namespace xlionrender
                                     }
                                 }
                                 // (the blend's hold on each foot, model space: the settle plans against the pose the blend is going to)
-                                std::array<xmath::fvec3, 8> BlendOff{}; std::size_t nOff = 0;
+                                std::array<xmath::fvec3, 8> BlendOff{}; std::array<float, 8> ToeOff{}; std::size_t nOff = 0;
                                 if (Tr.m_bInPair && Tr.m_In.m_bActive && Tr.m_InPre.count() == m_AnimPose.count() && Tr.m_InPost.count() == m_AnimPose.count())
                                 {
                                     thread_local xanimation::details::rigid_worlds Wa, Wb;
                                     xanimation::details::Worlds(S.view(), Tr.m_InPre, Wa); xanimation::details::Worlds(S.view(), Tr.m_InPost, Wb);
-                                    for (; nOff < S.m_Warp.m_Legs.size() && nOff < BlendOff.size(); ++nOff) { const int f = S.m_Warp.m_Legs[nOff].m_Foot; BlendOff[nOff] = Wb.m_P[f] - Wa.m_P[f]; }
+                                    for (; nOff < S.m_Warp.m_Legs.size() && nOff < BlendOff.size(); ++nOff) { const int f = S.m_Warp.m_Legs[nOff].m_Foot; BlendOff[nOff] = Wb.m_P[f] - Wa.m_P[f]; ToeOff[nOff] = BlendOff[nOff].m_Y;
+                                        const auto Par = S.view().m_Parent; for (std::size_t b = std::size_t(f) + 1; b < Par.size(); ++b) if (Par[b] == f) { ToeOff[nOff] = Wb.m_P[b].m_Y - Wa.m_P[b].m_Y; break; } }      // (its toe: the foot's first child, as LockFeet's)
                                 }
                                 // (THE STANCE: standing, nothing asked, in a clip that is not itself a stand (a stop, a turn's end): the feet go to where the package's
                                 // idle has them - the looped clip whose root moves least, as rest is found elsewhere)
@@ -449,7 +450,7 @@ namespace xlionrender
                                 if (const auto* pA = m_pSpringAnim; pA && (pA->m_Ask.LengthSq() > 0.01f || pA->m_Move.LengthSq() > 0.01f || (pA->m_bOneShot && pA->m_ReturnClip >= 0) || pA->m_bTip || pA->m_bTrav)) LockPm.m_bMoving = true;
                                 const int nStepsBefore = Tr.m_Lock.m_nSteps, nUncrossBefore = Tr.m_Lock.m_nUncross;
                                 xanimation::LockFeet(S.view(), S.m_Warp, m_AnimPose, pLockL2W->ExtractPosition(), pLockL2W->ExtractRotation().NormalizeSafeCopy(), pLockL2W->ExtractScale(), S.m_FootHeights, Dt, Tr.m_Lock, LockPm
-                                                    , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff), std::span<const xmath::fvec3>(Stance.data(), nStance));
+                                                    , std::span<const std::uint8_t>(Down.data(), nDown), std::span<const xmath::fvec3>(BlendOff.data(), nOff), std::span<const xmath::fvec3>(Stance.data(), nStance), std::span<const float>(ToeOff.data(), nOff));
                                 if (Tr.m_Lock.m_nSteps != nStepsBefore) { char Why[96] = ""; if (Tr.m_Lock.m_nUncross != nUncrossBefore) std::snprintf(Why, sizeof(Why), " (uncross: %.2f from the pose, %.2f past the other foot)", Tr.m_Lock.m_UncrossErr, Tr.m_Lock.m_UncrossPast);
                                     std::printf("[AnimSteps] entity %llu: step %d%s%c", (unsigned long long)Entity, Tr.m_Lock.m_nSteps, Why, 10); std::fflush(stdout); }
                                 CarryLegs(S, Tr, Entity, bOff, Dt);
