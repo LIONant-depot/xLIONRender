@@ -48,6 +48,8 @@
 #include "dependencies/xeditor_tools/src/xeditor_tools_picking.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_ragdoll_api.h"
 #include "dependencies/xAnimation/source/nervous/xanimation_nervous.h"
+#include "dependencies/xAnimation/source/adapters/xanimation_package_map.h"     // the clips as the matching sees them, and the clip map (shared with the package editor)
+#include "dependencies/xAnimation/source/adapters/xanimation_live_clips.h"
 #include "dependencies/xAnimation/source/motion/xanimation_warp_window.h"
 #include "dependencies/xAnimation/source/motion/xanimation_recovery.h"
 #include "xlionrender_recovery_vs.h"
@@ -186,9 +188,10 @@ namespace xlionrender
         }
 
         std::unordered_map<const xskeleton::skeleton*, xanimation::skeleton_data> m_Skeletons;        // (a mirrored clip's root motion: the skeleton's mirror table)
+        xanimation::live_clips m_LiveClips;     // what each character plays, while somebody looks (xRenderEditor::LiveClips)
         struct match_db { std::vector<xanimation::matching_clip> m_Clips; xanimation::clip_map m_Map;       // (what each clip is for, and the set's gaits)
                           xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
-                          int m_nPkg = -1, m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
+                          int m_nPkg = -1; const void* m_pOf = nullptr; int m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
                           std::vector<int> m_MirSrc, m_MirOf; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
         // The decision sensor in the game: each character's last 20 s of motion-matching searches (the record DecideMatching fills, the wish,
         // where it was, its mover's look-ahead); MarkIssue writes them as JSON lines (xanimation::DecisionJson), the bench's own format.
@@ -1705,6 +1708,11 @@ namespace xlionrender
             }
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
             if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); pLoco->m_ClipWalk = It->second.m_Map.gait(0) * Sc; pLoco->m_ClipRun = It->second.m_Map.gait(1) * Sc; }      // (the game moves it as fast as its clips go)
+            if (pLoco && pT && pPkg && A.m_Clip >= 0 && m_LiveClips.Wanted())      // (the package editor's clip map lights up while the game plays)
+            {
+                const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Ask; const float Sc = std::max(1e-6f, pT->m_Scale.m_X), V = std::hypot(F.m_X, F.m_Z) / Sc;
+                m_LiveClips.Tell({ Ent.m_Value, GuidOf(anim_package_type_guid_v.m_Value, Pkg), A.m_Clip, A.m_Time, A.m_bMirror, A.m_SpaceB, A.m_SpaceB >= 0 ? A.m_SpaceW : 0.0f, A.m_bPlayer || !pLoco->m_PlayerActions.empty(), V > 1e-3f ? std::atan2(F.m_X, F.m_Z) : 0.0f, V });
+            }
             // (Match may have jumped: the clip is another one and the time is the matcher's entry in it - from here on its OWN length. With the
             // length of the clip it left, a jump to a time past that length played the new clip somewhere else: Run_Forward (0.77 s) to
             // Walk_Forward at 1.03 s played it at 0.27 s, the opposite leg, and the walk (1.13 s) to Idle at 2.80 s played 0.53 s -
@@ -1876,32 +1884,20 @@ namespace xlionrender
             auto& SD = m_Skeletons[pSkel]; if (SD.m_Parent.size() != pSkel->getBones().size()) SD = xanimation::MakeSkeleton(*pSkel);
             if (!SD.m_Warp.valid()) return;
             auto& M = m_Match[&Pkg];
-            if (M.m_nPkg != int(Pkg.m_nClips))
+            if (M.m_nPkg != int(Pkg.m_nClips) || M.m_pOf != Pkg.m_pClips)      // (a package compiled again while the game plays is another one in the same place)
             {
+                M = {}; M.m_pOf = Pkg.m_pClips;
                 M.m_Clips.clear(); std::vector<xanimation::matching_clip> AsMade;
                 for (int c = 0; c < int(Pkg.m_nClips); ++c)
                 {
-                    const auto& C = Pkg.getClips()[std::size_t(c)];
-                    xanimation::matching_clip Mc;
-                    Mc.m_Fps = float(std::max<int>(1, C.m_FPS)); Mc.m_Length = float(C.m_nFrames) / Mc.m_Fps; Mc.m_bLoop = C.m_bLoop;
-                    {   // (a clip with a "NoMatch" marker is an action, played on request - a kick, a dive - never a matching candidate: no entries)
-                        static const std::uint32_t NoMatch = xstrtool::CRC32("NoMatch"), Traverse = xstrtool::CRC32("Traverse"), Aim = xstrtool::CRC32("Aim"), Strike = xstrtool::CRC32("Strike"), React = xstrtool::CRC32("React");      // (a "Traverse" clip is one too: Traversals; an "Aim" pose)
-                        for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && (E.m_NameHash == NoMatch || E.m_NameHash == Traverse || E.m_NameHash == Aim || E.m_NameHash == Strike || E.m_NameHash == React)) Mc.m_Length = 0;
-                        // (an "OpenEnd" marker: a start - it ends in motion, matching_clip::m_bOpenEnd)
-                        static const std::uint32_t OpenEnd = xstrtool::CRC32("OpenEnd");
-                        for (const auto& E : Pkg.getClipEvents(c)) if (E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == OpenEnd && !C.m_bLoop) { Mc.m_bOpenEnd = true; Mc.m_Tail = 0.15f; }
-                    }
-                    Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, false, P, Scr); };
-                    if (C.m_RootMotionMode != xanim_package::root_motion_mode::NONE) Mc.m_Root = [pPkg = &Pkg, c](float t) { return xanimation::RootMotionAt(*pPkg, c, t); };      // (none: the trajectory from the hips)
-                    Mc.m_Turn = [pPkg = &Pkg, c](float t) { return xanimation::RootTurnAt(*pPkg, c, t); };
+                    auto Mc = xanimation::PackageClip(SD, Pkg, c);      // (an action - NoMatch, Traverse, Aim, Strike, React - has no length: played on request, never a candidate)
                     xanimation::MeasureUse(Mc); AsMade.push_back(Mc);
                     if (Mc.m_bOpenEnd) { xanimation::StraightenClip(Mc); xanimation::MeasureTrend(Mc); }
                     M.m_Clips.push_back(std::move(Mc));
                 }
                 M.m_nPkg = int(Pkg.m_nClips);
                 {   // THE CLIP MAP: what each clip is for and the speeds the set goes at, from the clips themselves
-                    thread_local xanimation::pose P; thread_local xanimation::details::rigid_worlds W; const xanimation::skeleton_view Sv{ SD.m_Parent };
-                    M.m_Map = xanimation::MapClips(AsMade, [&](int c, float t) { AsMade[std::size_t(c)].m_Sample(t, P); xanimation::details::Worlds(Sv, P, W); return W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y; });
+                    M.m_Map = xanimation::MapPackage(SD, AsMade);
                     int n[8]{}; for (const auto& S : M.m_Map.m_Spots) ++n[int(S.m_Kind)];
                     std::printf("[ClipMap] %d clips: %d stand, %d move, %d start, %d stop, %d pivot, %d turn, %d change speed, %d actions; the set goes at", int(M.m_Map.m_Spots.size()), n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[0]);
                     for (float g : M.m_Map.m_Gaits) std::printf(" %.2f", g); std::printf(" units/s (hips at %.2f)\n", M.m_Map.m_Stand);
@@ -1925,14 +1921,12 @@ namespace xlionrender
                 {   // the mirror map (Tomas 2026-11-25 20:14Z): every matching clip without a "NoMirror" marker (its Mirrorable tick) also enters the
                     // database MIRRORED through the skeleton's table - one authored side covers both (mm_accept MM-26). A clip and its mirror share a
                     // matching group: no jump between them
-                    static const std::uint32_t NoMirror = xstrtool::CRC32("NoMirror");
                     M.m_MirSrc.assign(M.m_Clips.size(), -1); M.m_MirOf.assign(std::size_t(M.m_nPkg), -1);
                     if (!SD.m_Mirror.empty())
                         for (int c = 0; c < M.m_nPkg; ++c)
                         {
                             if (M.m_Clips[std::size_t(c)].m_Length <= 0) continue;
-                            bool bNo = false; for (const auto& E : Pkg.getClipEvents(c)) bNo |= E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == NoMirror;
-                            if (bNo) continue;
+                            if (!xanimation::isMirrorable(SD, Pkg, c)) continue;
                             xanimation::matching_clip Mc = M.m_Clips[std::size_t(c)];
                             const auto N = xanimation::ClipMirrorNormal(SD, Pkg, c);
                             Mc.m_Sample = [pPkg = &Pkg, c, pS = &SD](float t, xanimation::pose& P) { xanimation::pose Scr; xanimation::SampleClip(*pS, *pPkg, c, t, true, P, Scr); };

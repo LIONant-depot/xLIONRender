@@ -102,6 +102,11 @@ namespace xlionrender
             {
                 if (auto* pSystem = FindSystem(pWorld)) pSystem->ReleaseScene(View);
             }
+            int           LiveClips(const void* pWorld, xanimation::live_clip* pOut, int Max) noexcept override
+            {
+                auto* pSystem = FindSystem(pWorld); auto* pAnimation = pSystem ? pSystem->findSystem<animation_system>() : nullptr; if (!pAnimation || !pOut) return 0;
+                const auto Now = pAnimation->m_LiveClips.Of(); const int n = std::min(Max, int(Now.size())); std::copy_n(Now.begin(), n, pOut); return n;
+            }
             int           DescribeScene(const void* pWorld, char* pOut, int Capacity) noexcept override
             {
                 auto* pSystem = FindSystem(pWorld);
