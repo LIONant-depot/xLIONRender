@@ -264,6 +264,7 @@ namespace xlionrender
         // matched, an exit at a touch-down (ponytail: a reloaded package at the same address keeps its old bakes until the editor restarts)
         std::map<std::tuple<const void*, int, std::uint32_t>, xanimation::rhythm::track> m_RhythmBakes;
         std::map<std::pair<const void*, int>, xlocomotion::motion::clip_poses>          m_PoseBakes;
+        std::map<std::pair<const void*, int>, float>                                    m_OtherFoot;                    // (seconds: OtherFoot)
         const xanimation::rhythm::track* RhythmOf(const xanim_package::anim_package& P, const xskeleton::skeleton& S, int c, const std::string& Bone) noexcept
         {
             if (c < 0 || c >= int(P.getClips().size()) || Bone.empty() || P.m_nBones != S.getBones().size()) return nullptr;
@@ -980,6 +981,8 @@ namespace xlionrender
         }
 
         static bool MixLate() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_MIXLATE"); return e && *e == '1'; }(); return b; }      // (1: as before 2026-12-25)
+        static float ShareNow(const animation& A, const xanim_package::anim_package& Pkg, int Slow, int Fast, float Scale) noexcept      // (of the faster loop, at the speed he goes)
+        { return xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * Scale), xanimation::ClipVelocity(Pkg, Slow).Length(), xanimation::ClipVelocity(Pkg, Fast).Length()); }
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
             const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
@@ -1054,16 +1057,53 @@ namespace xlionrender
         static bool BackSpace(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_BACKSPACE"); return !(e && *e == '0'); }(); return b; }
         static void LeaveSpace(animation& A) noexcept { A.m_RetSpaceB = BackSpace() ? A.m_SpaceB : -1; if (A.m_RetSpaceB >= 0) { A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; } A.m_SpaceB = -1; }
 
+        // An action that began in a walk or a run goes back into the two mixed, as his speed is now and not as it was: a jump asked at a walk of 1.3 m/s and landed at 3.8 went on as
+        // a walk at twice its speed until the matcher looked again, 2026-12-25
+        void BackInMix(animation& A, const xanim_package::anim_package& Pkg, const xskeleton::skeleton* pSkel, float Scale) noexcept
+        {
+            const auto It = m_Match.find(&Pkg); if (MixLate() || !BackSpace() || !A.m_bMatching || A.m_bTip || A.m_ReturnClip < 0 || It == m_Match.end() || It->second.m_SpN <= 0) return;
+            const auto& M = It->second; const auto Len = [&](int c) { const auto& C = Pkg.getClips()[std::size_t(c)]; return C.m_FPS > 0 && C.m_nFrames > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 1.0f; };
+            if (A.m_RetSpaceB < 0 && (A.m_ReturnClip == M.m_SpA || A.m_ReturnClip == M.m_SpB))
+            {
+                const float La = Len(M.m_SpA), Lb = Len(M.m_SpB); float t = A.m_ReturnClip == M.m_SpA ? A.m_ReturnTime : (A.m_ReturnTime - M.m_SpOff) / Lb * La; if (BackMirror(A)) t += pSkel ? OtherFoot(Pkg, *pSkel, M.m_SpA) : 0.5f * La;
+                t = std::fmod(t, La); A.m_ReturnTime = t < 0 ? t + La : t; A.m_ReturnClip = M.m_SpA; A.m_RetSpaceB = M.m_SpB; A.m_RetSpaceOff = M.m_SpOff;
+            }
+            if (A.m_ReturnClip == M.m_SpA && A.m_RetSpaceB == M.m_SpB) A.m_RetSpaceW = ShareNow(A, Pkg, M.m_SpA, M.m_SpB, Scale);
+        }
+
+        // How far on in a loop the other foot does the same (s): half a stride, and how many strides a loop holds is the clip's own affair (one in some sets, four in others: half of
+        // THAT loop is the same foot again). Found from its poses: the shift at which the loop is most like itself mirrored
+        float OtherFoot(const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel, int c) noexcept
+        {
+            const auto Key = std::pair<const void*, int>{ &Pkg, c }; if (const auto it = m_OtherFoot.find(Key); it != m_OtherFoot.end()) return it->second;
+            const auto& C = Pkg.getClips()[std::size_t(c)]; const float Fps = std::max(1.0f, float(C.m_FPS)), L = float(C.m_nFrames) / Fps; float Best = 0.5f * L, Err = 1e9f;
+            if (const auto *pM = PosesOf(Pkg, Skel, c, true), *pC = PosesOf(Pkg, Skel, c); pM && pC)
+                for (int s = 1; s < int(C.m_nFrames); ++s)
+                {
+                    float E = 0; for (int k = 0; k < 16; ++k) E += xlocomotion::motion::PoseErrorAt(*pM, Fps, true, k * L / 16, *pC, Fps, true, std::fmod(k * L / 16 + s / Fps, L), true, xlocomotion::motion::turned_apart_v);
+                    if (E < 0.95f * Err) { Err = E; Best = s / Fps; }      // (the first of the strides, but for one clearly better)
+                }
+            return m_OtherFoot[Key] = Best;
+        }
+
         // Where a one-shot's return clip starts, from the pose it leaves (xlocomotion::motion::ChooseStart), and how far off that is. Coming back to a walk and a run
         // blended, the poses compared are those of the one that is more of it: a run entered where the WALK fits put its other foot down, 0.15 s of both feet sliding after a jump
-        // (played mirrored or not, what a one-shot goes back to: as it was before a turn; not, after a vault played mirrored - a set's walk and run have both feet)
-        static bool BackMirror(const animation& A) noexcept { return A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror && !(A.m_TravPath.m_C.m_bMirror && A.m_Clip == A.m_TravPath.m_C.m_Clip); }
-        xlocomotion::motion::start_choice BackAt(const animation& A, const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel, float Time, bool bMirror) noexcept
+        // (played mirrored or not, what a one-shot goes back to: as it was before a turn; not, into a walk and run mixed or after a vault played mirrored - a set's walk and run have both feet)
+        static bool BackMirror(const animation& A) noexcept { return A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror && (A.m_RetSpaceB < 0 || MixLate()) && !(A.m_TravPath.m_C.m_bMirror && A.m_Clip == A.m_TravPath.m_C.m_Clip); }
+        static bool BackByBones() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_BACKBONES"); return !(e && *e == '0'); }(); return b; }      // (0: where the body heads weighs too, as before 2026-12-25)
+        xlocomotion::motion::start_choice BackAt(const animation& A, const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel, float Time, bool bMirror, bool bSay = false) noexcept
         {
             const auto Clips = Pkg.getClips(); const auto& Co = Clips[std::size_t(A.m_Clip)]; const auto Len = [&](int c) { const auto& C = Clips[std::size_t(c)]; return C.m_FPS > 0 && C.m_nFrames > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 1.0f; };
             const bool bB = BackSpace() && A.m_RetSpaceB >= 0 && A.m_RetSpaceB < int(Clips.size()) && A.m_RetSpaceW > 0.5f; const int c = bB ? A.m_RetSpaceB : A.m_ReturnClip; const auto& Cn = Clips[std::size_t(c)];
-            const float La = Len(A.m_ReturnClip), Lb = Len(c), In = bB ? A.m_ReturnTime / La * Lb + A.m_RetSpaceOff : A.m_ReturnTime;
-            auto Ch = xlocomotion::motion::ChooseStart(In, true, PosesOf(Pkg, Skel, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, Time, PosesOf(Pkg, Skel, c, bMirror), float(Cn.m_FPS), Cn.m_bLoop);
+            const float La = Len(A.m_ReturnClip), Lb = Len(c), Half = A.m_RetSpaceB >= 0 && A.m_bMirror && !bMirror ? OtherFoot(Pkg, Skel, c) : 0.0f, In = std::fmod((bB ? A.m_ReturnTime / La * Lb + A.m_RetSpaceOff : A.m_ReturnTime) - Half + 2 * Lb, Lb);      // (out of a clip played mirrored into a walk and run that are not: compared as mirrored too, and entered half a stride on, where the other foot does the same)
+            auto Ch = xlocomotion::motion::ChooseStart(In, true, PosesOf(Pkg, Skel, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, Time, PosesOf(Pkg, Skel, c, bMirror || Half > 0), float(Cn.m_FPS), Cn.m_bLoop, Cn.m_bLoop && BackByBones());
+            if (Half > 0 && Ch.m_Time >= 0) Ch.m_Time = std::fmod(Ch.m_Time + Half, Lb);
+            if (static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLog && bSay)
+            {
+                std::printf("[AnimBack] clip %d at %.2f s%s into clip %d%s: %s %.2f s (left at %.2f s, %.1f cm; best %.1f cm)", A.m_Clip, Time, A.m_bMirror ? " (mirrored)" : "", c, Half > 0 ? " (its other foot)" : "", Ch.m_bPoseMatched ? "best" : "kept", Ch.m_Time, In, Ch.m_InStepError * 100, Ch.m_PoseError * 100);
+                if (const auto *pO = PosesOf(Pkg, Skel, A.m_Clip, A.m_bMirror), *pN = PosesOf(Pkg, Skel, c, bMirror || Half > 0); pO && pN) for (int k = 0; k < 16; ++k) std::printf(" %.0f", 100 * xlocomotion::motion::PoseErrorAt(*pO, float(Co.m_FPS), false, Time, *pN, float(Cn.m_FPS), Cn.m_bLoop, k * Lb / 16, true, xlocomotion::motion::turned_apart_v));
+                std::printf("\n");
+            }
             if (bB && Ch.m_Time >= 0) { Ch.m_Time = std::fmod((Ch.m_Time - A.m_RetSpaceOff) / Lb * La, La); if (Ch.m_Time < 0) Ch.m_Time += La; }
             return Ch;
         }
@@ -2013,7 +2053,9 @@ namespace xlionrender
                     return;
                 }
                 // (ActionControl: the stick asks for something else, the exit window is open and the pose is near the locomotion's: it takes over here)
-                bool bExit = false;
+                bool bExit = false; const xskeleton::skeleton* pSkelB = nullptr;
+                if (BackMirror(A) && pSkin && !pSkin->m_Geom.empty()) if (auto* pG = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value))) pSkelB = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pG->getSkeletonRef().m_Instance.m_Value));
+                BackInMix(A, *pPkg, pSkelB, pT ? pT->m_Scale.m_X : 1.0f);
                 const bool bUp = A.m_AirPart == animation::air_part::LAND && A.m_Time >= A.m_AirClip.m_Up && A.m_Ask.Length() > 0.3f;      // (landed and up: running on, he runs)
                 // (over it and on his feet again: asked to go on, or still moving, he goes on by himself. The path held him to the clip's end, a run's two seconds, into the next box)
                 const bool bThru = A.m_bTrav && !A.m_bPair && pLoco && A.m_Time >= A.m_TravPath.m_C.m_Land + 0.15f && (A.m_Ask.Length() > 0.3f || std::hypot(pLoco->m_GuideVel.m_X, pLoco->m_GuideVel.m_Z) > 1.0f);
@@ -2049,7 +2091,7 @@ namespace xlionrender
                         if (auto* pGeomR = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
                             if (auto* pSkelR = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomR->getSkeletonRef().m_Instance.m_Value)))
                             {
-                                const auto Ch = BackAt(A, *pPkg, *pSkelR, std::clamp(A.m_Time, 0.0f, LengthNow), BackMirror(A));
+                                const auto Ch = BackAt(A, *pPkg, *pSkelR, std::clamp(A.m_Time, 0.0f, LengthNow), BackMirror(A), true);
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
                     const bool bMirBack = BackMirror(A);
@@ -2347,7 +2389,7 @@ namespace xlionrender
                 {
                     const float W = float(St.m_Clip - M.m_nPkg) / float(M.m_SpN - 1), Ls = M.m_Clips[std::size_t(St.m_Clip)].m_Length;
                     SwitchClip(A, animation::switch_reason::MATCH, M.m_SpA, A.m_Time); A.m_SpaceB = M.m_SpB; A.m_SpaceW = W; A.m_SpaceOff = M.m_SpOff; A.m_bMirror = false;
-                    if (A.m_bLeading && !MixLate()) A.m_SpaceW = xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * (pT ? pT->m_Scale.m_X : 1.0f)), xanimation::ClipVelocity(Pkg, M.m_SpA).Length(), xanimation::ClipVelocity(Pkg, M.m_SpB).Length());      // (at the speed he has: the switch is blended)
+                    if (A.m_bLeading && !MixLate()) A.m_SpaceW = ShareNow(A, Pkg, M.m_SpA, M.m_SpB, pT ? pT->m_Scale.m_X : 1.0f);      // (at the speed he has: the switch is blended)
                     A.m_Time = St.m_Time / std::max(1e-4f, Ls) * M.m_Clips[std::size_t(M.m_SpA)].m_Length;
                 }
                 else { Switch(Ent, A, animation::switch_reason::MATCH, St.m_Clip, St.m_Time, SwitchError(A, &Pkg, &Skin, St.m_Clip, St.m_Time, false)); A.m_SpaceB = -1; A.m_bMirror = false; }
