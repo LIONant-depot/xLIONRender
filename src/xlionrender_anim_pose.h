@@ -97,7 +97,7 @@ namespace xlionrender
         {
             const int Hips = S.m_Warp.m_Hips; if (Hips < 0 || S.m_Warp.m_Legs.empty()) return false;
             thread_local xanimation::details::rigid_worlds W, Wr; const auto Par = S.view().m_Parent; const auto Height = [&](const xanimation::pose& P) { xmath::fvec3 At(0, 0, 0); for (int b = Hips; b >= 0; b = Par[std::size_t(b)]) At = P.m_Position[std::size_t(b)] + P.m_Rotation[std::size_t(b)] * At; return At.m_Y; };
-            const float Rest = Height(S.m_Rest), Up = Height(m_AnimPose) / std::max(1e-6f, Rest); Tr.m_HipsUp = Up; if (Up > 0.8f) return false;
+            const float Rest = Height(S.m_Rest), Up = Height(m_AnimPose) / std::max(1e-6f, Rest); Tr.m_HipsUp = Up; if (Up > 0.8f || (m_pSpringAnim && m_pSpringAnim->m_bAirNow && m_pSpringAnim->m_AirPart != animation::air_part::NONE)) return false;      // (in the air there is no floor at his origin: a foot below it was pushed up, the knee 32 cm in a frame)
             const float In = std::clamp((0.8f - Up) / 0.25f, 0.0f, 1.0f);      // (the arms come under it as the hips go down: all at once, a roll's hands jumped 20 cm out of the floor in a frame)
             if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Keep = [&](int a, int b, int c, float w)
@@ -119,13 +119,17 @@ namespace xlionrender
         {
             if (const auto It = m_Yield.find(Entity); It != m_Yield.end() && !It->second.m_Down.empty())       // (fallen: the body is what is seen, these legs are not: up again, they go on from the body's)
             {
-                const auto& Dn = It->second.m_Down; const auto Par = S.view().m_Parent; Tr.m_LegFade = 0; Tr.m_bOffFeet = false; Tr.m_LegWas.resize(S.m_Warp.m_Legs.size() * 3);
+                const auto& Dn = It->second.m_Down; const auto Par = S.view().m_Parent; Tr.m_LegFade = 0; Tr.m_LegClipWas.clear(); Tr.m_bOffFeet = false; Tr.m_LegWas.resize(S.m_Warp.m_Legs.size() * 3);
                 for (std::size_t i = 0; i < Tr.m_LegWas.size(); ++i) { const auto& L = S.m_Warp.m_Legs[i / 3]; const auto b = std::size_t(i % 3 == 0 ? L.m_Thigh : i % 3 == 1 ? L.m_Calf : L.m_Foot); Tr.m_LegWas[i] = (Dn[std::size_t(Par[b])].m_Q.ConjugateCopy() * Dn[b].m_Q).NormalizeSafeCopy(); }
                 return;
             }
             const auto n = S.m_Warp.m_Legs.size() * 3; auto& Q = m_AnimPose.m_Rotation; const auto At = [&](std::size_t i) { const auto& L = S.m_Warp.m_Legs[i / 3]; return std::size_t(i % 3 == 0 ? L.m_Thigh : i % 3 == 1 ? L.m_Calf : L.m_Foot); };
             if (bOff != Tr.m_bOffFeet && Tr.m_LegWas.size() == n && Dt > 0 && Dt < 0.1f)
-            { Tr.m_LegOff.resize(n); for (std::size_t i = 0; i < n; ++i) Tr.m_LegOff[i] = Tr.m_LegWas[i] * Q[At(i)].ConjugateCopy(); Tr.m_LegFade = 1; }
+            {   // (what the rules make of the clip's legs, before and now - not what the clip itself did in this frame: held for a fifth of a second, the knees that bend as he lands
+                // stayed straight and pushed the feet 17 cm into the floor)
+                const bool bClipWas = Tr.m_LegClipWas.size() == n && Tr.m_LegClip.size() == n; Tr.m_LegOff.resize(n); Tr.m_LegFade = 1;
+                for (std::size_t i = 0; i < n; ++i) Tr.m_LegOff[i] = bClipWas ? (Tr.m_LegWas[i] * Tr.m_LegClipWas[i].ConjugateCopy()) * (Q[At(i)] * Tr.m_LegClip[i].ConjugateCopy()).ConjugateCopy() : Tr.m_LegWas[i] * Q[At(i)].ConjugateCopy();
+            }
             Tr.m_bOffFeet = bOff;
             if (Tr.m_LegFade > 0 && Tr.m_LegOff.size() == n)
             {
@@ -133,6 +137,7 @@ namespace xlionrender
                 for (std::size_t i = 0; i < n; ++i) { auto O = Tr.m_LegOff[i]; if (O.m_W < 0) O = xmath::fquat(-O.m_X, -O.m_Y, -O.m_Z, -O.m_W); Q[At(i)] = (xmath::fquat(O.m_X * w, O.m_Y * w, O.m_Z * w, 1 + (O.m_W - 1) * w).NormalizeSafeCopy() * Q[At(i)]).NormalizeSafeCopy(); }
             }
             Tr.m_LegWas.resize(n); for (std::size_t i = 0; i < n; ++i) Tr.m_LegWas[i] = Q[At(i)];
+            Tr.m_LegClipWas = Tr.m_LegClip;
         }
         struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; };
         std::unordered_map<std::uint64_t, std::array<arm_keep, 4>> m_ArmKeep;      // (two arms, two legs)
@@ -318,12 +323,13 @@ namespace xlionrender
                             if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
                             {
                                 auto& Tr = m_Tracks[Entity];
+                                Tr.m_LegClip.clear(); for (const auto& L : S.m_Warp.m_Legs) for (const int b : { L.m_Thigh, L.m_Calf, L.m_Foot }) Tr.m_LegClip.push_back(m_AnimPose.m_Rotation[std::size_t(b)]);
                                 const auto Now = std::chrono::steady_clock::now();
                                 const float Dt = Tr.m_LockT.time_since_epoch().count() ? Elapsed(Tr.m_LockT, Now) : 0.0f;
                                 Tr.m_LockT = Now;
                                 // (FEET CARRY HIM ONLY WHEN THE HIPS ARE UP: lying, rolling or on hands and knees a foot on the floor is not a stance - held as one, it folded the
                                 // legs of a man getting up. Then nothing is locked, and hands, elbows, feet and knees are only kept out of the floor)
-                                const bool bOff = OffHisFeet(Skel, S, Tr); if (bOff) { Tr.m_Lock = {}; CarryLegs(S, Tr, Entity, bOff, Dt); break; }
+                                const bool bLying = !(m_pSpringAnim && m_pSpringAnim->m_bLowClip) && OffHisFeet(Skel, S, Tr), bOff = bLying || (m_pSpringAnim && m_pSpringAnim->m_bAirNow && m_pSpringAnim->m_AirPart != animation::air_part::NONE); if (bOff) { Tr.m_Lock = {}; CarryLegs(S, Tr, Entity, bOff, Dt); break; }
                                 // (through a transition's blend a planted foot is held farther: the blend moves the pose's foot between two clips while the body
                                 // goes on, and at the usual 25 cm the lock let go mid-blend - SoccerAnim's feet slid ~125 cm/s around matching jumps)
                                 xanimation::foot_lock_params LockPm; if (Tr.m_In.m_bActive || !Tr.m_Fade.empty()) LockPm.m_MaxPull = 0.6f;
@@ -544,7 +550,7 @@ namespace xlionrender
                 auto To = L2W.InverseSRT() * Target; const float y = A.m_bLookAngles ? A.m_LookYaw * 0.017453293f : xanimation::details::AimAngles(To, S.m_LookAt.m_Forward).first;
                 W *= std::clamp(1.0f - ((y > 0 ? y - Sp.m_MaxYaw : Sp.m_MinYaw - y) - 0.52f) / 0.52f, 0.0f, 1.0f);
             }
-            if (W <= 0 && Tr.m_AimSt.m_W <= 1e-3f) return false;
+            if (W <= 0 && Tr.m_AimSt.m_W <= 1e-3f) return Weight > 0 && A.m_AimPoses > 0;      // (behind him: let go of. The plain look-at held the head at its side meanwhile, and the poses took over from ahead: 18 degrees of the shoulders, 70 of the head in a frame)
             if (Tr.m_AimSt.m_W <= 1e-3f) { Tr.m_AimSt = {}; Tr.m_AimSt.m_bInit = true; }      // (it starts from straight ahead, at no weight)
             thread_local xanimation::layer_sample L; thread_local xanimation::pose P;
             if (Tr.m_AimSt.m_W > 1e-3f && xanimation::AimPose(Sp, Tr.m_AimSt.m_Yaw, Tr.m_AimSt.m_Pitch, [&](int c, xanimation::pose& O) { return xanimation::SampleClip(S, Pkg, c, 0, false, O, m_AnimScratch); }, P))
@@ -994,7 +1000,7 @@ namespace xlionrender
             xanimation::inertializer                m_In;
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
-            std::vector<xmath::fquat>               m_LegWas, m_LegOff; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false;     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
+            std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false;     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
             struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; };
             std::vector<fade_layer>                 m_Fade; fade_layer m_FadeNow; const void* m_pFadePkg = nullptr; xanimation::warp_params m_WarpNow, m_WarpFrom; float m_WarpAge = 1e9f, m_Whole = 0, m_PoseDt = -1;     // (CrossFade: the clips still playing under the one that plays, oldest first)
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
@@ -1064,6 +1070,13 @@ namespace xlionrender
             {
                 Tr.m_Fade.push_back(N); if (Tr.m_Fade.size() > 4) Tr.m_Fade.erase(Tr.m_Fade.begin());
                 Tr.m_Source = Source; Tr.m_MinBlend = 0; N = {}; N.m_Age = 0; N.m_T = bAct ? s_ActT : FadeTime();       // (the change is the fade's: nothing for the inertializer to start)
+                // (into a crouch and out of it: as long as a body takes to let itself down. In 0.3 s the hips went down 47 cm at 2.4 m/s, a fall's speed; at the height
+                // of a gait's bob nothing changes)
+                if (!bAct && S.m_Warp.valid() && S.m_Rest.count() == P.count())
+                {
+                    thread_local xanimation::details::rigid_worlds Wh; const std::size_t h = std::size_t(S.m_Warp.m_Hips); const auto View = S.view(); const auto Up = [&](const xanimation::pose& X) { xanimation::details::Worlds(View, X, Wh); return Wh.m_P[h].m_Y; };
+                    const float Was = Up(Tr.m_Cur), To = Up(P), H = std::max(1e-3f, Up(S.m_Rest)); N.m_T = std::max(N.m_T, std::min(0.8f, 1.5f * std::fabs(To - Was) / (0.45f * std::sqrt(9.81f * H))));
+                }
             }
             else if (bNew || Tr.m_pFadePkg != pPkg) { Tr.m_Fade.clear(); N = {}; }      // (from an action: the inertializer's)
             else { if (Dt > 0) if (const float R = (Time - N.m_Time) / Dt; R > 0.2f && R < 2.0f) N.m_Rate = R; N.m_Age += Dt; }

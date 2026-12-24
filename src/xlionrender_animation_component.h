@@ -8,6 +8,7 @@
 // it must not have (one copy of the core per Level: documentation of the ECS link gate). Registered with the others, in xlionrender_scene_components.h.
 #include "plugins/xlocomotion.plugin/source/xlocomotion_ref.h"
 #include "dependencies/xAnimation/source/motion/xanimation_action_control.h"
+#include "dependencies/xAnimation/source/motion/xanimation_air.h"
 #include "dependencies/xAnimation/source/motion/xanimation_traversal.h"
 #include "dependencies/xAnimation/source/motion/xanimation_combat.h"
 #include "dependencies/xAnimation/source/motion/xanimation_pair.h"
@@ -160,6 +161,19 @@ namespace xlionrender
         xmath::fvec3        m_ActTravel {0, 0, 0}, m_ActVel {0, 0, 0}, m_ActWant {0, 0, 0};     // (runtime, world m/s: where the action goes, and the speed on the way to it)
         float               m_AirHold = 0;          // (runtime: s an ended action has held its last pose in the air)
         bool                m_bActTravel = false;   // (runtime: the action holds the capsule)
+        bool                m_bLow = false, m_bLowClip = false;     // (runtime: the character goes low, crouched; the clip playing is one that does: its feet carry it although the hips are down)
+        bool                m_bTipBend = false;     // (runtime: the turn at a run is a bend, not a turn-around; TipAsk: the move it was picked for, BendOff: s the stick has asked for something else)
+        xmath::fvec3        m_TipAsk{ 0, 0, 0 };
+        float               m_BendOff = 0;
+        // IN THE AIR (motion/xanimation_air.h): the physics throws the body up, carries it and brings it down; the package's take-offs, falls and landings
+        // follow it. Which clip is which is read from the height of its root (root motion XYZ): nothing to name or mark
+        bool                m_bAirClips = true;
+        enum class air_part : std::uint8_t { NONE, LEAVE, FALL, LAND };
+        air_part            m_AirPart = air_part::NONE; // (runtime, like the rest)
+        bool                m_bAirNow = false;          // nothing under the feet
+        xanimation::air_clip m_AirClip;
+        float               m_AirT = 0, m_AirUp = 0, m_AirTop = 0, m_AirWait = 0;      // s off the floor, how fast up as it left it, the highest it was, s a landing waits for the floor
+        xmath::fvec3        m_AirFace{ 0, 0, 0 };       // the way it faced as it left
         std::string         m_LocoLayer;            // (Locomotion: the upper-body layer last asked, so it plays once; not saved)
         // S1 (KINEMATION superset): an overlay slot - a second clip of the package played over the pose on a part of the body
         int                 m_OverlayClip   = -1;     // -1: none (a playing overlay eases out)
@@ -286,7 +300,7 @@ namespace xlionrender
         };
         facing_plan         m_FacePlan;
         // Transition system (2026-12-21, xLION_Docs plans/transition_system_design): every clip change goes through SwitchClip; why it changed last
-        enum class switch_reason : std::uint8_t { NONE, REQUEST, INTERACT, TURN, RETURN, MATCH, GET_UP };
+        enum class switch_reason : std::uint8_t { NONE, REQUEST, INTERACT, TURN, RETURN, MATCH, GET_UP, AIR };
         switch_reason       m_LastSwitch = switch_reason::NONE;     // (not saved)
         std::uint32_t       m_nSwitches  = 0;                       // (not saved)
         float               m_ClipTurnDt = 0;       // (the clip's own root turn over this frame's time step, rad, mirrored as played - the trace's "ctd": a
@@ -352,6 +366,7 @@ namespace xlionrender
         , obj_member<"RootLag", &animation::m_RootLag, member_help<"FollowParent: the drawn body follows its clip's own motion and lags the capsule it follows, the gap closing with this half-life in seconds (R228: the capsule stays game-fast, the body absorbs the gap - a turn or a stop eases in the body while the capsule snaps). 0: the body sits on the capsule">>
         , obj_member<"RootLagCap", &animation::m_RootLagCap, member_help<"FollowParent with RootLag: the farthest the body may be from its capsule, metres">>
         , obj_member<"ClipLead", &animation::m_ClipLead, member_help<"FollowParent with a Locomotion: the clip leads the travel. A start, stop or turn clip sets the character's speed as it was performed - it leans, then it moves - and the capsule follows it; a loop is led by the ask as before, at LeadAccel. The number is the budget: how far, in metres, the travel may fall behind what the player asked before the ask takes over. 0: off">>
+        , obj_member<"AirClips", &animation::m_bAirClips, member_help<"In the air the package's take-off, fall and landing clips play, with the physics deciding the flight: it jumps as high as they do, and lands on the clip that goes on the way it is asked to. Found by themselves, from the height of each clip's root (RootMotion XYZ)">>
         , obj_member<"ActionControl", &animation::m_bActionControl, member_help<"A Locomotion's Action (a roll, a jump, a strike) commits: it keeps its travel, and an action asked meanwhile waits. Then it opens: the next action may start, and the stick takes over when it asks for something else and the pose is near a walking one. Markers named Cancel and Exit in the clip say when (none: 60 % and 45 % of it). An action asked as +Name starts at once (a hit, the next piece of a chain). Off: an action plays to its end and a new one cuts in on any frame">>
         , obj_member<"Combat", &animation::m_bCombat, member_help<"It can strike and be struck. The Locomotion's Action Strike takes the package's strike clip (marker Strike) that reaches the nearest other character with Combat on, and bends its way so that the fist or the foot lands on it; at that moment the other one plays the reaction (marker React) that goes the way it was pushed. Which limb hits, when and how hard, and which way a reaction goes, are measured from the clips">>
         , obj_member<"KnockDown", &animation::m_bKnockDown, member_help<"Combat: the next blow it takes puts it on the ground (the game says when: its health is the game's). It stays down until another action is asked">>

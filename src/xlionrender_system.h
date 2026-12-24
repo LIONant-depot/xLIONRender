@@ -85,7 +85,8 @@ namespace xlionrender
         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
         if (bLog && A.m_bFollowParent && (Why != animation::switch_reason::MATCH || PoseErr >= 0))
         {
-            static constexpr const char* Names[] = { "-", "request", "interaction", "turn", "return", "match", "get-up" };
+            static constexpr const char* Names[] = { "-", "request", "interaction", "turn", "return", "match", "get-up", "air" };
+            static_assert(std::size(Names) == std::size_t(animation::switch_reason::AIR) + 1, "a reason without its name: the log read past the table and crashed, 2026-12-24");
             std::printf("[AnimSwitch] %s: clip %d at %.2f s -> clip %d at %.2f s, pose %s\n", Names[int(Why)], A.m_Clip, A.m_Time, Clip, Time, PoseErr >= 0 ? std::format("{:.1f} cm off", PoseErr * 100).c_str() : "not compared"); std::fflush(stdout);
         }
         // (the same clip again - a roll out of a roll - is a new source for the blend too: the renderer knows one by its clip and the jump count)
@@ -312,6 +313,7 @@ namespace xlionrender
                 else if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::HIPS) && Hips < 0) Hips = b;
             }
             if (Hands.size() < 2 || Feet.size() < 2 || Hips < 0 || Pkg.m_nBones != Skel.getBones().size()) return Out;
+            std::array<int, 4> Legs{}; for (int k = 0; k < 2; ++k) { const int f = Feet[std::size_t(k)]; int Toe = f; for (int b = f + 1; b < int(SD.m_Parent.size()) && Toe == f; ++b) if (SD.m_Parent[std::size_t(b)] == f) Toe = b; Legs[std::size_t(k)] = SD.m_Parent[std::size_t(f)] >= 0 ? SD.m_Parent[std::size_t(f)] : f; Legs[std::size_t(k + 2)] = Toe; }
             static const std::uint32_t Traverse = xstrtool::CRC32("Traverse");
             for (int c = 0; c < int(Pkg.getClips().size()); ++c)
             {
@@ -325,11 +327,33 @@ namespace xlionrender
                     xanimation::details::Worlds(SD.view(), P, W); const float a = xanimation::RootTurnAt(Pkg, c, t), Cs = std::cos(a), Sn = std::sin(a);
                     auto At = [&](int b) { const auto V = W.m_P[std::size_t(b)]; return Sm.m_Root + xmath::fvec3(V.m_X * Cs + V.m_Z * Sn, V.m_Y, -V.m_X * Sn + V.m_Z * Cs); };
                     Sm.m_Hips = At(Hips); for (int k = 0; k < 2; ++k) { Sm.m_Hands[std::size_t(k)] = At(Hands[std::size_t(k)]); Sm.m_Feet[std::size_t(k)] = At(Feet[std::size_t(k)]); }
+                    for (const int b : Legs) Sm.m_Legs[std::size_t(Sm.m_nLegs++)] = At(b);
                     return Sm;
                 });
-                std::printf("[AnimTraverse] clip %d: %s, %.2f m high, hand %.2f m up and %.2f m ahead at %.2f-%.2f s, off %.2f land %.2f, %.1f m/s, feet clear %.2f m\n", c, !M.valid() ? (M.m_Clear > 0 ? "a leg passes under the hand - not used, over" : "no hand plant found - not used") : M.m_bOnto ? "onto" : "over", M.m_Height, M.m_HandY, M.m_HandAhead, M.m_Hand0, M.m_Hand1, M.m_Off, M.m_Land, M.m_Speed, M.m_Clear);
+                std::printf("[AnimTraverse] clip %d: %s, %.2f m high, hand %.2f m up and %.2f m ahead at %.2f-%.2f s, off %.2f land %.2f, %.1f m/s, feet clear %.2f m, edge %.2f m ahead, met at %.2f s\n", c, !M.valid() ? (M.m_Clear > 0 ? "a leg passes under the hand - not used, over" : "no hand plant found - not used") : M.m_bOnto ? "onto" : "over", M.m_Height, M.m_HandY, M.m_HandAhead, M.m_Hand0, M.m_Hand1, M.m_Off, M.m_Land, M.m_Speed, M.m_Clear, M.m_HandAhead - M.m_Inset, M.m_Meet);
                 if (M.valid()) Out.push_back(M);
             }
+            std::fflush(stdout); return Out;
+        }
+        // The package's take-offs, falls and landings (measured once), and how high its hips stand
+        struct air_set { std::vector<xanimation::air_clip> m_Clips; float m_Hips = 0, m_Up = 0; };
+        std::unordered_map<const void*, air_set> m_Airs;
+        const air_set& Airs(const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel) noexcept
+        {
+            if (const auto It = m_Airs.find(&Pkg); It != m_Airs.end()) return It->second;
+            auto& Out = m_Airs[&Pkg]; auto& SD = m_Skeletons[&Skel]; if (SD.m_Parent.size() != Skel.getBones().size()) SD = xanimation::MakeSkeleton(Skel);
+            if (!SD.m_Warp.valid() || Pkg.m_nBones != Skel.getBones().size()) return Out;
+            xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); Out.m_Hips = std::max(1e-3f, W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y); float Sum = 0; int n = 0;
+            for (int c = 0; c < int(Pkg.getClips().size()); ++c)
+            {
+                const auto M = xanimation::PackageAir(SD, Pkg, c, Out.m_Hips); if (!M.valid()) continue;
+                Out.m_Clips.push_back(M); if (M.m_bRises) { Sum += xanimation::LeaveSpeed(M); ++n; }
+                std::printf("[AnimAir] clip %d:%s%s%s%s", c, M.m_bRises ? " takes off" : "", M.m_bDrops ? " goes off an edge" : "", M.m_bFalls ? " falls" : "", M.m_bLands ? " lands" : "");
+                if (M.leaves()) std::printf(", off the floor at %.2f s, %.2f m up at %.2f s, going %.1f %.1f m/s", M.m_Leave, M.m_Rise, M.m_Top, M.m_VelLeave.m_X, M.m_VelLeave.m_Z);
+                if (M.m_bLands) std::printf(", touches at %.2f s going %.1f %.1f, gives %.0f %%, up again at %.2f s, goes on at %.1f %.1f m/s", M.m_Touch, M.m_VelLand.m_X, M.m_VelLand.m_Z, 100 * M.m_Give, M.m_Up, M.m_VelOut.m_X, M.m_VelOut.m_Z);
+                std::printf("\n");
+            }
+            if (n) Out.m_Up = Sum / float(n);
             std::fflush(stdout); return Out;
         }
         // Hands, feet, hips and head of a clip at t, model space with the root motion in it: what combat and pairs are measured from
@@ -456,8 +480,8 @@ namespace xlionrender
             const auto Start = [&](fight What, int c, float T0, float Pose)
             {
                 A.m_bMirror = false; A.m_bTip = false; A.m_bTipStart = false; A.m_bTipTravel = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_ClipName.clear(); A.m_RequestHash = 0;
-                if (!A.m_bOneShot || A.m_ReturnClip < 0) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; }
-                A.m_bOneShot = true; A.m_bPlaying = true; A.m_RetSpaceB = -1; A.m_SpaceB = -1; A.m_AirHold = 0;
+                if (!A.m_bOneShot || A.m_ReturnClip < 0) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; LeaveSpace(A); }
+                A.m_bOneShot = true; A.m_bPlaying = true; A.m_SpaceB = -1; A.m_AirHold = 0;
                 A.m_Fight = What; A.m_FightFrom = Body; A.m_FightYaw = YawOf() - xanimation::RootTurnAt(*pPkg, c, T0); A.m_bStruck = false;      // (the clip's own frame: a clip turns its root too)
                 Switch(Ent, A, animation::switch_reason::REQUEST, c, T0, Pose);
             };
@@ -681,18 +705,26 @@ namespace xlionrender
             const auto& Clips = Traversals(*pPkg, *pSkel); if (Clips.empty()) return;
             const auto Body = Capsule + RootOffsetOf(A);
             const auto Dir = V.Length() > 0.5f ? V : Rp * (pT->m_Rotation * xmath::fvec3(0, 0, 1));
+            xanimation::ledge_params Lp; for (const auto& Q : Clips) Lp.m_MaxHeight = std::max(Lp.m_MaxHeight, Q.m_Height + 0.3f);      // (as high as its clips go)
             const auto L = xanimation::FindLedge(Body, Dir, [&](const xmath::fvec3& O, const xmath::fvec3& D)
-                { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); return xanimation::ledge_hit{ H.m_bHit, H.m_Point, H.m_Normal }; });
+                { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); return xanimation::ledge_hit{ H.m_bHit, H.m_Point, H.m_Normal }; }, Lp);
             const int k = xanimation::ChooseTraversal(Clips, L, V.Length()); if (k < 0) return;
-            const auto& C = Clips[std::size_t(k)]; auto RootK = [&](float t) { return xanimation::RootMotionAt(*pPkg, C.m_Clip, t) * pT->m_Scale.m_X; };
+            // (of those that suit it as well - the same one off the other foot, another way over - the one whose pose and distance fit now)
+            const float Lim = xanimation::TraversalCost(Clips[std::size_t(k)], L, V.Length()) + 0.1f; float Best = 1e9f, T0 = 0, Near = 1e9f, Pose = 0, End = -1e9f; int kBest = k;
+            for (int i = 0; i < int(Clips.size()); ++i) if (const float Ct = xanimation::TraversalCost(Clips[std::size_t(i)], L, V.Length()); Ct >= 0 && Ct <= Lim)
+            {
+            const auto& C = Clips[std::size_t(i)]; auto RootK = [&](float t) { return xanimation::RootMotionAt(*pPkg, C.m_Clip, t) * pT->m_Scale.m_X; };
             xanimation::traversal_path Path; Path.m_C = C; Path.m_Dir = L.m_Dir;
-            float Best = 1e9f, T0 = 0, Near = 1e9f, Pose = 0; const float Last = std::max(0.0f, std::min(C.m_Off - 0.1f, C.m_Hand0 - 0.35f * A.m_Speed));      // (0.35 s: the pose has blended in before the hand is down - later, the hand slid 35 cm)
+            const float Last = std::max(0.0f, std::min({ C.m_Off - 0.1f, C.m_Hand0 - 0.35f * A.m_Speed, C.meet() - 0.25f * A.m_Speed }));      // (0.35 s: the pose has blended in before the hand is down - later, the hand slid 35 cm)
             for (float t = 0; t <= Last; t += 1.0f / 30)
             {
                 const float Str = Path.Stretch(L, t, RootK), Pe = std::max(0.0f, SwitchError(A, pPkg, pSkin, C.m_Clip, t, false)); Near = std::min(Near, std::fabs(Str));
-                if (const float Q = std::fabs(Str) + Pe; Q < Best) { Best = Q; T0 = t; Pose = Pe; }
+                if (const float Q = std::fabs(Str) + Pe + Ct; Q < Best) { Best = Q; T0 = t; Pose = Pe; kBest = i; }
             }
-            const float End = Path.Stretch(L, Last, RootK);
+            End = std::max(End, Path.Stretch(L, Last, RootK));
+            }
+            const auto& C = Clips[std::size_t(kBest)]; auto RootK = [&](float t) { return xanimation::RootMotionAt(*pPkg, C.m_Clip, t) * pT->m_Scale.m_X; };
+            xanimation::traversal_path Path; Path.m_C = C; Path.m_Dir = L.m_Dir;
             if (Best > 0.3f && End > 0.1f) return;              // (not yet: a better frame may come, the last one is still ahead)
             if (Near > 0.5f) { A.m_TravArm = 0; return; }       // (too close to take off)
             std::printf("[AnimTraverse] a ledge %.2f m high, %.2f m deep, %.2f m ahead: clip %d from %.2f s, reach bent %.2f m, pose %.1f cm off\n", L.m_Top, L.m_Depth, L.m_Distance, C.m_Clip, T0, Path.Stretch(L, T0, RootK), Pose * 100); std::fflush(stdout);
@@ -700,9 +732,95 @@ namespace xlionrender
             for (int h = 0; h < 2; ++h) A.m_TravHand[std::size_t(h)] = Body + Path.Hand(h, L);
             A.m_bMirror = false;                                // (measured as it was made)
             A.m_TravPath = Path; A.m_TravFrom = Body; A.m_TravArm = 0; A.m_bTrav = true;
-            A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_bOneShot = true; A.m_RetSpaceB = -1; A.m_SpaceB = -1;
+            A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; A.m_bOneShot = true; LeaveSpace(A);
             Switch(Ent, A, animation::switch_reason::REQUEST, C.m_Clip, T0, Pose);
             pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = xmath::fvec3(0, 0, 0); pLoco->m_GuideVel = V; pLoco->m_DriveT = 0;
+        }
+        // IN THE AIR, once a frame on a FollowParent character: thrown up by a jump or off an edge, the take-off that goes the way it goes, at the time in it where the
+        // body is; a long way down, the fall; before the floor, the landing that goes on the way asked and gives as much as the height wants, entered so that its
+        // feet and the body touch together. The capsule is the physics' until it stands: then the landing leads it as its own feet go. true: it set the clip's time
+        bool Air(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, float Vy, const xmath::fvec3& Body, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt) noexcept
+        {
+            using part = animation::air_part; constexpr float G = 9.81f, Ahead = 0.2f;      // (s before the floor the landing begins: its blend)
+            const bool bAir = pLoco && pLoco->m_bAir; A.m_bAirNow = bAir;
+            const bool bMine = A.m_AirPart != part::NONE && pPkg && A.m_bOneShot && A.m_ReturnClip >= 0 && A.m_Clip == A.m_AirClip.m_Clip && !A.m_bDown && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE;
+            if (A.m_AirPart != part::NONE && !bMine) A.m_AirPart = part::NONE;
+            const bool bMay = A.m_bAirClips && pLoco && pPkg && pT && pSkin && Dt > 0 && A.m_bMatching && !A.m_bDown && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && A.m_InteractPhase == 0 && A.m_Clip >= 0;
+            const bool bIdle = !bAir && A.m_AirPart == part::NONE && A.m_AirT <= 0;
+            if (!bMay || (bIdle && m_Airs.contains(pPkg))) { A.m_AirT = 0; A.m_AirTop = Body.m_Y; return false; }      // (measured before the first jump: it is as high as the clips')
+            auto* pGeom = pSkin->m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(xlioncore::resources::GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value));
+            auto* pSkel = pGeom ? static_cast<xskeleton::skeleton*>(xlioncore::resources::GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr;
+            if (!pSkel) return false;
+            const auto& Set = Airs(*pPkg, *pSkel); if (Set.m_Clips.empty() || bIdle) { A.m_AirT = 0; A.m_AirTop = Body.m_Y; return false; }
+            const float Sc = std::max(1e-6f, pT->m_Scale.m_X); const auto Rw = Rp * pT->m_Rotation; const auto Mine = [&](const xmath::fvec3& W) { auto L = Rw.ConjugateCopy() * W * (1.0f / Sc); L.m_Y = 0; return L; };
+            if (bAir) { if (A.m_AirT <= 0) { A.m_AirUp = std::max(0.0f, Vy); A.m_AirTop = Body.m_Y; A.m_AirWait = 0; } A.m_AirT += Dt; A.m_AirTop = std::max(A.m_AirTop, Body.m_Y); }
+            // (the floor where it comes down, not the one it is leaving)
+            const auto Under = [&](const xmath::fvec3& P) { const float Up = 0.3f * Set.m_Hips * Sc, Far = 40 * Set.m_Hips * Sc; const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), P + xmath::fvec3(0, Up, 0), xmath::fvec3(0, -Far, 0), true); return H.m_bHit ? P.m_Y - H.m_Point.m_Y : 1e6f; };
+            float High = 0, In = 0; if (bAir) { High = Under(Body); In = xanimation::TouchIn(High, Vy, G); for (int i = 0; i < 2; ++i) { High = Under(Body + V * std::min(In, 2.0f)); In = xanimation::TouchIn(High, Vy, G); } }
+            const auto Begin = [&](int k, part Part, float t)
+            {
+                const auto& C = Set.m_Clips[std::size_t(k)]; const float Pe = SwitchError(A, pPkg, pSkin, C.m_Clip, t, false);
+                if (A.m_AirPart == part::NONE) A.m_AirFace = Rw * xmath::fvec3(0, 0, 1);
+                if (!(A.m_bOneShot && A.m_ReturnClip >= 0)) { A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; LeaveSpace(A); }
+                if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; A.m_bTipTravel = false; }
+                A.m_bMirror = false; A.m_ClipName.clear(); A.m_RequestHash = 0; A.m_bOneShot = true; A.m_bPlaying = true; A.m_SpaceB = -1; A.m_AirHold = 0;
+                std::printf("[AnimAir] entity 0x%llX: %s with clip %d from %.2f s (%.2f s off the floor, up at %.1f, going %.1f %.1f m/s; the floor %.2f m down, in %.2f s; fell %.2f m), pose %.1f cm off\n", (unsigned long long)Ent.m_Value, Part == part::LEAVE ? "leaves the floor" : Part == part::FALL ? "falls" : "lands", C.m_Clip, t, A.m_AirT, A.m_AirUp, Mine(V).m_X, Mine(V).m_Z, std::min(High, 999.0f), std::min(In, 99.0f), A.m_AirTop - Body.m_Y + (bAir ? High : 0.0f), Pe * 100); std::fflush(stdout);
+                A.m_AirClip = C; A.m_AirPart = Part; Switch(Ent, A, animation::switch_reason::AIR, C.m_Clip, t, Pe);
+            };
+            const auto Fit = [&](int k, float t) { const float e = SwitchError(A, pPkg, pSkin, Set.m_Clips[std::size_t(k)].m_Clip, t, false); return e < 0 ? 0.5f : std::min(3.0f, e / (0.35f * Set.m_Hips)); };      // (a hip's third: the other foot in front)
+            const auto Land = [&](float t, float Fell) { const int k = xanimation::ChooseLand(Set.m_Clips, Fell / Sc, Mine(V), Mine(A.m_Ask), Set.m_Hips, [&](int i) { return 0.5f * Fit(i, xanimation::LandTime(Set.m_Clips[std::size_t(i)], t)); });      // (half: where he goes on counts more. By the pose, a jump on the spot landed in a run to the side)
+                if (k >= 0) Begin(k, part::LAND, xanimation::LandTime(Set.m_Clips[std::size_t(k)], t)); return k >= 0; };
+            const auto Done = [&] { A.m_AirPart = part::NONE; if (A.m_ReturnClip >= 0) A.m_Time = 1e6f; };      // (no such clip: back to the movement)
+            if (bAir)
+            {
+                if (A.m_AirPart == part::NONE)
+                {
+                    const bool bJumped = A.m_AirUp > 0.25f * std::sqrt(2 * G * Set.m_Hips * Sc);
+                    if (A.m_bOneShot && !A.m_bTip && A.m_AirT < 0.35f) return false;      // (an action that leaves the floor by itself: its own, unless it falls on)
+                    if (!bJumped && In < 0.25f) return false;                              // (a step down: the feet reach for it)
+                    const auto T0 = [&](int i) { const auto& C = Set.m_Clips[std::size_t(i)]; return C.leaves() ? std::min(xanimation::LeaveTime(C, A.m_AirT, A.m_AirUp, G), C.m_AirEnd) : 0.0f; };
+                    int k = xanimation::ChooseLeave(Set.m_Clips, bJumped, Mine(V), Set.m_Hips, [&](int i) { return Fit(i, T0(i)); });
+                    if (k < 0) k = xanimation::ChooseLeave(Set.m_Clips, !bJumped, Mine(V), Set.m_Hips, [&](int i) { return Fit(i, T0(i)); });
+                    if (k < 0) return false;
+                    Begin(k, Set.m_Clips[std::size_t(k)].leaves() ? part::LEAVE : part::FALL, T0(k));
+                }
+                if (A.m_AirPart == part::LEAVE)
+                {
+                    const float t = xanimation::LeaveTime(A.m_AirClip, A.m_AirT, A.m_AirUp, G), End = A.m_AirClip.m_AirEnd - 0.05f; int k = -1;
+                    if (t >= End) for (int i = 0; i < int(Set.m_Clips.size()) && k < 0; ++i) if (Set.m_Clips[std::size_t(i)].m_bFalls) k = i;
+                    if (k >= 0) Begin(k, part::FALL, 0); else A.m_Time = std::min(t, End);
+                }
+                else if (A.m_AirPart == part::FALL) A.m_Time = std::fmod(std::max(0.0f, A.m_Time), std::max(0.1f, A.m_AirClip.m_Length - (A.m_AirClip.m_bLoop ? 0.0f : 0.1f)));
+                if (A.m_AirPart != part::LAND) { if (In <= Ahead && Vy < 0.5f) (void)Land(In, A.m_AirTop - Body.m_Y + High); }
+                else
+                {   // (the last of the way: its feet reach the floor when the body does; the floor not where it was, it waits, and falls on)
+                    A.m_Time = std::min(A.m_AirClip.m_Touch, std::max(A.m_Time, A.m_AirClip.m_Touch - In)); A.m_AirWait = A.m_Time >= A.m_AirClip.m_Touch - 1e-3f ? A.m_AirWait + Dt : 0.0f;
+                    if (A.m_AirWait > 0.12f && In > Ahead) for (int i = 0; i < int(Set.m_Clips.size()); ++i) if (Set.m_Clips[std::size_t(i)].m_bFalls) { A.m_AirWait = 0; Begin(i, part::FALL, 0); break; }
+                }
+                A.m_ActVel = V; return true;
+            }
+            // on the floor
+            bool bSet = false;
+            if (A.m_AirT > 0)
+            {
+                const bool bLong = A.m_AirPart != part::NONE; const float Fell = A.m_AirTop - Body.m_Y; A.m_AirT = 0;
+                if (bLong && A.m_AirPart != part::LAND && !Land(0, Fell)) { Done(); return true; }
+                if (A.m_AirPart == part::LAND) { if (A.m_AirClip.m_Touch - A.m_Time > 0.04f) { bSet = true; A.m_Time = A.m_AirClip.m_Touch; } A.m_ActWant = xmath::fvec3(1e9f, 0, 0); A.m_ActVel = V; A.m_AirTop = Body.m_Y; }
+            }
+            if (A.m_AirPart != part::LAND) return bSet;
+            // (the landing leads: the body goes as its feet go, what it came down with is taken up at LeadAccel; as fast as he asks, a fifth either way)
+            const auto Out = Rw * A.m_AirClip.m_VelOut * Sc; const xmath::fvec3 Ask(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_ActTravel = Out;
+            const float So = Out.Length(), s = So > 0.5f * Sc && Ask.Length() > 0.3f * Sc ? std::clamp(Ask.Length() / So, 0.8f, 1.2f) : 1.0f; auto Vc = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, xanimation::GroundTime(A.m_AirClip, A.m_Time)); Vc.m_Y = 0; const auto Want = Rw * Vc * (Sc * s);
+            if (A.m_ActWant.m_X > 1e8f) A.m_ActWant = Want;
+            if ((V - A.m_ActVel).Length() > 0.8f * Sc) A.m_ActVel = V;
+            auto Left = A.m_ActVel - A.m_ActWant; Left.m_Y = 0; const float Mx = A.m_LeadAccel * Sc * Dt, L = Left.Length(); Left = L > Mx ? Left * ((L - Mx) / L) : xmath::fvec3(0, 0, 0);
+            A.m_ActWant = Want; A.m_ActVel = Want + Left; pLoco->m_Drive = A.m_ActVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 1; return bSet;
+        }
+        // (a landing opens once it has taken the fall: to another action soon after the touch, to the stick when he is half up again)
+        static xanimation::action_windows WindowsOf(const animation& A, const xanim_package::anim_package& Pkg) noexcept
+        {
+            if (A.m_AirPart == animation::air_part::NONE || A.m_Clip != A.m_AirClip.m_Clip) return ActionWindowsOf(Pkg, A.m_Clip);
+            const auto& C = A.m_AirClip; return A.m_AirPart == animation::air_part::LAND ? xanimation::ActionWindows(C.m_Length, C.m_Touch + 0.12f, C.m_Touch + 0.5f * std::max(0.2f, C.m_Up - C.m_Touch)) : xanimation::ActionWindows(1e3f, 1e3f, 1e3f);
         }
         // (the clip's Cancel and Exit markers, else the defaults)
         static xanimation::action_windows ActionWindowsOf(const xanim_package::anim_package& Pkg, int c) noexcept
@@ -717,7 +835,7 @@ namespace xlionrender
         // go in a roll, the capsule stopped and the body rolled on the spot. From its exit window on, a move that agrees steers again
         void ActionTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
         {
-            const bool bCan = A.m_bActionControl && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && A.m_bOneShot && !A.m_bTip && A.m_ReturnClip >= 0 && A.m_InteractPhase == 0 && !A.m_bTrav && A.m_Fight == animation::fight::NONE && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
+            const bool bCan = A.m_bActionControl && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && A.m_bOneShot && !A.m_bTip && A.m_ReturnClip >= 0 && A.m_InteractPhase == 0 && !A.m_bTrav && A.m_AirPart == animation::air_part::NONE && A.m_Fight == animation::fight::NONE && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
             if (!bCan) { A.m_bActTravel = false; return; }
             const float Sc = std::max(1e-6f, pT->m_Scale.m_X);
             const xmath::fvec3 Ask(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z);
@@ -842,6 +960,22 @@ namespace xlionrender
             // feet: strafe 0.10 -> 0.32 m/s, roll 0.13 -> 0.28, run_jump 0.12 -> 0.35, a pop on the walk. Its blend stays the Animation's)
             if (PoseErr >= 0 && Why != animation::switch_reason::MATCH) if (const float B = BlendFor(A.m_BlendTime, PoseErr); B > A.m_BlendTime) m_Poser.LongerBlend(Ent.m_Value, B);
             SwitchClip(A, Why, Clip, Time, PoseErr);
+        }
+
+        // (an action asked in the middle of a walk and a run blended comes back to that blend: come back to the walk alone, a run went on from a climb at its walk)
+        static bool BackSpace(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_BACKSPACE"); return !(e && *e == '0'); }(); return b; }
+        static void LeaveSpace(animation& A) noexcept { A.m_RetSpaceB = BackSpace() ? A.m_SpaceB : -1; if (A.m_RetSpaceB >= 0) { A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; } A.m_SpaceB = -1; }
+
+        // Where a one-shot's return clip starts, from the pose it leaves (xlocomotion::motion::ChooseStart), and how far off that is. Coming back to a walk and a run
+        // blended, the poses compared are those of the one that is more of it: a run entered where the WALK fits put its other foot down, 0.15 s of both feet sliding after a jump
+        xlocomotion::motion::start_choice BackAt(const animation& A, const xanim_package::anim_package& Pkg, const xskeleton::skeleton& Skel, float Time, bool bMirror) noexcept
+        {
+            const auto Clips = Pkg.getClips(); const auto& Co = Clips[std::size_t(A.m_Clip)]; const auto Len = [&](int c) { const auto& C = Clips[std::size_t(c)]; return C.m_FPS > 0 && C.m_nFrames > 0 ? float(C.m_nFrames) / float(C.m_FPS) : 1.0f; };
+            const bool bB = BackSpace() && A.m_RetSpaceB >= 0 && A.m_RetSpaceB < int(Clips.size()) && A.m_RetSpaceW > 0.5f; const int c = bB ? A.m_RetSpaceB : A.m_ReturnClip; const auto& Cn = Clips[std::size_t(c)];
+            const float La = Len(A.m_ReturnClip), Lb = Len(c), In = bB ? A.m_ReturnTime / La * Lb + A.m_RetSpaceOff : A.m_ReturnTime;
+            auto Ch = xlocomotion::motion::ChooseStart(In, true, PosesOf(Pkg, Skel, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, Time, PosesOf(Pkg, Skel, c, bMirror), float(Cn.m_FPS), Cn.m_bLoop);
+            if (bB && Ch.m_Time >= 0) { Ch.m_Time = std::fmod((Ch.m_Time - A.m_RetSpaceOff) / Lb * La, La); if (Ch.m_Time < 0) Ch.m_Time += La; }
+            return Ch;
         }
 
         // (bMirror: the clip's poses as it plays mirrored - each bone its mirror source's position reflected across the clip's mirror plane,
@@ -1157,7 +1291,7 @@ namespace xlionrender
                 {
                     const bool bActing = A.m_bOneShot && !A.m_bTip && A.m_ReturnClip >= 0;
                     auto Pm = xanimation::action_control_params{}; Pm.m_Buffer = A.m_ActionBuffer;
-                    const auto Vd = A.m_ActWait.Update(bAskAct, bAskAct && bUrgentAct, bActing, A.m_Time, A.m_bTrav ? xanimation::ActionWindows(A.m_TravPath.m_C.m_Length, A.m_TravPath.m_C.m_Land, -1) : A.m_Fight == animation::fight::STRIKE ? xanimation::ActionWindows(A.m_FightPath.m_C.m_Length, A.m_ActWaitName == "Strike" ? A.m_FightPath.m_C.m_Back : A.m_FightPath.m_C.m_Hit + 0.08f, -1) : ActionWindowsOf(*pPkg, A.m_Clip), pGame->m_Time.m_DeltaTime, Pm);
+                    const auto Vd = A.m_ActWait.Update(bAskAct, bAskAct && bUrgentAct, bActing, A.m_Time, A.m_bTrav ? xanimation::ActionWindows(A.m_TravPath.m_C.m_Length, A.m_TravPath.m_C.m_Land, -1) : A.m_Fight == animation::fight::STRIKE ? xanimation::ActionWindows(A.m_FightPath.m_C.m_Length, A.m_ActWaitName == "Strike" ? A.m_FightPath.m_C.m_Back : A.m_FightPath.m_C.m_Hit + 0.08f, -1) : WindowsOf(A, *pPkg), pGame->m_Time.m_DeltaTime, Pm);
                     bPlayAct = Vd == xanimation::action_verdict::PLAY;
                     if (static const bool bLogW = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLogW && (bAskAct || bPlayAct || Vd == xanimation::action_verdict::DROP))
                         std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
@@ -1214,7 +1348,7 @@ namespace xlionrender
                 // (a physics body's own velocity when the parent has one: the world position the hierarchy last derived is the drawn,
                 // fixed-step-interpolated one of the last frame, and its difference jittered the move - SoccerAnim's players churned clips)
                 if (hasComponents<xlioncore::physics::physics_dynamics>(pParent->m_Value)) (void)findEntity(pParent->m_Value, [&](const xlioncore::physics::physics_dynamics& D) noexcept { V = D.m_LinearVelocity; });
-                V.m_Y = 0; if (V.Length() > 20.0f) V = xmath::fvec3(0, 0, 0);         // (a teleport: no speed)
+                const float Vy = V.m_Y; V.m_Y = 0; if (V.Length() > 20.0f) V = xmath::fvec3(0, 0, 0);         // (a teleport: no speed)
                 A.m_LastWorld = W; A.m_bHasLastWorld = true;
                 A.m_bMoveInWorld = true; A.m_bFaceMove = false; A.m_Move = V;
                 // (a Face asked by the game wins - lock-on: it keeps facing it and strafes or backs up; before, the travel overrode it and a lock-on
@@ -1251,6 +1385,7 @@ namespace xlionrender
                     auto Vo = xanimation::ClipVelocity(*pPkg, A.m_Clip); if (A.m_bMirror) Vo.m_X = -Vo.m_X; const float a = std::atan2(Vo.m_X, Vo.m_Z);
                     if (std::fabs(a) < 0.8f && FollowFace.LengthSq() > 0) FollowFace = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), -a) * A.m_ActTravel;
                 }
+                if (A.m_AirPart != animation::air_part::NONE) FollowFace = A.m_AirFace;      // (in the air, and landing: the way it faced as it left)
                 if (A.m_bShoveStep) { FollowFace = A.m_ShoveFace; A.m_FacePlan.m_FollowFace = xmath::fvec3(0, 0, 0); }      // (pushed, he keeps facing the way he did: it steps back or aside)
                 {   // (where the velocity is heading: matching searched with the velocity now only and the clip lagged the body's starts and
                     // brakes - SoccerAnim feet ~130 cm/s; Fable's order: an acceleration-aware wish first)
@@ -1298,11 +1433,12 @@ namespace xlionrender
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
                     const bool bWasDown = A.m_bDown;      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
-                    { const auto nWas = A.m_nSwitches; Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); if (A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
+                    { const auto nWas = A.m_nSwitches; Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); const bool bAirT = Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
                     if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
+                    else if (A.m_AirPart != animation::air_part::NONE && A.m_bAirNow) { A.m_RootOff = A.m_RootOff * std::exp(-Dt / 0.1f); A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (in the air the drawn body is where the physics has it)
                     else if (A.m_bRootOff)
                     {
                         const bool bTipLeft = std::exchange(A.m_bTipLeft, false);
@@ -1451,15 +1587,15 @@ namespace xlionrender
             // its root motion turns by the Angle and stretches by the Stride, and the renderer warps the pose the same way (the feet stay planted)
             xanimation::warp_params Wp;
             xmath::fvec3 ClipDir(0, 0, 0); float ClipSpeed = 0;  // (the clip's travel, unit, before the turn: the eased turn is applied to it below)
-            if (pT && !A.m_bTip && !A.m_bTrav && A.m_Fight == animation::fight::NONE && (A.m_bRootMotion || A.m_bFollowParent) && A.m_Speed > 0 && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0))
+            if (pT && !A.m_bTip && !A.m_bTrav && !(A.m_AirPart != animation::air_part::NONE && A.m_bAirNow) && A.m_Fight == animation::fight::NONE && (A.m_bRootMotion || A.m_bFollowParent) && A.m_Speed > 0 && Clip.m_RootMotionMode != xanim_package::root_motion_mode::NONE && (A.m_Move.m_X != 0 || A.m_Move.m_Z != 0))
             {
-                auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
+                auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_AirPart == animation::air_part::LAND ? xanimation::GroundTime(A.m_AirClip, Before) : Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
                 Wp = xanimation::WarpFor(CV, A.m_Move);
                 // (an action has its own time, a leap falls no faster because the body still slides: a jump on the spot asked as a run ended played at twice its
                 // speed, up at 11 m/s. A roll may still give a little)
                 // (an action on the spot, asked while he still slides: its legs do not step the way he goes. A jump's were turned 84 degrees)
-                if (A.m_bOneShot && std::hypot(xanimation::ClipVelocity(*pPkg, A.m_Clip).m_X, xanimation::ClipVelocity(*pPkg, A.m_Clip).m_Z) < 0.5f) { Wp.m_Stride = 1; Wp.m_Angle = 0; Wp.m_Slide = xmath::fvec3(0, 0, 0); }
+                if (A.m_bOneShot && (A.m_AirPart != animation::air_part::NONE ? A.m_AirClip.m_VelOut.Length() : std::hypot(xanimation::ClipVelocity(*pPkg, A.m_Clip).m_X, xanimation::ClipVelocity(*pPkg, A.m_Clip).m_Z)) < 0.5f) { Wp.m_Stride = 1; Wp.m_Angle = 0; Wp.m_Slide = xmath::fvec3(0, 0, 0); }
                 if (A.m_bOneShot) Wp.m_Rate = CV.Length() > 0.5f * pT->m_Scale.m_X ? std::clamp(Wp.m_Rate, 0.8f, 1.25f) : 1.0f;
                 if (const float L = CV.Length(); L > 1e-4f) { ClipDir = CV * (1.0f / L); ClipSpeed = L; }
                 A.m_Time = Before + pGame->m_Time.m_DeltaTime * A.m_Speed * A.m_SyncRate * Wp.m_Rate * SpaceRate;
@@ -1497,6 +1633,8 @@ namespace xlionrender
                     A.m_VelCarry = L > Dn ? A.m_VelCarry * ((L - Dn) / L) : xmath::fvec3(0, 0, 0);
                     A.m_ClipVel = A.m_ClipVel + A.m_VelCarry;
                     if (A.m_bTrav || A.m_Fight != animation::fight::NONE) { A.m_ClipVel = VelWas; A.m_VelCarry = xmath::fvec3(0, 0, 0); }
+                    // (in the air he goes as fast as he flies, and the landing takes it up from there: with none, the drawn body stood still in the frame of the touch, 7 cm at a run)
+                    if (A.m_AirPart != animation::air_part::NONE && A.m_bAirNow && pT) { A.m_ClipVel = pT->m_Rotation.ConjugateCopy() * xmath::fvec3(A.m_LastVel.m_X, 0, A.m_LastVel.m_Z); A.m_VelCarry = xmath::fvec3(0, 0, 0); A.m_VelJumps = std::uint32_t(A.m_MatchJumps) - 1; }
                 }
             }
             // U1 distance matching (motion/xanimation_distance_match.h): the time where the clip's root has as far left to go (a stop) or has gone
@@ -1653,6 +1791,8 @@ namespace xlionrender
                         if (Cc.m_bLoop || Cc.m_FPS <= 0 || Cc.m_nFrames <= 0 || (!bTipTravel && !bTipStart && Cc.m_Speed >= 0.5f) || Cc.m_RootMotionMode == xanim_package::root_motion_mode::NONE) continue;
                         const float Tt = xanimation::RootTurnAt(*pPkg, c, float(Cc.m_nFrames) / float(Cc.m_FPS)) - xanimation::RootTurnAt(*pPkg, c, 0.0f);
                         if (std::fabs(Tt) < (bTipBend ? 0.6f : 1.0f)) continue;
+                        if (const auto Im = m_Match.find(pPkg); Im != m_Match.end() && Im->second.m_Map.m_Low > 0 && c < int(Im->second.m_Map.m_Spots.size()) && Im->second.m_Map.endsLow(Im->second.m_Map.m_Spots[std::size_t(c)]) != A.m_bLow) continue;      // (crouched, only a turn made crouched)
+                        int kTo = bTipTravel ? 6 : 0; float TurnsAt = 0;
                         bool bSetsOff = false; float Gait = 0;        // (a START THAT TURNS: from rest it turns while it already goes, and leaves the way it then faces)
                         {   // (how far it goes before it comes back)
                             const float Lc = float(Cc.m_nFrames) / float(Cc.m_FPS); float Out = 0; const auto R0 = xanimation::RootMotionAt(*pPkg, c, 0.0f);
@@ -1668,16 +1808,25 @@ namespace xlionrender
                                 const auto In = xanimation::RootMotionAt(*pPkg, c, 0.1f) - R0, Back = xanimation::RootMotionAt(*pPkg, c, Lc) - xanimation::RootMotionAt(*pPkg, c, Lc - 0.1f);
                                 const float Along = In.m_X * Back.m_X + In.m_Z * Back.m_Z, Li = std::hypot(In.m_X, In.m_Z), Lb = std::hypot(Back.m_X, Back.m_Z);
                                 if (Li < 0.15f || (bTipBend ? Lb < 0.15f || std::fabs(std::remainder(std::atan2(In.m_Z * Back.m_X - In.m_X * Back.m_Z, Along) - Tt, 6.2831853f)) > 0.5f : Along > -0.5f * Li * Lb)) continue;
+                                // (and it is for one who goes on as fast as the clip does: asked to walk to a point a step away, he ran 5 m/s turns round and round it)
+                                if (const auto Ve = xanimation::ClipVelocityAt(*pPkg, c, Lc - 0.15f, 0.1f); bTipBend && std::fabs(TipAsk.Length() - std::hypot(Ve.m_X, Ve.m_Z) * pT->m_Scale.m_X) > 0.35f * TipAsk.Length()) continue;
+                                if (bTipBend)      // (a clip runs straight on before it turns, up to 0.7 s of it: entered at its start, he answered the stick that much late. It may be entered on any stride before it slows or turns)
+                                {
+                                    const auto V0 = xanimation::ClipVelocityAt(*pPkg, c, 0.1f, 0.1f); const float L0 = std::hypot(V0.m_X, V0.m_Z);
+                                    for (TurnsAt = 0.1f; TurnsAt < 0.6f * Lc; TurnsAt += 1.0f / 30.0f)
+                                    { const auto V = xanimation::ClipVelocityAt(*pPkg, c, TurnsAt, 0.1f); const float L = std::hypot(V.m_X, V.m_Z); if (L < 0.92f * L0 || V.m_X * V0.m_X + V.m_Z * V0.m_Z < 0.985f * L * L0) break; }
+                                    kTo = std::max(kTo, int(TurnsAt * 30.0f));
+                                }
                             }
                         }
                         for (int m = 0; m < (bCanMirror ? 2 : 1); ++m)
                         {
                           // (a turn at a run is entered where its stride is his: its first 0.2 s are still running. From its first frame, whatever leg he stood
                           // on, the standing foot was swept 1 m along the floor, 2026-12-22)
-                          for (int k = 0; k <= (bTipTravel ? 6 : 0); ++k)
+                          for (int k = 0; k <= kTo; ++k)
                           {
                             const float T0 = float(k) / 30.0f, Left = Tt - (k ? xanimation::RootTurnAt(*pPkg, c, T0) - xanimation::RootTurnAt(*pPkg, c, 0.0f) : 0.0f);
-                            const float Te = m ? -Left : Left, Fit = 2.0f * std::max(0.0f, SwitchError(A, pPkg, pSkin, c, T0, m != 0)) + (bTipTravel ? Sweep(c, T0, m != 0) : 0.0f);
+                            const float Te = m ? -Left : Left, Fit = 2.0f * std::max(0.0f, SwitchError(A, pPkg, pSkin, c, T0, m != 0)) + (bTipTravel ? Sweep(c, T0, m != 0) : 0.0f) + (bTipBend ? 0.6f * std::max(0.0f, TurnsAt - T0) : 0.0f);      // (and the sooner it turns the better)
                             for (const float Ea : { Err, Err - std::copysign(6.2831853f, Err) })     // (nearly behind it, both ways round are open: the one whose first pose is nearer)
                             {
                                 const float Sc = Ea / Te;
@@ -1696,7 +1845,7 @@ namespace xlionrender
                         // and the blend took the difference, 0.9 rad in one frame, for a speed of 200-340 rad/s and threw a leg, 2026-12-22)
                         if (A.m_SpaceB >= 0) { A.m_RetSpaceB = A.m_SpaceB; A.m_RetSpaceW = A.m_SpaceW; A.m_RetSpaceOff = A.m_SpaceOff; A.m_SpaceB = -1; }
                         A.m_ReturnClip = A.m_Clip; A.m_ReturnTime = A.m_Time; Switch(Ent, A, animation::switch_reason::TURN, Best, BestT0, SwitchError(A, pPkg, pSkin, Best, BestT0, bMir)); A.m_bOneShot = true; A.m_bPlaying = true;
-                        A.m_bTip = true; A.m_TipScale = BestAsk / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_bTipTravel = bTipTravel || bBestSetsOff; A.m_TipRate = 1.0f;
+                        A.m_bTip = true; A.m_TipScale = BestAsk / BestTurn; A.m_bTipMirrorWas = A.m_bMirror; A.m_bMirror = bMir; A.m_bTipStart = bTipStart; A.m_bTipTravel = bTipTravel || bBestSetsOff; A.m_TipRate = 1.0f; A.m_bTipBend = bTipBend; A.m_TipAsk = TipAsk; A.m_BendOff = 0;
                         static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                         if (bLog) std::printf(bBestSetsOff ? "[AnimTurn] a start that turns: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipTravel ? "[AnimTurn] turn-around at a run: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : bTipStart ? "[AnimTurn] turn into a start: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n" : "[AnimTurn] turn in place: %.0f deg asked, clip %d%s turning %.0f deg, scaled %.2f\n", Err * 57.29578f, Best, bMir ? " (mirrored)" : "", BestTurn * 57.29578f, A.m_TipScale);
                     }
@@ -1728,8 +1877,9 @@ namespace xlionrender
                 const float Turn = std::clamp(Err, -Max, Max);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
+            A.m_bLow = pLoco && pLoco->m_bLow;
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
-            if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); pLoco->m_ClipWalk = It->second.m_Map.gait(0) * Sc; pLoco->m_ClipRun = It->second.m_Map.gait(1) * Sc; }      // (the game moves it as fast as its clips go)
+            if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); pLoco->m_ClipWalk = It->second.m_Map.gait(0) * Sc; pLoco->m_ClipRun = It->second.m_Map.gait(1) * Sc; pLoco->m_ClipLow = It->second.m_Map.m_Low * Sc; A.m_bLowClip = !A.m_bOneShot && A.m_Clip >= 0 && A.m_Clip < It->second.m_nPkg && It->second.m_Clips[std::size_t(A.m_Clip)].m_bLow; if (const auto Ai = m_Airs.find(pPkg); Ai != m_Airs.end()) pLoco->m_ClipJump = A.m_bAirClips ? Ai->second.m_Up * std::sqrt(Sc) : 0.0f; }      // (the game moves it as fast as its clips go)
             if (pLoco && pT && pPkg && A.m_Clip >= 0 && m_LiveClips.Wanted())      // (the package editor's clip map lights up while the game plays)
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Ask; const float Sc = std::max(1e-6f, pT->m_Scale.m_X), V = std::hypot(F.m_X, F.m_Z) / Sc;
@@ -1740,7 +1890,7 @@ namespace xlionrender
             // Walk_Forward at 1.03 s played it at 0.27 s, the opposite leg, and the walk (1.13 s) to Idle at 2.80 s played 0.53 s -
             // SmokeTests rig 2026-12-21: the lifted foot slammed down at 12-14 m/s on stops from a run, a toe 8 cm under the floor)
             const float LengthNow = [&] { if (A.m_Clip < 0 || A.m_Clip >= int(pPkg->getClips().size())) return Length; const auto& Cn = pPkg->getClips()[std::size_t(A.m_Clip)]; return Cn.m_FPS > 0 && Cn.m_nFrames > 0 ? float(Cn.m_nFrames) / float(Cn.m_FPS) : Length; }();
-            if (A.m_bFootIK && pT && pSkin && !A.m_bTrav) GroundFeet(A, *pSkin, *pT, *pPkg, LengthNow);      // (over a fence its top is no ground)
+            if (A.m_bFootIK && pT && pSkin && !A.m_bTrav && !(A.m_AirPart != animation::air_part::NONE && A.m_bAirNow)) GroundFeet(A, *pSkin, *pT, *pPkg, LengthNow);      // (over a fence its top is no ground)
             else A.m_nGround = 0;
             if (A.m_bOneShot && A.m_ReturnClip >= 0)            // a one-shot: at its end the clip before it comes back where it was (Finished this frame)
             {
@@ -1754,6 +1904,12 @@ namespace xlionrender
                 const bool bTurned = [&]
                 {
                     if (!A.m_bTipStart || !A.m_bMatching || !A.m_bTipTravel || A.m_Time >= TipEnd) return false;
+                    if (A.m_bTipBend && pLoco)      // (a bend picked for one way is dropped when the stick goes another, or asks for a walk)
+                    {
+                        const auto Now = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) * std::max(0.0f, pLoco->m_ActionSpeed); const float Ln = Now.Length(), Lt = A.m_TipAsk.Length();
+                        A.m_BendOff = Ln > 0.1f && (Ln < 0.6f * Lt || Now.Dot(A.m_TipAsk) < 0.7071f * Ln * Lt) ? A.m_BendOff + pGame->m_Time.m_DeltaTime : 0.0f;
+                        if (A.m_BendOff > 0.08f) return true;
+                    }
                     const float Left = std::fabs(xanimation::RootTurnAt(*pPkg, A.m_Clip, LengthNow) - xanimation::RootTurnAt(*pPkg, A.m_Clip, A.m_Time));
                     return Left < 0.1745f || (Left < 1.5708f && pLoco && std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) < 0.1f);
                 }();
@@ -1766,14 +1922,17 @@ namespace xlionrender
                 }
                 // (ActionControl: the stick asks for something else, the exit window is open and the pose is near the locomotion's: it takes over here)
                 bool bExit = false;
-                if ((A.m_bActTravel || (A.m_bActionControl && A.m_Fight == animation::fight::STRIKE)) && pLoco && A.m_Time < LengthNow && A.m_ReturnClip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
-                    if (const auto W = A.m_Fight == animation::fight::STRIKE ? xanimation::ActionWindows(LengthNow, -1, A.m_FightPath.m_C.m_Hit + 0.2f) : ActionWindowsOf(*pPkg, A.m_Clip); A.m_Time >= W.m_Exit && (A.m_Fight == animation::fight::STRIKE ? A.m_Ask.Length() > 0.3f : xanimation::MoveDisagrees(A.m_ActTravel, A.m_Ask)))
+                const bool bUp = A.m_AirPart == animation::air_part::LAND && A.m_Time >= A.m_AirClip.m_Up && A.m_Ask.Length() > 0.3f;      // (landed and up: running on, he runs)
+                // (over it and on his feet again: asked to go on, or still moving, he goes on by himself. The path held him to the clip's end, a run's two seconds, into the next box)
+                const bool bThru = A.m_bTrav && !A.m_bPair && pLoco && A.m_Time >= A.m_TravPath.m_C.m_Land + 0.15f && (A.m_Ask.Length() > 0.3f || std::hypot(pLoco->m_GuideVel.m_X, pLoco->m_GuideVel.m_Z) > 1.0f);
+                if ((bThru || A.m_bActTravel || A.m_AirPart == animation::air_part::LAND || (A.m_bActionControl && A.m_Fight == animation::fight::STRIKE)) && pLoco && A.m_Time < LengthNow && A.m_ReturnClip < int(pPkg->getClips().size()) && pSkin && !pSkin->m_Geom.empty())
+                    if (const auto W = A.m_Fight == animation::fight::STRIKE ? xanimation::ActionWindows(LengthNow, -1, A.m_FightPath.m_C.m_Hit + 0.2f) : bThru ? xanimation::ActionWindows(LengthNow, -1, A.m_TravPath.m_C.m_Land + 0.15f) : WindowsOf(A, *pPkg); A.m_Time >= W.m_Exit && (A.m_Fight == animation::fight::STRIKE ? A.m_Ask.Length() > 0.3f : bUp || bThru || xanimation::MoveDisagrees(A.m_ActTravel, A.m_Ask)))
                         if (auto* pGeomE = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
                             if (auto* pSkelE = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomE->getSkeletonRef().m_Instance.m_Value)))
                             {
-                                const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(A.m_ReturnClip)];
-                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelE, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, A.m_Time, PosesOf(*pPkg, *pSkelE, A.m_ReturnClip, A.m_bMirror), float(Cn.m_FPS), Cn.m_bLoop);
-                                bExit = xanimation::MayExit(A.m_Time, W, A.m_Fight == animation::fight::STRIKE ? xmath::fvec3(0, 0, 0) : A.m_ActTravel, A.m_Ask, Ch.m_PoseError);
+                                const auto Ch = BackAt(A, *pPkg, *pSkelE, A.m_Time, A.m_bMirror);
+                                xanimation::action_control_params Pe; if (bUp || bThru) Pe.m_PoseNear *= 1 + 3 * std::max(0.0f, A.m_Time - W.m_Exit - 0.2f);      // (a walk's landing never comes near a run's pose: he walked on for 3 s, asked to run. The longer he waits the less it asks, and the fade does the rest)
+                                bExit = xanimation::MayExit(A.m_Time, W, A.m_Fight == animation::fight::STRIKE || bUp || bThru ? xmath::fvec3(0, 0, 0) : A.m_ActTravel, bThru ? xmath::fvec3(1, 0, 0) : A.m_Ask, Ch.m_PoseError, Pe);
                                 if (static const bool bLogX = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }(); bLogX && bExit) std::printf("[AnimControl] the stick takes over: clip %d at %.2f of %.2f s, pose %.1f cm off\n", A.m_Clip, A.m_Time, LengthNow, Ch.m_PoseError * 100);
                             }
                 // (a clip that plays once has no pose between its last frame and its length: it stood still there, the body with it - out of a vault at
@@ -1787,7 +1946,7 @@ namespace xlionrender
                 if (Held > 0 && !bExit && A.m_bActionControl && !A.m_bTrav && pLoco && pLoco->m_bAir && A.m_Time >= LengthNow - Held && A.m_AirHold < 0.3f)
                 { A.m_AirHold += pGame->m_Time.m_DeltaTime; A.m_Time = LengthNow - Held - 1e-3f; return; }
                 if (A.m_Time < LengthNow - Held - 2e-3f) A.m_AirHold = 0;
-                if (A.m_Time >= LengthNow - Held || A.m_Time < 0 || bExit)
+                if (((A.m_Time >= LengthNow - Held || A.m_Time < 0) && !(A.m_bAirNow && A.m_AirPart != animation::air_part::NONE)) || bExit)      // (in the air nothing ends by itself)
                 {
                     const bool bAsked = A.m_RequestHash == 0 && !A.m_ClipName.empty();     // (an action asked this very frame: it stays asked - a Course's leap lost its air loop)
                     // (back to the matched locomotion, pose matched: the frame of the clip before whose pose, and where it heads, is nearest the
@@ -1798,8 +1957,7 @@ namespace xlionrender
                         if (auto* pGeomR = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
                             if (auto* pSkelR = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeomR->getSkeletonRef().m_Instance.m_Value)))
                             {
-                                const auto& Co = pPkg->getClips()[std::size_t(A.m_Clip)]; const auto& Cn = pPkg->getClips()[std::size_t(A.m_ReturnClip)];
-                                const auto Ch = xlocomotion::motion::ChooseStart(A.m_ReturnTime, true, PosesOf(*pPkg, *pSkelR, A.m_Clip, A.m_bMirror), float(Co.m_FPS), false, std::clamp(A.m_Time, 0.0f, LengthNow), PosesOf(*pPkg, *pSkelR, A.m_ReturnClip, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror), float(Cn.m_FPS), Cn.m_bLoop);
+                                const auto Ch = BackAt(A, *pPkg, *pSkelR, std::clamp(A.m_Time, 0.0f, LengthNow), A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror);
                                 if (Ch.m_Time >= 0) A.m_ReturnTime = Ch.m_Time;
                             }
                     Switch(Ent, A, animation::switch_reason::RETURN, A.m_ReturnClip, A.m_ReturnTime, SwitchError(A, pPkg, pSkin, A.m_ReturnClip, A.m_ReturnTime, A.m_bTip ? A.m_bTipMirrorWas : A.m_bMirror)); A.m_ReturnClip = -1;
@@ -1921,8 +2079,9 @@ namespace xlionrender
                 {   // THE CLIP MAP: what each clip is for and the speeds the set goes at, from the clips themselves
                     M.m_Map = xanimation::MapPackage(SD, AsMade);
                     int n[8]{}; for (const auto& S : M.m_Map.m_Spots) ++n[int(S.m_Kind)];
+                    for (const auto& S : M.m_Map.m_Spots) M.m_Clips[std::size_t(S.m_Clip)].m_bLow = M.m_Map.endsLow(S);
                     std::printf("[ClipMap] %d clips: %d stand, %d move, %d start, %d stop, %d pivot, %d turn, %d change speed, %d actions; the set goes at", int(M.m_Map.m_Spots.size()), n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[0]);
-                    for (float g : M.m_Map.m_Gaits) std::printf(" %.2f", g); std::printf(" units/s (hips at %.2f)\n", M.m_Map.m_Stand);
+                    for (float g : M.m_Map.m_Gaits) std::printf(" %.2f", g); if (M.m_Map.m_Low > 0) std::printf(", low %.2f", M.m_Map.m_Low); std::printf(" units/s (hips at %.2f)\n", M.m_Map.m_Stand);
                     static const bool s_List = [] { const char* e = xlionrender::Env("XLION_CLIP_MAP"); return e && *e == '1'; }();
                     if (s_List) for (const auto& S : M.m_Map.m_Spots) std::printf("[ClipMap] clip %d name %08X kind %d dir %.0f speed %.2f in %.2f out %.2f turn %.0f hips %.2f gait %d\n", S.m_Clip, Pkg.getClips()[std::size_t(S.m_Clip)].m_NameHash, int(S.m_Kind), S.m_Dir * 57.29578f, S.m_Speed, S.m_In, S.m_Out, S.m_Turn * 57.29578f, S.m_Height, S.m_Gait);
                 }
@@ -2055,6 +2214,7 @@ namespace xlionrender
                 Pm.m_bCommit = s_Commit > 0; if (s_Commit > 0) Pm.m_SpeedNow = std::hypot(WishNow.m_X, WishNow.m_Z);
                 if (s_Commit > 1 && d < -0.2f && std::hypot(A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z) < 0.05f) Pm.m_StartBias = s_StartBias;
             }
+            if (M.m_Map.m_Low > 0) Pm.m_Stance = A.m_bLow;
             Pm.m_TurnCost = A.m_FacePlan.m_TurnCost; Pm.m_MaxTurn = A.m_FacePlan.m_MaxTurn;           // (the facing arbiter's: a lock-on - the body may not turn, so the warp's turn costs)
             if (m_Searches >= SearchBudget()) { Pm.m_Interval = 1e9f; ++m_SearchWaits; }       // (over the budget: no search unless the clip is ending)
             const auto PW = xanimation::PredictWish(WishNow, Wish, YawAsked, A.m_bLeading ? 0.3f : 0.2f);
