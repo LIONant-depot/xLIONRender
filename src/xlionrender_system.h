@@ -307,31 +307,12 @@ namespace xlionrender
             if (const auto It = m_Traversals.find(&Pkg); It != m_Traversals.end()) return It->second;
             auto& Out = m_Traversals[&Pkg];
             auto& SD = m_Skeletons[&Skel]; if (SD.m_Parent.size() != Skel.getBones().size()) SD = xanimation::MakeSkeleton(Skel);
-            const auto Ro = Skel.getRoles(); std::vector<int> Hands, Feet; int Hips = -1;
-            for (int b = 0; b < int(Ro.size()); ++b)
-            {
-                if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::HAND)) Hands.push_back(b);
-                else if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::FOOT)) Feet.push_back(b);
-                else if (Ro[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::HIPS) && Hips < 0) Hips = b;
-            }
-            if (Hands.size() < 2 || Feet.size() < 2 || Hips < 0 || Pkg.m_nBones != Skel.getBones().size()) return Out;
-            std::array<int, 4> Legs{}; for (int k = 0; k < 2; ++k) { const int f = Feet[std::size_t(k)]; int Toe = f; for (int b = f + 1; b < int(SD.m_Parent.size()) && Toe == f; ++b) if (SD.m_Parent[std::size_t(b)] == f) Toe = b; Legs[std::size_t(k)] = SD.m_Parent[std::size_t(f)] >= 0 ? SD.m_Parent[std::size_t(f)] : f; Legs[std::size_t(k + 2)] = Toe; }
+            const auto Limbs = xanimation::FindClimbLimbs(SD, Skel.getRoles()); if (!Limbs.valid() || Pkg.m_nBones != Skel.getBones().size()) return Out;
             static const std::uint32_t Traverse = xstrtool::CRC32("Traverse");
             for (int c = 0; c < int(Pkg.getClips().size()); ++c)
             {
-                bool bT = false; for (const auto& E : Pkg.getClipEvents(c)) bT |= E.m_Kind == xanim_package::event_kind::MARKER && E.m_NameHash == Traverse;
-                if (!bT) continue;
-                xanimation::pose P, Scr; xanimation::details::rigid_worlds W;
-                const auto M = xanimation::MeasureTraversal(c, ClipLen(Pkg, c), [&](float t)
-                {
-                    xanimation::traversal_sample Sm; Sm.m_Root = xanimation::RootMotionAt(Pkg, c, t);
-                    if (!xanimation::SampleClip(SD, Pkg, c, t, false, P, Scr)) return Sm;
-                    xanimation::details::Worlds(SD.view(), P, W); const float a = xanimation::RootTurnAt(Pkg, c, t), Cs = std::cos(a), Sn = std::sin(a);
-                    auto At = [&](int b) { const auto V = W.m_P[std::size_t(b)]; return Sm.m_Root + xmath::fvec3(V.m_X * Cs + V.m_Z * Sn, V.m_Y, -V.m_X * Sn + V.m_Z * Cs); };
-                    Sm.m_Hips = At(Hips); for (int k = 0; k < 2; ++k) { Sm.m_Hands[std::size_t(k)] = At(Hands[std::size_t(k)]); Sm.m_Feet[std::size_t(k)] = At(Feet[std::size_t(k)]); }
-                    for (const int b : Legs) Sm.m_Legs[std::size_t(Sm.m_nLegs++)] = At(b);
-                    return Sm;
-                });
+                if (!xanimation::HasMarker(Pkg, c, { Traverse })) continue;
+                const auto M = xanimation::PackageTraversal(SD, Limbs, Pkg, c);
                 std::printf("[AnimTraverse] clip %d: %s, %.2f m high, hand %.2f m up and %.2f m ahead at %.2f-%.2f s, off %.2f land %.2f, %.1f m/s, feet clear %.2f m, edge %.2f m ahead, met at %.2f s\n", c, !M.valid() ? (M.m_Clear > 0 ? "a leg passes under the hand - not used, over" : "no hand plant found - not used") : M.m_bOnto ? "onto" : "over", M.m_Height, M.m_HandY, M.m_HandAhead, M.m_Hand0, M.m_Hand1, M.m_Off, M.m_Land, M.m_Speed, M.m_Clear, M.m_HandAhead - M.m_Inset, M.m_Meet);
                 if (M.valid()) Out.push_back(M);
             }
@@ -2150,7 +2131,7 @@ namespace xlionrender
                     for (const auto& S : M.m_Map.m_Spots)      // (a reversal is asked for, not searched: a search entered them half way while he walked straight on)
                         if (const auto R = xanimation::MeasureReversal(S, M.m_Clips[std::size_t(S.m_Clip)].m_Length, M.m_Map.isLow(S), [&](float t) { return xanimation::ClipVelocityAt(Pkg, S.m_Clip, t, 0.1f); }); R.valid()) { M.m_Flips.push_back(R); M.m_Clips[std::size_t(S.m_Clip)].m_bTurns = true; }
                     for (const auto& S : M.m_Map.m_Spots)      // (an idle variation: it stands at both ends, on the spot, and is not marked for anything)
-                        if (auto& C = M.m_Clips[std::size_t(S.m_Clip)]; S.m_Kind == xanimation::clip_kind::ACTION && C.m_Length > 1.5f && !C.m_bLoop && std::max(S.m_In, S.m_Out) < 0.02f * std::max(0.1f, M.m_Map.gait(0)) && std::fabs(S.m_Turn) < 0.2f) { M.m_Breaks.push_back(S.m_Clip); C.m_bTurns = true; }
+                        if (auto& C = M.m_Clips[std::size_t(S.m_Clip)]; xanimation::isIdleVariation(S, C.m_Length, C.m_bLoop, M.m_Map.gait(0))) { M.m_Breaks.push_back(S.m_Clip); C.m_bTurns = true; }
                     if (!M.m_Breaks.empty()) std::printf("[ClipMap] %d idle variations\n", int(M.m_Breaks.size()));
                     for (int g = 0; g < 3; ++g) M.m_Ways[g] = xanimation::GaitSpeeds(M.m_Map, g, g == 2);
                     for (const auto& S : M.m_Map.m_Spots) if (S.m_Kind == xanimation::clip_kind::MOVE && std::fabs(S.m_Turn) > 0.35f) M.m_CurveAccel = std::max(M.m_CurveAccel, S.m_Speed * std::fabs(S.m_Turn) / std::max(0.1f, M.m_Clips[std::size_t(S.m_Clip)].m_Length));
