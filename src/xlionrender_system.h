@@ -1918,7 +1918,9 @@ namespace xlionrender
             }
             struct restore_face { animation& A; xmath::fvec3 F; bool b; ~restore_face() { if (b) A.m_Face = F; } } RestoreFace{ A, A.m_Face, FollowFace.LengthSq() > 0 };
             if (FollowFace.LengthSq() > 0) A.m_Face = FollowFace;  // (FollowParent: it turns toward where it goes, as Face; given back after the frame)
-            PlanFacingLate(A, !A.m_bShoveStep && (RestoreFace.b || (RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0)));
+            // (whether the GAME asks a face, not whether one is followed: in the frame a landing hands over he still faced the way he took off, which read as "he only faces where he
+            // goes". Backing up from a jump, the search was told straight ahead for that frame, took a sidestep and bent the legs 85 deg for a second, 2026-12-24)
+            PlanFacingLate(A, !A.m_bShoveStep && RestoreFace.F.m_X == 0 && RestoreFace.F.m_Z == 0);
             // (one owner of the facing: in a fight and on a ledge the action turns the body. Both at it, they pulled 4.5 deg a frame against each other and
             // the body jumped 10 deg whenever the difference changed sides - the fight test, 2026-12-22)
             if (pT && (!A.m_bTip || A.m_bTipFlip) && !A.m_bTrav && A.m_Fight == animation::fight::NONE && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s); not while a turn in place plays
@@ -2151,7 +2153,7 @@ namespace xlionrender
                 {   // THE CLIP MAP: what each clip is for and the speeds the set goes at, from the clips themselves
                     M.m_Map = xanimation::MapPackage(SD, AsMade);
                     int n[8]{}; for (const auto& S : M.m_Map.m_Spots) ++n[int(S.m_Kind)];
-                    for (const auto& S : M.m_Map.m_Spots) M.m_Clips[std::size_t(S.m_Clip)].m_bLow = M.m_Map.endsLow(S);
+                    for (const auto& S : M.m_Map.m_Spots) { M.m_Clips[std::size_t(S.m_Clip)].m_bLow = M.m_Map.endsLow(S); if (S.m_bOff) M.m_Clips[std::size_t(S.m_Clip)].m_bTurns = true; }      // (a sleep, a swim, a death: played when asked for, never found by a search)
                     for (const auto& S : M.m_Map.m_Spots)      // (a reversal is asked for, not searched: a search entered them half way while he walked straight on)
                         if (const auto R = xanimation::MeasureReversal(S, M.m_Clips[std::size_t(S.m_Clip)].m_Length, M.m_Map.isLow(S), [&](float t) { return xanimation::ClipVelocityAt(Pkg, S.m_Clip, t, 0.1f); }); R.valid()) { M.m_Flips.push_back(R); M.m_Clips[std::size_t(S.m_Clip)].m_bTurns = true; }
                     for (const auto& S : M.m_Map.m_Spots)      // (an idle variation: it stands at both ends, on the spot, and is not marked for anything)
@@ -2164,7 +2166,7 @@ namespace xlionrender
                     std::printf("[ClipMap] %d clips: %d stand, %d move, %d start, %d stop, %d pivot, %d turn, %d change speed, %d actions; the set goes at", int(M.m_Map.m_Spots.size()), n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[0]);
                     for (float g : M.m_Map.m_Gaits) std::printf(" %.2f", g); if (M.m_Map.m_Low > 0) std::printf(", low %.2f", M.m_Map.m_Low); std::printf(" units/s (hips at %.2f)\n", M.m_Map.m_Stand);
                     static const bool s_List = [] { const char* e = xlionrender::Env("XLION_CLIP_MAP"); return e && *e == '1'; }();
-                    if (s_List) for (const auto& S : M.m_Map.m_Spots) std::printf("[ClipMap] clip %d name %08X kind %d dir %.0f speed %.2f in %.2f out %.2f turn %.0f hips %.2f gait %d\n", S.m_Clip, Pkg.getClips()[std::size_t(S.m_Clip)].m_NameHash, int(S.m_Kind), S.m_Dir * 57.29578f, S.m_Speed, S.m_In, S.m_Out, S.m_Turn * 57.29578f, S.m_Height, S.m_Gait);
+                    if (s_List) for (const auto& S : M.m_Map.m_Spots) std::printf("[ClipMap] clip %d name %08X kind %d dir %.0f speed %.2f in %.2f out %.2f turn %.0f hips %.2f gait %d%s\n", S.m_Clip, Pkg.getClips()[std::size_t(S.m_Clip)].m_NameHash, int(S.m_Kind), S.m_Dir * 57.29578f, S.m_Speed, S.m_In, S.m_Out, S.m_Turn * 57.29578f, S.m_Height, S.m_Gait, S.m_bOff ? " off" : "");
                 }
                 {   // phase 2 motion space (motion_space_with_matching_2026-11-25.md), first runtime slice: XLION_ANIM_SPACE="a:b:n" (two loops of the package,
                     // n samples as matching entries); the authored asset comes later
@@ -2345,6 +2347,7 @@ namespace xlionrender
                     }
                     std::snprintf(B, sizeof(B), " %d:%.1f+%.1f", c, Bp, Bt); S += B;
                 }
+                std::printf("[AnimMatchWish] clip %d intent (%.2f %.2f) ahead (%.2f %.2f) move (%.2f %.2f) face (%.2f %.2f) ask intent %d face is travel %d yaw0 %.0f\n", A.m_Clip, A.m_FacePlan.m_Intent.m_X, A.m_FacePlan.m_Intent.m_Z, A.m_MoveAhead.m_X, A.m_MoveAhead.m_Z, A.m_Move.m_X, A.m_Move.m_Z, A.m_Face.m_X, A.m_Face.m_Z, int(A.m_FacePlan.m_bAskIntent), int(bFaceIsTravel), Yaw0 * 57.29578f);
                 std::printf("[AnimMatchDbg] at (%.1f %.1f) clip %d t %.2f wish (%.2f %.2f) yaw %.0f costs (pose+trajectory)%s\n", pT ? pT->m_Position.m_X : 0.0f, pT ? pT->m_Position.m_Z : 0.0f, A.m_Clip, A.m_Time, Wish.m_X, Wish.m_Z, YawAsked * 57.29578f, S.c_str());
             }
         }
