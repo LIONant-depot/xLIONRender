@@ -2267,6 +2267,7 @@ namespace xlionrender
             }
             Wish = xanimation::ReachableWish(M.m_Db, Wish);        // (toward a direction the clips walk; warping turns them the rest)
             if (!A.m_bFollowParent) WishNow = Wish;
+            if (!A.m_nSwitches) A.m_Clip = m_Poser.ShownClip(*pSkel, Pkg, A);      // (it starts as it was drawn before the game began)
             const bool bInSpace = A.m_SpaceB >= 0 && M.m_SpN > 0 && A.m_Clip == M.m_SpA && A.m_SpaceB == M.m_SpB;
             const float LsA = M.m_Clips[std::size_t(std::clamp(A.m_Clip, 0, M.m_nPkg - 1))].m_Length;
             const int iSample = bInSpace ? M.m_nPkg + int(std::lround(A.m_SpaceW * float(M.m_SpN - 1))) : -1;

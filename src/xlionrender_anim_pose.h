@@ -18,6 +18,7 @@
 #include "dependencies/xAnimation/source/ik/xanimation_spline_ik.h"
 #include "dependencies/xstrtool/source/xstrtool.h"       // (the overlay's FromBone by name)
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"
+#include "dependencies/xAnimation/source/adapters/xanimation_package_map.h"
 #include <functional>
 #include "xlionrender_env.h"                      // (the environment switches: xlionrender::Env)
 #include "dependencies/xLIONCore/src/game/xlioncore_game.h"     // (the feel switch's bits)
@@ -216,6 +217,22 @@ namespace xlionrender
             for (auto It = m_Posed.begin(); It != m_Posed.end(); ) if (m_Update - It->second.m_Update > 256) It = m_Posed.erase(It); else ++It;
         }
 
+        // The clip a character is drawn in: its own. Until the game has chosen one for a character that finds its clips by itself, the one it stands in: the package's first one can be
+        // anything (a horse's was its death: it lay there until Play was pressed)
+        int ShownClip(const xskeleton::skeleton& Skel, const xanim_package::anim_package& Pkg, const animation& A) noexcept
+        {
+            if (!A.m_bMatching || A.m_nSwitches || A.m_Clip != 0 || !A.m_ClipName.empty()) return A.m_Clip;
+            auto& K = m_StandClip[&Pkg]; if (K.first != Pkg.m_pClips) K = { Pkg.m_pClips, xanimation::StandClip(SkeletonOf(Skel), Pkg) }; return std::max(0, K.second);
+        }
+        std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>> m_StandClip;
+
+        xanimation::skeleton_data& SkeletonOf(const xskeleton::skeleton& Skel) noexcept
+        {
+            auto& S = m_AnimSkeleton[&Skel]; const auto Bones = Skel.getBones();
+            bool bSame = S.m_Parent.size() == Bones.size(); for (std::size_t i = 0; bSame && i < Bones.size(); ++i) bSame = S.m_Parent[i] == Bones[i].m_iParent;
+            if (!bSame) S = xanimation::MakeSkeleton(Skel); return S;
+        }
+
         // A skinned character's pose from its Animation component as the renderer always made it: the clip at its time, the transition, the
         // Animation system's warp and ground casts, foot locking and look-at in the frame L2W. Entity 0: no per-entity state (no transitions).
         void PoseEntity(const xskeleton::skeleton& Skel, const xanim_package::anim_package* pPkg, bool bClip, const animation* pAnim, const xmath::fmat4& L2W
@@ -234,7 +251,7 @@ namespace xlionrender
                 if (Tr.m_StackText != pAnim->m_Stack) { Tr.m_StackText = pAnim->m_Stack; Tr.m_Stack = ParseStack(pAnim->m_Stack, Entity); }
                 m_Stack = Tr.m_Stack;
             }
-            PoseWithLibrary(Skel, bClip ? pPkg : nullptr, bClip ? pAnim->m_Clip : 0, bClip ? pAnim->m_Time : 0.0f, bClip && pAnim->m_bMirror, Out
+            PoseWithLibrary(Skel, bClip ? pPkg : nullptr, bClip ? ShownClip(Skel, *pPkg, *pAnim) : 0, bClip ? pAnim->m_Time : 0.0f, bClip && pAnim->m_bMirror, Out
                            , pAnim ? Entity : 0, pAnim ? pAnim->m_BlendTime : 0.0f, &Wp, std::span<const xanimation::ground_contact>(Ground.data(), nGround)
                            , pAnim ? pAnim->m_MatchJumps : 0u, bClip && pAnim->m_bFootLock ? &L2W : nullptr
                            , &L2W, pAnim ? pAnim->m_LookAt : xmath::fvec3(0, 0, 0), pAnim ? pAnim->m_LookAtWeight : 0.0f);
@@ -251,11 +268,7 @@ namespace xlionrender
                             , const xmath::fmat4* pLockL2W = nullptr                                                  // (set: foot locking, in this world frame)
                             , const xmath::fmat4* pL2W = nullptr, const xmath::fvec3& LookAt = {}, float LookAtWeight = 0)    // (look-at: a world point, in the frame pL2W)
         {
-            auto& S = m_AnimSkeleton[&Skel];
-            const auto Bones = Skel.getBones();
-            bool bSame = S.m_Parent.size() == Bones.size();
-            for (std::size_t i = 0; bSame && i < Bones.size(); ++i) bSame = S.m_Parent[i] == Bones[i].m_iParent;
-            if (!bSame) S = xanimation::MakeSkeleton(Skel);
+            auto& S = SkeletonOf(Skel); const auto Bones = Skel.getBones();
             Out.resize(Bones.size());
             const bool bClip = pPkg && xanimation::SampleClip(S, *pPkg, iClip, Time, bMirror, m_AnimPose, m_AnimScratch);
             if (bClip && m_pOverlayAnim && m_pOverlayAnim->m_SpaceB >= 0 && m_pOverlayAnim->m_Clip == iClip && m_pOverlayAnim->m_Time == Time && m_pOverlayAnim->m_SpaceB < int(pPkg->getClips().size()))

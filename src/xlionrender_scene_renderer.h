@@ -530,7 +530,7 @@ namespace xlionrender
                 }
                 if (Mode == anim_mode::CHECK && !(bClip && pAnim->m_bMirror))      // both computed (a mirrored clip: the old code has no mirror): the library must give exactly today's matrices
                 {
-                    if (bClip) xgpu::tools::editors::ComputeAnimatedBoneWorlds(*pSkel, *pPkg, pAnim->m_Clip, pAnim->m_Time, m_CheckWorlds);
+                    if (bClip) xgpu::tools::editors::ComputeAnimatedBoneWorlds(*pSkel, *pPkg, ShownClip(*pSkel, *pPkg, *pAnim), pAnim->m_Time, m_CheckWorlds);
                     else       xgpu::tools::editors::ComputeRestBoneWorlds(*pSkel, m_CheckWorlds);
                     ++m_AnimChecked;
                     if (m_CheckWorlds.size() != m_PoseWorlds.size() || std::memcmp(m_CheckWorlds.data(), m_PoseWorlds.data(), m_PoseWorlds.size() * sizeof(xmath::fmat4)) != 0)
