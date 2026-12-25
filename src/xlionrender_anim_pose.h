@@ -346,7 +346,22 @@ namespace xlionrender
                                 { const bool bWhole = s_Whole && m_pSpringAnim && m_pSpringAnim->m_bOneShot && !m_pSpringAnim->m_bTip; const float St = Tr.m_PoseDt < 0 ? 1.0f : Tr.m_PoseDt / 0.3f; Tr.m_Whole = std::clamp(Tr.m_Whole + (bWhole ? St : -St), 0.0f, 1.0f); }
                                 if (const float w = FadeWeight(Tr.m_WarpAge, true); w < 1) { const auto& Wf = Tr.m_WarpFrom; if (!Wp.active()) Wp.m_Dir = Wf.m_Dir; Wp.m_Angle = Wf.m_Angle + (Wp.m_Angle - Wf.m_Angle) * w; Wp.m_Stride = Wf.m_Stride + (Wp.m_Stride - Wf.m_Stride) * w; }
                                 Wp.m_Whole = Tr.m_Whole * Tr.m_Whole * (3 - 2 * Tr.m_Whole);
-                                Tr.m_WarpNow = Wp; if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp);
+                                Tr.m_WarpNow = Wp;
+                                // (which feet stand: by how high the clip has them over the floor, all of it gone at a fifth of the leg. At a twelfth the hips came up 4 cm in one frame)
+                                static const bool s_Free = [] { const char* e = xlionrender::Env("XLION_ANIM_WARP_FREE"); return !(e && *e == '0'); }();
+                                const std::size_t nLeg = S.m_Warp.m_Legs.size(); std::array<float, 8> On; const bool bOn = s_Free && Wp.active() && nLeg == 2 && S.m_FootHeights.size() >= nLeg;      // ponytail: two legs only. Whether it is better on four is not known: a fox's jolts differ as much between two recordings of the same code
+                                if (bOn)
+                                {
+                                    thread_local xanimation::details::rigid_worlds Ws; xanimation::details::Worlds(S.view(), m_AnimPose, Ws);
+                                    for (std::size_t l = 0; l < nLeg; ++l)
+                                    {
+                                        const auto& G = S.m_Warp.m_Legs[l]; const float Leg = (Ws.m_P[std::size_t(G.m_Calf)] - Ws.m_P[std::size_t(G.m_Thigh)]).Length() + (Ws.m_P[std::size_t(G.m_Foot)] - Ws.m_P[std::size_t(G.m_Calf)]).Length();
+                                        float C = Ws.m_P[std::size_t(G.m_Foot)].m_Y - S.m_FootHeights[l];
+                                        if (S.m_FootHeights.size() >= 2 * nLeg && S.m_FootHeights[nLeg + l] >= 0) if (const int b = xanimation::BallOf(S.view(), G); b >= 0) { const float Cb = Ws.m_P[std::size_t(b)].m_Y - S.m_FootHeights[nLeg + l]; C = G.m_bToes ? Cb : std::min(C, Cb); }
+                                        const float x = std::clamp(C / std::max(1e-3f, Leg / 5), 0.0f, 1.0f); On[l] = 1 - x * x * (3 - 2 * x);
+                                    }
+                                }
+                                if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>());
                             }
                     break;
                 case fixup::GROUND:
