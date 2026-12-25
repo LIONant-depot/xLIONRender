@@ -390,7 +390,15 @@ namespace xlionrender
                                 // (an animal's back goes with its steps, before the warp: it reads the legs as the clip and the blend have them. An action has its own back)
                                 { xanimation::live_back_params Lb; Lb.m_Amount = xlionrender::LiveBackAmount() * (1 - Wp.m_Whole); xanimation::LiveBack(S.view(), S.m_Warp, m_AnimPose, Lb, Entity ? &Tr.m_LiveBack : nullptr, Tr.m_PoseDt); }
                                 if (Entity && !S.m_Tail.empty()) { auto& Tw = m_Tracks[Entity]; Tw.m_TowTurn = 0; if (Wp.active()) { xanimation::details::rigid_worlds Wt; xanimation::details::Worlds(S.view(), m_AnimPose, Wt); Tw.m_TowTurn = xanimation::details::HipsTurn(S.m_Warp, Wp, Wt); } }
-                                if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>());
+                                // (in a turn each foot of an animal steps the way its own place goes. An action has its own steps)
+                                const xanimation::turn_steps* pTurn = nullptr;
+                                if (Entity && pL2W && m_pSpringAnim && S.m_Warp.m_Level > 0 && xlionrender::TurnSteps())
+                                {
+                                    thread_local xanimation::details::rigid_worlds Ws; xanimation::details::Worlds(S.view(), m_AnimPose, Ws); const auto Fw = pL2W->ExtractRotation().NormalizeSafeCopy() * xmath::fvec3(0, 0, 1);
+                                    const float Travel = m_pSpringAnim->m_ClipVel.Dot(Wp.m_Dir) / (std::max(0.1f, Wp.m_Stride) * std::max(1e-6f, pL2W->ExtractScale().m_X)) * (1 - Wp.m_Whole);
+                                    pTurn = &xanimation::StepsInTurn(m_Tracks[Entity].m_TurnSteps, S.m_Warp, Wp, Ws, std::atan2(Fw.m_X, Fw.m_Z), Travel, Tr.m_PoseDt);
+                                }
+                                if (Wp.active() || pTurn) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>(), pTurn);
                             }
                     break;
                 case fixup::GROUND:
@@ -522,6 +530,7 @@ namespace xlionrender
                                 CarryLegs(S, Tr, Entity, bOff, Dt);
                                 GiveLegs(Skel, S, Tr, Blow, Dt);
                             }
+                            if (bClip && xlionrender::LegsPart()) xanimation::PartLegs(S.view(), S.m_Warp, m_AnimPose);        // (an animal's legs, once the feet are where they stay)
                     break;
                 case fixup::LEAN:
                             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_LeanAmount > 0) ApplyLeanTo(Skel, S, Entity, *m_pSpringAnim, *pL2W);
@@ -1161,6 +1170,7 @@ namespace xlionrender
             std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
             xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
+            xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
             xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
             float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)
             std::string                             m_SpringFrom;
