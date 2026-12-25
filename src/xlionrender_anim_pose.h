@@ -255,6 +255,7 @@ namespace xlionrender
         {
             auto& S = m_AnimSkeleton[&Skel]; const auto Bones = Skel.getBones();
             bool bSame = S.m_Parent.size() == Bones.size(); for (std::size_t i = 0; bSame && i < Bones.size(); ++i) bSame = S.m_Parent[i] == Bones[i].m_iParent;
+            if (const auto Ro = Skel.getRoles(); bSame) bSame = std::ranges::equal(S.m_Roles, Ro);      // (the same bones with another tail: somebody has just said which it is)
             if (!bSame) S = xanimation::MakeSkeleton(Skel); return S;
         }
 
@@ -789,7 +790,7 @@ namespace xlionrender
         // under the body. ponytail: on a steep slope the floor behind is higher or lower than that; give it the ground's normal if it shows
         void ShowMood(const xanimation::skeleton_data& S, std::uint64_t Entity, bool bFeet)
         {
-            auto& Tr = m_Tracks[Entity]; const float Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
+            auto& Tr = m_Tracks[Entity]; const auto Now = std::chrono::steady_clock::now(); const float Dt = Elapsed(Tr.m_MoodT, Now); Tr.m_MoodT = Now;      // (nothing plays: by the clock. A picture counted as a 60th of a second, a tail wagged seven times as fast in an editor at 450)
             if (S.m_MoodBody.valid() && (Tr.m_MoodW > 0 || !Tr.m_BodyShape.rests()))
             {
                 auto L = xanimation::LookOf(Tr.m_Mood).m_Body; if (Tr.m_ReachOut.m_W > 1e-3f) L.m_Neck = L.m_Head = L.m_Hips = L.m_Chest = 0; L.m_Head *= 1 - std::clamp(Tr.m_Look.m_W, 0.0f, 1.0f);
@@ -1213,7 +1214,7 @@ namespace xlionrender
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
-            std::chrono::steady_clock::time_point   m_LookT{};
+            std::chrono::steady_clock::time_point   m_LookT{}, m_MoodT{};
             float                                   m_AheadBody = 0, m_LookCalm = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
             float                                   m_ForceBlend = 0, m_StartDt = 0, m_LastDt = 0;    // (m_LastDt: how far apart the last two poses were shown; HandOver: the next transition's blend and its poses' spacing)
             float                                   m_MinBlend = 0;     // (LongerBlend: the next transition's blend at least this - an action far from the pose it leaves)

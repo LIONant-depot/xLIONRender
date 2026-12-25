@@ -4510,6 +4510,7 @@ namespace xlionrender
                     if (pAnim) if (const auto Ro = RootOffsetOf(*pAnim); Ro.LengthSq() > 0) L2W = xmath::fmat4::fromTranslation(Ro) * L2W;     // (R228: the body off its capsule)
                     if (!R.m_pUpdated || !R.m_pUpdated->Posed(Ent.m_Value)) R.Feel(Ent.m_Value, pFeel);      // (nothing plays: the editor's view poses it, and shows its mood while the slider is dragged)
                     R.AddSkinnedMesh(C, pAnim, L2W, Ent.m_Value, pRagdoll && pRagdoll->m_bActive ? pRagdoll->m_pRuntime : nullptr, Alpha);
+                    if (pFeel && pFeel->m_bSee) R.SeeParts(C, *pFeel, L2W);
                 });
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
                 if (bLog && R.m_pUpdated && (R.m_pUpdated->m_Update % 300) == 1)      // (K0c: who posed the characters)
@@ -4603,6 +4604,8 @@ namespace xlionrender
                 bFound   = true;
             });
             if (bFound) return true;
+            if (const auto* pBox = m_pScene ? m_pScene->SkinBox(Entity) : nullptr)      // (a character: as it was drawn last, so F frames the pose it is in)
+            { Center = (pBox->m_Min + pBox->m_Max) * 0.5f; Half = (pBox->m_Max - pBox->m_Min) * 0.5f; Rotation = xmath::fquat::fromIdentity(); return true; }
             xecs::query::instance Query;
             Query.m_Must.AddFromComponents<xlioncore::transform, primitive>();
             auto S = Search(Query);

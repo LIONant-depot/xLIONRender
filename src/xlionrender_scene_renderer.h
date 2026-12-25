@@ -112,6 +112,7 @@ namespace xlionrender
             std::array<mesh_id, skin_frames_v>  m_Mesh;
             std::uint32_t                       m_Frame  = 0;
             std::vector<bool>                   m_BoundBone;        // the bones its bounds follow: those inside its bind box at rest (not a camera target's, an effect root's)
+            xmath::fbbox                        m_Box;              // where it was drawn last, in the world (EntityBox: what F frames)
             float                               m_Margin = 0;       // how far its mesh reaches past those bones at rest (each side, the largest)
         };
         std::unordered_map<std::uint64_t, skinned_entity> m_Skinned;
@@ -490,6 +491,26 @@ namespace xlionrender
         }
         std::size_t m_SeenLast = ~std::size_t(0);
 
+        // The box a character was drawn in last, in the world: null, it is not drawn
+        const xmath::fbbox* SkinBox(std::uint64_t Entity) const noexcept { const auto It = m_Skinned.find(Entity); return It == m_Skinned.end() || !It->second.m_pGeom ? nullptr : &It->second.m_Box; }
+
+        // The parts of a character its mood shows on, in the world, from the pose just made: back, neck, tail and ears as they were found, or as its skeleton names them (asked by the editor: expression::m_bSee)
+        void SeeParts(const skinned_mesh& Skin, const expression& X, const xmath::fmat4& L2W) noexcept
+        {
+            using namespace xlioncore::resources; using part = expression::part;
+            auto* pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value));
+            auto* pSkel = pGeom ? static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)) : nullptr;
+            const int n = pSkel ? int(pSkel->getBones().size()) : 0; if (n == 0 || int(m_PoseWorlds.size()) != n) return;
+            X.m_bSee = false; X.m_SkeletonSeen = pGeom->getSkeletonRef().m_Instance.m_Value; if (!X.m_pSeen) X.m_pSeen = std::make_shared<std::vector<expression::seen_part>>();
+            auto& Out = *X.m_pSeen; Out.clear(); const auto& S = SkeletonOf(*pSkel); const auto P = [&](int b) { return L2W * m_PoseWorlds[std::size_t(b)].ExtractPosition(); };
+            const auto Add = [&](int b, part K) { if (b >= 0) if (const int p = S.m_Parent[std::size_t(b)]; p >= 0) Out.push_back({ P(p), P(b), std::int16_t(b), std::int16_t(p), K }); };
+            for (const int b : S.m_Warp.m_Spine) Add(b, part::BACK);
+            for (const int b : S.m_MoodBody.m_Neck) Add(b, part::NECK);
+            Add(S.m_MoodBody.m_Head, part::NECK);
+            for (std::size_t k = 1; k < S.m_Tail.size(); ++k) Add(S.m_Tail[k], part::TAIL);
+            for (const auto& E : S.m_MoodBody.m_Ears) for (int b = E.m_Tip; b >= 0 && b != E.m_Bone; b = S.m_Parent[std::size_t(b)]) Add(b, E.m_Side > 0 ? part::LEFT_EAR : part::RIGHT_EAR);
+        }
+
         void AddSkinnedMesh(const skinned_mesh& Skin, const animation* pAnim, const xmath::fmat4& L2W, std::uint64_t Entity, const xlioncore::physics::ragdoll* pRagdoll = nullptr, float Alpha = 1.0f) noexcept
         {
             using namespace xlioncore::resources;
@@ -607,6 +628,7 @@ namespace xlionrender
                 B.m_Min = B.m_Min - xmath::fvec3(E.m_Margin); B.m_Max = B.m_Max + xmath::fvec3(E.m_Margin);
                 D.m_Bounds = B.TransformCopy(L2W);
             }
+            E.m_Box = E.m_Margin >= 0 ? D.m_Bounds : pGeom->m_BBox.TransformCopy(L2W);
             m_Scene.m_Draws.push_back(std::move(D));
         }
         // XLION_ANIM: who poses the skeletons. new (default): the xAnimation library (K0); old: the code the skin editor shares;
@@ -639,7 +661,7 @@ namespace xlionrender
                 {
                     m_Trace.m_pFile = xlionrender::Open(pPath, "w");
                     m_Trace.m_T0 = xlioncore::test_clock::Now();
-                    if (m_Trace.m_pFile) std::fprintf(m_Trace.m_pFile, "{\"format\":\"xlion.animtrace\",\"version\":1,\"up\":\"+Y\",\"units\":\"m\",\"roles\":[\"none\",\"root\",\"hips\",\"spine\",\"neck\",\"head\",\"clavicle\",\"upperarm\",\"lowerarm\",\"hand\",\"thigh\",\"calf\",\"foot\",\"toe\"]}\n");
+                    if (m_Trace.m_pFile) std::fprintf(m_Trace.m_pFile, "{\"format\":\"xlion.animtrace\",\"version\":1,\"up\":\"+Y\",\"units\":\"m\",\"roles\":[\"none\",\"root\",\"hips\",\"spine\",\"neck\",\"head\",\"clavicle\",\"upperarm\",\"lowerarm\",\"hand\",\"thigh\",\"calf\",\"foot\",\"toe\",\"tail\",\"ear\",\"plain\"]}\n");
                 }
             }
             if (!m_Trace.m_pFile || m_PoseWorlds.empty()) return;
