@@ -1170,6 +1170,7 @@ namespace xlionrender
             std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
             xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
+            float                                   m_WarpAngleV = 0, m_HeldT = 0, m_HeldYaw = 0;       // (the update's: how fast an animal's bend toward a new way changes; how long the world has held the body back, s, and which way, world. The component is full)
             xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
             xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
             float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)

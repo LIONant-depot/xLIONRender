@@ -41,6 +41,10 @@ namespace xlionrender
     inline bool TurnSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TURNSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }
+    // What a wall takes from a body's speed is not asked again (diag, XLION_ANIM_WALLHOLD=0: along a wall the speed into it goes up to 0.8 m/s and back to nothing, five times a second, as before 2026-12-26)
+    inline bool WallHolds() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLHOLD"); return !(e && *e == '0'); }(); return s_On; }
+    // The front of an animal starts and stops turning at its own speed (diag, XLION_ANIM_SOFTFRONT=0: at its fastest in the first frame, as before 2026-12-26)
+    inline bool SoftFront() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTFRONT"); return !(e && *e == '0'); }(); return s_On; }
     // How far a level back bends in a turn, degrees, stopping softly there (diag, XLION_ANIM_BACKMOST=0: 30, a hard stop, as before 2026-12-26)
     inline float BackMost() noexcept { static const float s_Most = [] { const char* e = Env("XLION_ANIM_BACKMOST"); return e ? float(std::atof(e)) : 45.0f; }(); return s_Most * 0.017453293f; }
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)

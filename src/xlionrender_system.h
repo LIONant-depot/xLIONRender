@@ -851,7 +851,7 @@ namespace xlionrender
                 const float Walk = pLoco->m_ClipWalk > 0 ? pLoco->m_ClipWalk : 1.2f * Sc, v = std::min(Walk, 3.0f * X.m_Way); V = By * (v / std::max(1e-4f, X.m_Way)); Left = X.m_Way / Walk + (X.m_Way < Walk / 3 ? 0.2f : 0.0f);      // (it slows over the last steps)
                 if (X.m_Way > 0.9f * Sc) Face = By * (1.0f / X.m_Way);
             }
-            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = X.m_Way <= 0.9f * Sc && V.LengthSq() > 0 && V.Dot(Fw) < 0.5f * V.Length();      // (a small step back or to the side)
+            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = X.m_Way <= 0.9f * Sc && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
             if (X.m_Way < U.m_Near - 0.01f * Sc) { U.m_Near = X.m_Way; U.m_Still = 0; } else U.m_Still += Dt;
             const bool bThere = !U.m_bStep || (X.m_Way < 0.08f * Sc && Off < 0.35f); const float Need = xanimation::ReachTime(0.6f * LimbOf(*pBody, U.m_Hand), LimbOf(*pBody, U.m_Hand), xanimation::reach_params{}.m_Pace) * std::sqrt(Sc);
             const bool bStuck = U.m_Still > 0.8f && !bThere;        // (something is in the way: from here, if the body can make up for it)
@@ -1301,11 +1301,15 @@ namespace xlionrender
         static bool MixLate() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_MIXLATE"); return e && *e == '1'; }(); return b; }      // (1: as before 2026-12-25)
         static float ShareNow(const animation& A, const xanim_package::anim_package& Pkg, int Slow, int Fast, float Scale) noexcept      // (of the faster loop, at the speed he goes)
         { return xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * Scale), xanimation::ClipVelocity(Pkg, Slow).Length(), xanimation::ClipVelocity(Pkg, Fast).Length()); }
-        void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt, float Long = 0) noexcept      // (Long: an animal's front feet from its hips, in the world; 0: an upright body)
+        void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt, float Long = 0, float* pHeldT = nullptr, float* pHeldYaw = nullptr) noexcept      // (Long: an animal's front feet from its hips, in the world; 0: an upright body)
         {
             const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
             if (!bCan) { A.m_bLeading = false; if (pLoco) pLoco->m_DriveT = 0; return; }
             const bool bShoved = A.m_ShoveT > 0 && A.m_ShoveAge < 0.1f && A.m_bLeading;            // (the capsule is still being given the speed)
+            // (a wall it goes along, or into, and which way it holds: by over 0.8 m/s, or by a quarter for a tenth of a second)
+            float NoT = 0, NoYaw = 0; float &HeldT = pHeldT ? *pHeldT : NoT, &HeldYaw = pHeldYaw ? *pHeldYaw : NoYaw;
+            if (auto Held = A.m_LeadVel - V; !A.m_bLeading || bShoved || A.m_bTip || !xlionrender::WallHolds()) HeldT = 0;
+            else { Held.m_Y = 0; const float h = Held.Length(); HeldT = h > 0.8f ? 1.0f : h > 0.25f ? HeldT + Dt : HeldT < 0.1f ? 0.0f : HeldT; if (HeldT >= 0.1f && h > 0.02f) HeldYaw = std::atan2(Held.m_X, Held.m_Z); }
             if (!A.m_bLeading || (!bShoved && (V - A.m_LeadVel).Length() > 0.8f)) { A.m_LeadVel = V; A.m_LeadDebt = 0; A.m_LeadIdle = 0; A.m_LeadStop = -1; }     // (taken over from the controller, or held back by the world)
             A.m_bLeading = true;
             const float Sc = std::max(1e-6f, pT->m_Scale.m_X);
@@ -1367,6 +1371,8 @@ namespace xlionrender
             auto dV = Want - A.m_LeadVel; dV.m_Y = 0;
             const float Mx = (A.m_bShoveStep ? 2.5f : A.m_LeadAccel) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
             A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
+            // (held there: asked for a step's worth more than it goes, so it is off again when the wall ends. Asked for all of it, it went from nothing to 0.8 m/s and back five times a second)
+            if (HeldT >= 0.1f) { const xmath::fvec3 n(std::sin(HeldYaw), 0, std::cos(HeldYaw)); const float In = V.Dot(n); if (In > 0.3f * Sc || Ask.Dot(n) < 0.05f * Sc) HeldT = 0; else A.m_LeadVel = xanimation::HeldBack(A.m_LeadVel, n, In, 1.5f * Mx); }
             pLoco->m_Drive = A.m_LeadVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = bShoved ? 30.0f : 1.0f;
             A.m_Move = A.m_LeadVel; A.m_MoveAhead = bFaces ? Fw * Sa : Ask;         // (the warp and the search: the body as it goes now, and where it is asked to go)
         }
@@ -1877,7 +1883,7 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
-                LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime, Long);
+                { const auto It = m_Poser.m_Tracks.find(Ent.m_Value); auto* pTr = It != m_Poser.m_Tracks.end() ? &It->second : nullptr; LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime, Long, pTr ? &pTr->m_HeldT : nullptr, pTr ? &pTr->m_HeldYaw : nullptr); }
                 ActionTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
                 if (A.m_bDown && pLoco)      // (the capsule goes where the body goes)
                 { auto To = (A.m_DownAt - W) * 10.0f; To.m_Y = 0; if (const float L = To.Length(); L > 8) To = To * (8 / L); if (A.m_DownAt.LengthSq() == 0) To = V; pLoco->m_Drive = To; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 30; }
@@ -2082,7 +2088,8 @@ namespace xlionrender
                 const bool bWas = A.m_bWarpEased; const float K = bWas ? 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.15f) : 1.0f;
                 const auto Fw = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1); const float Body = std::atan2(Fw.m_X, Fw.m_Z), Turned = A.m_bWarpEased ? std::remainder(Body - A.m_WarpBody, 6.2831853f) : 0.0f; A.m_WarpBody = Body;
                 static const bool s_bPast = [] { const char* e = xlionrender::Env("XLION_ANIM_BENDPAST"); return e && *e == '1'; }();      // (1: the bend goes past the way asked, as before 2026-12-25)
-                A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
+                const auto TrackAt = m_Poser.m_Tracks.find(Ent.m_Value); auto* pTrack = TrackAt != m_Poser.m_Tracks.end() ? &TrackAt->second : nullptr;
+                A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K, pBody && pBody->m_Warp.m_Level > 0 && xlionrender::SoftFront() && pTrack ? &pTrack->m_WarpAngleV : nullptr, pGame->m_Time.m_DeltaTime); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
                 Wp.m_Angle = A.m_WarpAngleEased; Wp.m_Stride = A.m_WarpStrideEased;
                 // (the stride's direction turned by the EASED angle, as the legs and the root motion are: from the target angle, during every turn
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
