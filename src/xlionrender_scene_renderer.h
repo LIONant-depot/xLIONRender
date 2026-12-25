@@ -706,6 +706,8 @@ namespace xlionrender
                 const auto H = (L2W.ExtractRotation().NormalizeSafeCopy() * (m_PoseWorlds[std::size_t(C.m_Head)].ExtractRotation().NormalizeSafeCopy() * C.m_HeadRestInv)) * C.m_Forward;
                 std::fprintf(&F, ",\"look\":[%.4f,%.4f,%.4f]", H.m_X, H.m_Y, H.m_Z);
             }
+            // (its mood, how much of it is asked, and how much is on its tail now)
+            if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && (Ti->second.m_MoodW > 0 || Ti->second.m_TailShape.m_Weight > 0)) std::fprintf(&F, ",\"mood\":[%d,%.3f,%.3f]", int(Ti->second.m_Mood), Ti->second.m_MoodW, Ti->second.m_TailShape.m_Weight);
             // (a hand that uses a thing: the phase (1 goes, 2 on it, 3 back), which hand, how far it has come 0..1, short by (mm), and where its point is from the place, mm - measured on the pose drawn)
             if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_ReachOut.m_Hand >= 0)
             {

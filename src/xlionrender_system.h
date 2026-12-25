@@ -132,7 +132,7 @@ namespace xlionrender
             using namespace xlioncore::resources;
             if (s_bNoDevice) { static xgpu::device s_None; xlioncore::resources::Initialize(s_None, getGameMgr().m_SceneMgr.m_ProjectPath.c_str()); }     // (E61: once - it returns at once after the first)
             xlioncore::PropagateHierarchy(*this);
-            ++m_Poser.m_Update; m_Poser.m_GameDt = std::max(0.0f, pGame->m_Time.m_DeltaTime);
+            ++m_Poser.m_Update; m_Poser.m_GameDt = std::max(0.0f, pGame->m_Time.m_DeltaTime); m_Poser.m_GameSteps = pGame->m_Time.m_FixedSteps;
             const auto Interpolate = xlioncore::FixedInterpolateOf(getGameMgr());
             // (the handles where they are drawn now, and the hands on their way to one: it may have moved, a door swings)
             m_Handles.clear(); xecs::query::instance QH; QH.m_Must.AddFromComponents<xlioncore::transform, handle>();
@@ -140,6 +140,12 @@ namespace xlionrender
             {
                 const auto T = xlioncore::WorldOf(Local, pParent, pRender, Interpolate); auto& O = m_Handles[Ent.m_Value]; O.m_Kind = H.m_Kind; O.m_Name = H.m_Name; O.m_Q = T.m_Rotation; O.m_Thing = ThingOf(Ent, pParent); O.m_At.m_At = T.m_Position; O.m_At.m_Out = T.m_Rotation * xmath::fvec3(0, 0, 1);
                 O.m_At.m_With = H.m_Kind == handle_kind::PRESS ? xanimation::reach_with::FINGER : xanimation::reach_with::PALM; if (H.m_Kind == handle_kind::HOLD || H.m_Kind == handle_kind::TAKE) { O.m_At.m_Bar = T.m_Rotation * xmath::fvec3(0, 1, 0); O.m_At.m_Grip = std::max(0.0f, 0.5f * H.m_Thick); }
+                if (const float Up = H.m_Kind == handle_kind::TAKE && O.m_Thing ? DrawnOf(O.m_Thing).m_Position.m_Y : T.m_Position.m_Y; T.m_Position.m_Y < Up - 0.02f)
+                {   // (it lies on its handle, as a bucket that was knocked over does: the handle is under the floor, and a snout went 12 cm in after it. It is taken by what is over the floor there: its rim)
+                    const float r = std::max(0.02f, O.m_At.m_Grip); const xmath::fvec3 From(T.m_Position.m_X, Up, T.m_Position.m_Z);
+                    if (const auto G = xlioncore::physics::CastShapeClosest(getGameMgr(), From, xlioncore::physics::query_shape::Sphere(r), xmath::fvec3(0, T.m_Position.m_Y - r - Up, 0), O.m_Thing, true); G.m_bHit)
+                    { O.m_At.m_At.m_Y = std::max(T.m_Position.m_Y, Up + (T.m_Position.m_Y - r - Up) * G.m_Fraction); O.m_At.m_Out.m_Y = std::fabs(O.m_At.m_Out.m_Y); }
+                }
             });
             for (const auto& [Id, H] : m_Handles) if (H.m_Kind == handle_kind::HOLD && !m_Rested.contains(H.m_Thing) && Rests(H)) m_Rested.insert(H.m_Thing);
             // (a character that is gone, or no longer updated, holds nothing: the next one can have it)
@@ -149,7 +155,7 @@ namespace xlionrender
             xecs::query::instance Query;
             Query.m_Must.AddFromComponents<xlioncore::transform, skinned_mesh, animation>();
             Foreach(Search(Query), [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const skinned_mesh& Skin, const animation& A
-                                      , const xecs::component::parent* pParent, const xlioncore::render_transform* pRender, const ragdoll* pRagdoll) noexcept
+                                      , const xecs::component::parent* pParent, const xlioncore::render_transform* pRender, const ragdoll* pRagdoll, const expression* pFeel) noexcept
             {
                 const bool bLead = pRagdoll && pRagdoll->m_bActive && LeadDrawn() && !pRagdoll->m_Controller.empty();     // (XLION_LEAD_DRAWN: a clip tracker's lead = this drawn pose)
                 if (pRagdoll && pRagdoll->m_bActive && !bLead) return;           // (the renderer poses it from its bodies)
@@ -166,6 +172,8 @@ namespace xlionrender
                 const std::uint64_t Pkg = A.m_Package.empty() ? pGeom->getAnimationRef().m_Instance.m_Value : A.m_Package.m_Instance.m_Value;
                 auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
                 const bool bClip = pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getBoneNameHashes().size() == pSkel->getBones().size();
+                m_Poser.m_GameStepDt = StepDtOf(pParent, pRender);
+                m_Poser.Feel(Ent.m_Value, pFeel);
                 if (bLead) { auto& Ld = m_LeadDrawn[Ent.m_Value]; m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, Ld.second); Ld.first = m_Poser.m_Update; return; }     // (kept apart: the renderer draws her bodies)
                 auto& P = m_Poser.m_Posed[Ent.m_Value];
                 m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, P.m_Worlds);
@@ -599,11 +607,18 @@ namespace xlionrender
         struct carry_now
         {
             std::uint64_t m_Of = 0, m_Thing = 0; int m_Hand = -1; bool m_bGot = false, m_bBody = false, m_bLand = false, m_bHangs = false; float m_Below = 0, m_Kg = 0, m_Yaw = 0;      // (its handle; got: the hand has it; land: on its way down; hangs: from its handle in a mouth, that has no wrist to keep it upright; how far its lowest point is under its origin; the way the body faced)
+            xanimation::step_clock m_Clock; xmath::fvec3 m_BodyP{ 0, 0, 0 }, m_ReadP{ 0, 0, 0 }, m_Hang{ 0, 0, 0 }; xmath::fquat m_ReadQ = xmath::fquat::fromIdentity(); bool m_bRead = false;      // (its speed, read over the steps its carrier made: where it was then; which way it hung)
             xmath::fvec3 m_Off{ 0, 0, 0 }, m_HOff{ 0, 0, 0 }, m_P{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_W{ 0, 0, 0 }, m_Half{ 0.08f, 0.08f, 0.08f }, m_DestP{ 0, 0, 0 };      // (the thing in the hand's frame, the handle in the thing's; where it is and how it goes, world; where it is to be)
             xmath::fquat m_Turn = xmath::fquat::fromIdentity(), m_HTurn = xmath::fquat::fromIdentity(), m_Q = xmath::fquat::fromIdentity(), m_QTake = xmath::fquat::fromIdentity(), m_DestQ = xmath::fquat::fromIdentity(); xanimation::reach_place m_Place;      // (m_Place: how it is carried, in the character's own space)
         };
         std::unordered_map<std::uint64_t, carry_now> m_Carry;
         std::unordered_map<std::uint64_t, std::pair<std::uint64_t, double>> m_Handled;      // character: the thing it uses, and until when what that thing does to it is no blow (a door it pulls to itself threw it on its back)
+        // How long a physics step is for what reads the speed of the body this entity is, or hangs on; 0: that body is drawn smoothly between its steps (RenderTransform). See xanimation_step_clock.h
+        float StepDtOf(const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept
+        {
+            const bool bSmooth = pParent ? Alive(pParent->m_Value.m_Value) && hasComponents<xlioncore::render_transform>(pParent->m_Value) : pRender != nullptr;
+            const auto* pGame = xlioncore::game::From(getGameMgr()); return pGame && !bSmooth ? pGame->m_Time.m_FixedDeltaTime : 0.0f;
+        }
         double Clock() noexcept { const auto* pGame = xlioncore::game::From(getGameMgr()); return pGame ? double(pGame->m_Time.m_Time) : 0.0; }
         bool Alive(std::uint64_t E) noexcept { return E != 0 && getGameMgr().m_ComponentMgr.isEntityValid(xecs::component::entity{ E }); }
         // (its own bodies do not touch the thing either: the hand on the handle held the door shut, and a drawer that came out stopped at the hips)
@@ -678,8 +693,8 @@ namespace xlionrender
             if (m_Carry.empty()) return;
             for (auto It = m_Carry.begin(); It != m_Carry.end();)
             {
-                const auto Id = It->first; auto& C = It->second; bool bDown = true; xmath::fmat4 L2W;
-                if (Alive(Id) && hasComponents<xlioncore::transform, animation>(xecs::component::entity{ Id })) (void)findEntity(xecs::component::entity{ Id }, [&](const xlioncore::transform& T, const animation& A, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept { bDown = A.m_bDown; L2W = xlioncore::WorldOf(T, pPar, pR, Interpolate).Matrix(); });
+                const auto Id = It->first; auto& C = It->second; bool bDown = true; float StepDt = 0; xmath::fmat4 L2W;
+                if (Alive(Id) && hasComponents<xlioncore::transform, animation>(xecs::component::entity{ Id })) (void)findEntity(xecs::component::entity{ Id }, [&](const xlioncore::transform& T, const animation& A, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept { bDown = A.m_bDown; StepDt = StepDtOf(pPar, pR); L2W = xlioncore::WorldOf(T, pPar, pR, Interpolate).Matrix(); });
                 if (bDown || !Alive(C.m_Thing))
                 {   // (it falls, or is gone: nobody holds on to a thing as he goes down)
                     std::printf("[AnimUse] entity 0x%llX: what it carried %s\n", (unsigned long long)Id, Alive(C.m_Thing) ? "falls out of its hand" : "is gone"); std::fflush(stdout); const auto Chest = L2W.ExtractPosition() + xmath::fvec3(0, 0.6f * L2W.ExtractScale().m_X, 0); LetGo(C, false, bDown ? &Chest : nullptr); m_Poser.m_Holds.erase(Id); It = m_Carry.erase(It); continue;
@@ -695,17 +710,20 @@ namespace xlionrender
                     m_Poser.m_Holds[Id] = { C.m_Of ^ (1ull << 61), C.m_Place, true }; m_Poser.m_Reaches.erase(Id); Tr.m_Hold = Tr.m_Reach; Tr.m_HoldOut = Tr.m_ReachOut; Tr.m_Reach = {}; Tr.m_ReachOut = {};
                 }
                 auto P = Hp + Hr * C.m_Off; auto Q = (Hr * C.m_Turn).NormalizeCopy();
-                if (C.m_bHangs && Dt > 1e-4f)
+                const auto* pGame = xlioncore::game::From(getGameMgr()); const auto BodyP = L2W.ExtractPosition(); if (!C.m_bRead) { C.m_ReadP = C.m_P; C.m_ReadQ = C.m_Q; C.m_bRead = true; }
+                const float Took = C.m_Clock.Take((BodyP - C.m_BodyP).LengthSq() > 1e-12f, Dt, pGame ? pGame->m_Time.m_FixedSteps : 0, StepDt); C.m_BodyP = BodyP;      // (0: the body has not made a step since; what it carries goes with the hand)
+                if (C.m_bHangs && (Took > 1e-4f || C.m_Hang.LengthSq() > 0.5f))
                 {   // (a pendulum at the handle: its middle falls, and is kept as far from the handle as it is. Damped as a bail in a mouth is; no further than 60 degrees)
-                    const auto At = P + Q * C.m_HOff; const float l = std::max(1e-3f, C.m_HOff.Length()); auto Vm = C.m_V * std::exp(-3.0f * Dt) + xmath::fvec3(0, -9.81f * Dt, 0); auto D = (C.m_P + Vm * Dt - At).NormalizeSafeCopy();
+                    const auto At = P + Q * C.m_HOff; const float l = std::max(1e-3f, C.m_HOff.Length()); auto D = C.m_Hang;
+                    if (Took > 1e-4f) { const auto Vm = C.m_V * std::exp(-3.0f * Took) + xmath::fvec3(0, -9.81f * Took, 0); D = (C.m_ReadP + Vm * Took - At).NormalizeSafeCopy(); }
                     if (D.m_Y > -0.5f) { auto F = xmath::fvec3(D.m_X, 0, D.m_Z).NormalizeSafeCopy(); D = xmath::fvec3(F.m_X * 0.866f, -0.5f, F.m_Z * 0.866f); }
-                    Q = (xanimation::details::FromTo((Q * C.m_HOff * -1.0f).NormalizeSafeCopy(), D) * Q).NormalizeCopy(); P = At + D * l;
+                    Q = (xanimation::details::FromTo((Q * C.m_HOff * -1.0f).NormalizeSafeCopy(), D) * Q).NormalizeCopy(); P = At + D * l; C.m_Hang = D;
                 }
                 if (C.m_bLand)
                 {   // (the last of the way down it goes to its place itself: the wrist may not turn as far as it did to take it)
                     const float t = std::clamp((Tr.m_HoldOut.m_W - 0.6f) / 0.4f, 0.0f, 1.0f), w = t * t * (3 - 2 * t); P = P + (C.m_DestP - P) * w; Q = xmath::fquat::Slerp(Q, Q.Dot(C.m_DestQ) < 0 ? xmath::fquat(-C.m_DestQ.m_X, -C.m_DestQ.m_Y, -C.m_DestQ.m_Z, -C.m_DestQ.m_W) : C.m_DestQ, w).NormalizeCopy();
                 }
-                if (Dt > 1e-4f) { C.m_V = C.m_V + ((P - C.m_P) * (1 / Dt) - C.m_V) * (C.m_bHangs ? 1.0f : 0.4f); C.m_W = C.m_W + (xanimation::details::RotVec((Q * C.m_Q.ConjugateCopy()).NormalizeCopy()) * (1 / Dt) - C.m_W) * 0.4f; }
+                if (Took > 1e-4f) { const float k = 1 - std::pow(0.6f, 60 * Took); C.m_V = C.m_V + ((P - C.m_ReadP) * (1 / Took) - C.m_V) * (C.m_bHangs ? 1.0f : k); C.m_W = C.m_W + (xanimation::details::RotVec((Q * C.m_ReadQ.ConjugateCopy()).NormalizeCopy()) * (1 / Took) - C.m_W) * k; C.m_ReadP = P; C.m_ReadQ = Q; }
                 C.m_P = P; C.m_Q = Q; PutThing(C.m_Thing, P, Q); if (const auto Hi = m_Poser.m_Holds.find(Id); Hi != m_Poser.m_Holds.end()) { Hi->second.m_ThingP = P; Hi->second.m_ThingQ = Q; }
             }
             xlioncore::PropagateHierarchy(*this);       // (what hangs on the things: their handles, their parts)
@@ -758,6 +776,8 @@ namespace xlionrender
         void Use(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanimation::skeleton_data* pBody, xlioncore::transform* pT, float Dt, const xlioncore::game::input* pIn, const xanim_package::anim_package* pPkg) noexcept
         {
             const auto It = m_Uses.find(Ent.m_Value); if (It == m_Uses.end()) return; auto& U = It->second; U.m_bSeen = true; if (U.m_Ask.empty() && U.m_Phase == use_now::NONE) return;
+            // (when it ends its steps end with it. Its last one, asked for 0.1 s more, stayed what the body is asked to do: against something that stood in the way it pushed on, and a fox's front swung 3 degrees there and back in one picture)
+            const struct ends { use_now& m_U; xlioncore::locomotion* m_pLoco; bool m_bWas; ~ends() noexcept { if (m_bWas && m_pLoco && m_U.m_Phase == use_now::NONE) { m_pLoco->m_SteerT = 0; m_pLoco->m_Steer = m_pLoco->m_Move = xmath::fvec3(0, 0, 0); } } } Ends{ U, pLoco, U.m_Phase != use_now::NONE };
             const auto Say = [&](const char* What, float M) { std::printf("[AnimUse] entity 0x%llX: %s (%.2f m), %s hand, %.2f s\n", (unsigned long long)Ent.m_Value, What, M, U.m_Hand < 0 ? "no" : U.m_Hand ? "second" : "first", U.m_T); std::fflush(stdout); };
             const auto Touch = [&](bool bOn) { if (U.m_Of) (void)findEntity(xecs::component::entity{ U.m_Of }, [&](handle& H) noexcept { if (bOn && !H.m_bOn) { ++H.m_Count; H.m_By = Ent.m_Value; } H.m_bOn = bOn; }); };
             const auto Ci = m_Carry.find(Ent.m_Value); auto* pC = Ci != m_Carry.end() ? &Ci->second : nullptr; if (pC && !pC->m_bGot) return;
@@ -1747,6 +1767,12 @@ namespace xlionrender
             if (pLoco)
             {
                 A.m_bMoveInWorld = true; A.m_Move = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z); A.m_bRootToVelocity = true; A.m_Ask = A.m_Move;
+                if (!pLoco->m_CourseFeel.empty())
+                {   // (a Course's "~Happy 0.8": as a script would set its Expression)
+                    const std::string F = std::exchange(pLoco->m_CourseFeel, {}); const auto Sp = F.find(' '); const auto Md = xanimation::MoodNamed(std::string_view(F).substr(0, Sp)); const float St = Sp == F.npos ? 1.0f : float(std::atof(F.c_str() + Sp));
+                    if (Md == xanimation::mood::COUNT || !hasComponents<expression>(Ent)) std::printf("[Anim] entity 0x%llX cannot feel \"%s\": %s\n", (unsigned long long)Ent.m_Value, F.c_str(), Md == xanimation::mood::COUNT ? "there is no such mood" : "it has no Expression");
+                    else (void)findEntity(Ent, [&](expression& X) noexcept { X.m_Mood = mood_kind(Md); X.m_Strength = St; });
+                }
                 if (pLoco->m_Action.empty()) A.m_LocoAction.clear();       // (an action asked once by the game: a one-shot by clip name; asked again after it was cleared)
                 if (A.m_bDown) A.m_LocoAction = pLoco->m_Action;      // (falling or lying: what is asked now is not done, nor kept for later)
                 const bool bAskAct = !pLoco->m_Action.empty() && pLoco->m_Action != A.m_LocoAction, bUrgentAct = !pLoco->m_Action.empty() && pLoco->m_Action.front() == '+';
@@ -3001,6 +3027,7 @@ namespace xlionrender
             bool                          m_bAssistLogged = false;
             // D4 catch fall (the limbs' reflex set): the hips' last position (their velocity), the reflex weight now and a step back, where the
             // hands reach (the predicted landing, world), and its measure: when a hand and the head first reached the ground, the head's speed then
+            xanimation::step_clock        m_HipsClock; xmath::fvec3 m_HipsV{ 0, 0, 0 };
             xmath::fvec3                  m_PrevHips{ 0, 0, 0 }, m_PrevHead{ 0, 0, 0 }, m_Landing{ 0, 0, 0 };
             const xanimation::skeleton_data* m_pSD = nullptr;       // (its skeleton, as the system keeps it)
             float                         m_HipsUp = -1;            // the hips' height above the stand plane at the switch (its standing height)
@@ -3563,8 +3590,8 @@ namespace xlionrender
             {
                 const auto Hips = xlioncore::physics::RagdollRootBody(*R.m_pRuntime, 1.0f).m_P;
                 const float Dt = std::max(pGame->m_Time.m_DeltaTime, 1e-4f);
-                const auto Vel = St.m_bPrevHips ? (Hips - St.m_PrevHips) * (1.0f / Dt) : xmath::fvec3(0, 0, 0);
-                St.m_PrevHips = Hips; St.m_bPrevHips = true;
+                if (const float Took = St.m_HipsClock.Take((Hips - St.m_PrevHips).LengthSq() > 1e-12f, Dt, pGame->m_Time.m_FixedSteps, pGame->m_Time.m_FixedDeltaTime); Took > 0) { St.m_HipsV = St.m_bPrevHips ? (Hips - St.m_PrevHips) * (1.0f / Took) : xmath::fvec3(0, 0, 0); St.m_PrevHips = Hips; St.m_bPrevHips = true; }      // (its bodies move in steps)
+                const auto Vel = St.m_HipsV;
                 if (St.m_HipsUp < 0) St.m_HipsUp = std::max(Hips.m_Y - St.m_E.m_P.m_Y, 1e-3f);
                 xanimation::nervous::percepts Pc; Pc.m_Support = R.m_bSupported ? 1.0f : 0.0f; Pc.m_Fall = std::max(0.0f, -Vel.m_Y);
                 Pc.m_Drop = std::clamp(1.0f - (Hips.m_Y - St.m_E.m_P.m_Y) / St.m_HipsUp, 0.0f, 1.0f);
@@ -4476,11 +4503,12 @@ namespace xlionrender
                 LeaveOut(Query, View);
                 auto S = Search(Query);
                 const float Alpha = [&] { const auto* pG = xlioncore::game::From(getGameMgr()); return pG ? pG->m_Time.m_FixedInterpolate : 1.0f; }();
-                Foreach(S, [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const skinned_mesh& C, const animation* pAnim, const ragdoll* pRagdoll, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept
+                Foreach(S, [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const skinned_mesh& C, const animation* pAnim, const ragdoll* pRagdoll, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender, const expression* pFeel) noexcept
                 {
                     xmath::fmat4 L2W;
                     if (Hidden(Ent.m_Value) || !L2WOf(Local, pParent, pRender, L2W)) return;
                     if (pAnim) if (const auto Ro = RootOffsetOf(*pAnim); Ro.LengthSq() > 0) L2W = xmath::fmat4::fromTranslation(Ro) * L2W;     // (R228: the body off its capsule)
+                    if (!R.m_pUpdated || !R.m_pUpdated->Posed(Ent.m_Value)) R.Feel(Ent.m_Value, pFeel);      // (nothing plays: the editor's view poses it, and shows its mood while the slider is dragged)
                     R.AddSkinnedMesh(C, pAnim, L2W, Ent.m_Value, pRagdoll && pRagdoll->m_bActive ? pRagdoll->m_pRuntime : nullptr, Alpha);
                 });
                 static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
