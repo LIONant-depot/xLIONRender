@@ -987,7 +987,7 @@ namespace xlionrender
         static bool MixLate() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_MIXLATE"); return e && *e == '1'; }(); return b; }      // (1: as before 2026-12-25)
         static float ShareNow(const animation& A, const xanim_package::anim_package& Pkg, int Slow, int Fast, float Scale) noexcept      // (of the faster loop, at the speed he goes)
         { return xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * Scale), xanimation::ClipVelocity(Pkg, Slow).Length(), xanimation::ClipVelocity(Pkg, Fast).Length()); }
-        void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt) noexcept
+        void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt, float Long = 0) noexcept      // (Long: an animal's front feet from its hips, in the world; 0: an upright body)
         {
             const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
             if (!bCan) { A.m_bLeading = false; if (pLoco) pLoco->m_DriveT = 0; return; }
@@ -1019,8 +1019,11 @@ namespace xlionrender
             }
             else if (Sa > 0.05f && Sv < 0.1f && Sclip < 0.1f && A.m_LeadIdle < 0.12f) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle += Dt; }      // (standing, just asked: a search is due - the start clip is found from rest)
             if (Sa < 0.05f || Sv > 0.3f) A.m_LeadIdle = Sa < 0.05f ? 0.0f : A.m_LeadIdle;
+            // (an animal that goes where it faces: which way that is, and how far it has yet to turn)
+            auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); Fw.m_Y = 0; Fw = Fw.NormalizeSafeCopy(); const bool bFaces = Long > 0 && !A.m_bTip && !A.m_bShoveStep && A.m_FacePlan.m_bMayTipStart;
+            const float Left = bFaces && Sa > 0.05f ? std::fabs(std::atan2(Fw.m_Z * Ask.m_X - Fw.m_X * Ask.m_Z, Fw.Dot(Ask))) : 0.0f;
             // the budget
-            const float Behind = Sa > 0.05f ? Sa - A.m_LeadVel.Dot(Ask) / Sa : 0.0f;
+            const float Behind = Sa > 0.05f && Left < 0.35f ? Sa - A.m_LeadVel.Dot(Ask) / Sa : 0.0f;
             A.m_LeadDebt = Sa > 0.05f ? std::max(0.0f, A.m_LeadDebt + Behind * Dt) : 0.0f;
             if (Behind < 0.05f * Sa || A.m_bTip) A.m_LeadDebt = 0;                  // (a turn is not lag: the budget starts when it ends)
             if (Sa > 0.05f) { const float w = std::clamp((A.m_LeadDebt - 0.7f * A.m_ClipLead) / (0.3f * A.m_ClipLead), 0.0f, 1.0f); Want = Want + (Ask - Want) * w; }
@@ -1035,6 +1038,11 @@ namespace xlionrender
                 A.m_LeadStop = std::max(0.0f, A.m_LeadStop - Sv * Dt);
             }
             if (A.m_bShoveStep) Want = xmath::fvec3(0, 0, 0);
+            if (bFaces)      // (its speed the way it faces, less while there is much to turn; what it still goes to the side its feet take away as hard as they grip)
+            {
+                Want = Fw * (Sa > 0.05f ? std::min(Want.Length(), xanimation::SpeedInTurn(Long, Sa, Left)) : Want.Length());
+                const auto Along = Fw * A.m_LeadVel.Dot(Fw), Aside = A.m_LeadVel - Along; const float l = Aside.Length(), Most = xanimation::turn_grip_v * Dt; A.m_LeadVel = Along + (l > Most ? Aside * (1 - Most / l) : xmath::fvec3(0, 0, 0));
+            }
             // (round a curve he turns as hard as the set's own curves do; what is left of the change is speeding up or braking. Held to the brake's 4.5 m/s2 he ran no curve
             // tighter than 52 degrees a second, fell 50 degrees behind and turned in steps, 2026-12-24)
             if (!A.m_bTip && !A.m_bShoveStep && A.m_CurveAccel > A.m_LeadAccel && std::fabs(A.m_Curve.m_Rate) > 0.35f && Sa > 0.05f && Sv > 0.5f * Sc)
@@ -1046,7 +1054,7 @@ namespace xlionrender
             const float Mx = (A.m_bShoveStep ? 2.5f : A.m_LeadAccel) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
             A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
             pLoco->m_Drive = A.m_LeadVel; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = bShoved ? 30.0f : 1.0f;
-            A.m_Move = A.m_LeadVel; A.m_MoveAhead = Ask;                            // (the warp and the search: the body as it goes now, and where it is asked to go)
+            A.m_Move = A.m_LeadVel; A.m_MoveAhead = bFaces ? Fw * Sa : Ask;         // (the warp and the search: the body as it goes now, and where it is asked to go)
         }
 
         void Switch(const xecs::component::entity& Ent, animation& A, animation::switch_reason Why, int Clip, float Time, float PoseErr) noexcept
@@ -1491,12 +1499,14 @@ namespace xlionrender
                 // (a Face asked by the game wins - lock-on: it keeps facing it and strafes or backs up; before, the travel overrode it and a lock-on
                 // walked sideways facing where it went, SmokeTests rig strafe 2026-12-21)
                 A.m_bLeadHold = false;
+                // (an animal goes where it faces: Long, how far its front feet are from its hips, in the world; 0: an upright body, or one whose travel no clip leads)
+                const float Long = pBody && pT && A.m_ClipLead > 0 && A.m_bMatching && xlionrender::TurnsByLength() ? pBody->m_Warp.carries() * pT->m_Scale.m_X : 0.0f;
                 {   // Locomotion.LookLead (R253 look first, then move): a start from standing toward a side - the CAPSULE goes at once (the player's
                     // control has no lag), the DRAWN body waits LookLead (its clip stays, it does not turn, the root offset takes the capsule's move
                     // up to RootLagCap) while LookAhead turns the head toward the asked Move; then it catches up. 92e93a9 held the capsule: input lag
                     float Lead = 0; xmath::fvec3 Ask(0, 0, 0);
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::locomotion& L) noexcept { Lead = (xlionrender::FeelOff() & xlioncore::game::feel_off_look_lead) ? 0.0f : L.m_LookLead; Ask = xmath::fvec3(L.m_Move.m_X, 0, L.m_Move.m_Z); });
-                    if (Lead > 0 && pT)
+                    if (Lead > 0 && pT && !(Long > 0))      // (an animal's body begins to turn at once and its travel comes with it: held, its capsule set off sideways without it)
                     {
                         if (A.m_LeadT <= 0 && V.Length() > 0.5f * pT->m_Scale.m_X) { A.m_LeadT = -1; A.m_bLeadStand = false; }      // (on the move: nothing to wait for. A key let go for one frame at a run made him "standing": asked back, the body was held, turned on the spot, and ran in place while the capsule came back 1.2 m, Tomas 2026-12-22)
                         else if (Ask.Length() < 0.1f) { A.m_LeadT = -1; A.m_bLeadStand = true; }
@@ -1516,6 +1526,8 @@ namespace xlionrender
                 TakeShove(A, pLoco, pT, pGame->m_Time.m_DeltaTime, pBody ? &pBody->m_Warp : nullptr);
                 if (A.m_bDown) { A.m_Move = xmath::fvec3(0, 0, 0); A.m_bLeadHold = true; A.m_TravArm = 0; A.m_PairAsk.clear(); A.m_bStrikeAsk = false; }
                 PlanFacing(A, V, pLoco);
+                // (an animal: what it turns to is what is asked, from the first moment. Its travel comes round with it, LeadTravel)
+                if (Long > 0 && !A.m_bLeadHold && A.m_Face.LengthSq() == 0 && A.m_FacePlan.m_bMayTipStart && A.m_FacePlan.m_Intent.Length() > 0.1f) A.m_FacePlan.m_FollowFace = A.m_FacePlan.m_Intent;
                 // (the stick let go while he goes aside or back, in the middle of a turn: he stops as he faces. Turned on toward where he slid, a stop to the left ended with its legs 90 degrees round)
                 if (auto& Ff = A.m_FacePlan.m_FollowFace; pT && Ff.LengthSq() > 0 && A.m_Ask.Length() < 0.1f) if (const auto F = pT->m_Rotation.ConjugateCopy() * Ff; std::fabs(std::atan2(F.m_X, F.m_Z)) > 0.7854f) Ff = xmath::fvec3(0, 0, 0);
                 FollowFace = A.m_FacePlan.m_FollowFace;
@@ -1549,7 +1561,7 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
-                LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
+                LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime, Long);
                 ActionTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
                 if (A.m_bDown && pLoco)      // (the capsule goes where the body goes)
                 { auto To = (A.m_DownAt - W) * 10.0f; To.m_Y = 0; if (const float L = To.Length(); L > 8) To = To * (8 / L); if (A.m_DownAt.LengthSq() == 0) To = V; pLoco->m_Drive = To; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 30; }
@@ -1995,14 +2007,18 @@ namespace xlionrender
             if (pT && (!A.m_bTip || A.m_bTipFlip) && !A.m_bTrav && A.m_Fight == animation::fight::NONE && (A.m_Face.m_X != 0 || A.m_Face.m_Z != 0))      // Face: what the clips' turn did not do, in place (at most 180 deg/s); not while a turn in place plays
             {
                 const auto F = pT->m_Rotation.ConjugateCopy() * A.m_Face;
-                const float Err = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), A.m_FacePlan.m_bFaceIsTravel ? SideOf(A) : 0.0f); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
+                // (an animal, where its travel comes round with it: by how far its front feet are from its hips, how fast it is asked to go, and the grip of its feet at the speed it has. Which way round, its head
+                // says, then its back: the bend of its legs is toward its travel, which is behind, and asked right about a horse went 18 degrees one way and back for two and a half seconds)
+                const float Long = pBody && A.m_bLeading && xlionrender::TurnsByLength() ? pBody->m_Warp.carries() * pT->m_Scale.m_X : 0.0f, Side = !A.m_FacePlan.m_bFaceIsTravel ? 0.0f : !(Long > 0) ? SideOf(A) : std::fabs(A.m_AheadYaw) > 0.0175f ? A.m_AheadYaw : A.m_WarpBack;
+                const float Err = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), Side); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
+                if (Long > 0) { const auto It = m_Match.find(pPkg); const float Walk = It != m_Match.end() ? It->second.m_Map.gait(0) * pT->m_Scale.m_X : 0.0f; Max = xanimation::TurnsAt(Long, std::max(Walk, A.m_FacePlan.m_Intent.Length() * (pLoco ? std::max(0.0f, pLoco->m_ActionSpeed) : 1.0f)), A.m_LeadVel.Length()) * pGame->m_Time.m_DeltaTime; }
                 static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAheadTurn)
                 {   // look first: the body starts turning once the head has had LookLead to lead, then its rate eases in over TurnEase (the head's
                     // look-at closes 63 % of its gap in 0.06 s); a small correction (< 10 deg) turns at once. 100STYLE: when the head leads, by 0.23 s at p50.
                     // The body then turns up to 270 deg/s, not 180: the wait is made up (a turn-around waited and walked sideways, the warp at 64 deg)
                     constexpr float LookLead = 0.08f, TurnEase = 0.15f;
-                    Max *= 1.5f;
+                    if (!(Long > 0)) Max *= 1.5f;
                     const float Dt = pGame->m_Time.m_DeltaTime;
                     if (std::fabs(Err) > 0.1745f) A.m_AheadT += Dt; else { A.m_AheadT = 0; A.m_TurnRamp = 1; }
                     if (A.m_AheadT > 0 && A.m_AheadT <= Dt * 1.5f) A.m_TurnRamp = 0;                   // (a new gap: the body waits for the head)
