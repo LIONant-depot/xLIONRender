@@ -382,7 +382,8 @@ namespace xlionrender
                                 const bool bLying = !(m_pSpringAnim && m_pSpringAnim->m_bLowClip) && OffHisFeet(Skel, S, Tr), bOff = bLying || (m_pSpringAnim && m_pSpringAnim->m_bAirNow && m_pSpringAnim->m_AirPart != animation::air_part::NONE); if (bOff) { Tr.m_Lock = {}; CarryLegs(S, Tr, Entity, bOff, Dt); GiveLegs(Skel, S, Tr, Blow, Dt); break; }
                                 // (through a transition's blend a planted foot is held farther: the blend moves the pose's foot between two clips while the body
                                 // goes on, and at the usual 25 cm the lock let go mid-blend - SoccerAnim's feet slid ~125 cm/s around matching jumps)
-                                xanimation::foot_lock_params LockPm; if (Tr.m_In.m_bActive || !Tr.m_Fade.empty()) LockPm.m_MaxPull = 0.6f;
+                                xanimation::foot_lock_params LockPm; { static const float s_Long = [] { const char* e = xlionrender::Env("XLION_LEG_LETGO"); return e && *e ? float(std::atof(e)) : 0.95f; }(); LockPm.m_LetLong = s_Long; }
+                                if (Tr.m_In.m_bActive || !Tr.m_Fade.empty()) LockPm.m_MaxPull = 0.6f;
                                 // (a foot that still moves as the clip puts it down slides to a stand over at most this far, and is caught only once it is slow enough for that)
                                 { static const float s_Brake = [] { const char* e = xlionrender::Env("XLION_ANIM_BRAKE"); return e && *e ? float(std::atof(e)) : 0.05f; }(); LockPm.m_BrakeDist = s_Brake; LockPm.m_BrakeHalf = 0.03f; }
                                 { static const bool s_Ease = [] { const char* e = xlionrender::Env("XLION_ANIM_EASEENGAGE"); return e && *e == '1'; }(); LockPm.m_bEaseEngage = s_Ease; }   // (E71 experiment)
@@ -447,7 +448,7 @@ namespace xlionrender
                                         // (only the old clip has it down: then it is that clip's floor the foot is held over. By the new one's, which has it higher still, a foot 27 cm up was
                                         // taken for standing, 2026-12-24)
                                         if (!Down[l] && l < Tr.m_nFadeHeld) Tr.m_FadeHeld[l] = Tr.m_FadeHeldOld[l];
-                                        if ((Down[l] ? w : 0.0f) + (bOld ? 1 - w : 0.0f) < 0.5f) Down[l] = 0; else if (!Down[l]) Down[l] = 1;
+                                        if ((Down[l] ? w : 0.0f) + (bOld ? 1 - w : 0.0f) < 0.5f) Down[l] = 0; else if (!Down[l]) Down[l] = nDown == 2 ? 3 : 1;      // (3: only the clip he leaves has it down: held, but not until its leg is straight)
                                     }
                                 }
                                 // (the blend's hold on each foot, model space: the settle plans against the pose the blend is going to)
