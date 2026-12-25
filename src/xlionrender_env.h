@@ -1,6 +1,7 @@
 #pragma once
 // The environment's switches (XLION_...): one place reads them. std::getenv is the standard's and safe here (read-only, at startup or once into a static);
 // MSVC deprecates it (C4996, getenv_s instead), so its warning is answered once, here, instead of at every switch
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -28,6 +29,8 @@ namespace xlionrender
     inline bool TurnsByLength() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TURNRATE"); return !(e && *e == '0'); }(); return s_On; }
     // An animal's tail swings by itself (XLION_ANIM_TAIL=0: only what Springs/From names, for comparison)
     inline bool TailSwings() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TAIL"); return !(e && *e == '0'); }(); return s_On; }
+    // A level back moves with the steps, as a dog's does (XLION_ANIM_LIVEBACK=0: the clip's own back, as it was until 2026-12-25, for comparison; 1.5: half as much again, to try)
+    inline float LiveBackAmount() noexcept { static const float s_Amount = [] { const char* e = Env("XLION_ANIM_LIVEBACK"); return e ? std::clamp(float(std::atof(e)), 0.0f, 3.0f) : 1.0f; }(); return s_Amount; }
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)
     inline bool BackFollows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_BACKFOLLOW"); return !(e && *e == '0'); }(); return s_On; }
 

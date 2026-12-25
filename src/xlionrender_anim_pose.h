@@ -382,6 +382,8 @@ namespace xlionrender
                                         const float x = std::clamp(C / std::max(1e-3f, Leg / 5), 0.0f, 1.0f); On[l] = 1 - x * x * (3 - 2 * x);
                                     }
                                 }
+                                // (an animal's back goes with its steps, before the warp: it reads the legs as the clip and the blend have them. An action has its own back)
+                                { xanimation::live_back_params Lb; Lb.m_Amount = xlionrender::LiveBackAmount() * (1 - Wp.m_Whole); xanimation::LiveBack(S.view(), S.m_Warp, m_AnimPose, Lb, Entity ? &Tr.m_LiveBack : nullptr, Tr.m_PoseDt); }
                                 if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>());
                             }
                     break;
@@ -1093,6 +1095,7 @@ namespace xlionrender
             std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false; xmath::fvec3 m_HipClip{ 0, 0, 0 }, m_HipClipWas{ 0, 0, 0 }, m_HipWas{ 0, 0, 0 }, m_HipOff{ 0, 0, 0 };     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
             struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f, m_Out = 0, m_From = 0; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; bool m_bAir = false; };      // (Out: seconds since its clip ran out under the fade, 0 while it plays; From: where the clip over it was then. bAir: a clip of the air; the others stay on the floor they ran on while a jump leaves it)
             std::array<float, 8>                    m_FadeHeld{}, m_FadeHeldOld{}; std::size_t m_nFadeHeld = 0;      // (per leg: how much higher the cross-fade has the sole than the new clip has it, and than the one before it)
+            xanimation::live_back_state             m_LiveBack;     // (an animal's back that goes with its steps: LiveBack)
             std::vector<fade_layer>                 m_Fade; fade_layer m_FadeNow; const void* m_pFadePkg = nullptr; xanimation::warp_params m_WarpNow, m_WarpFrom; float m_WarpAge = 1e9f, m_Whole = 0, m_PoseDt = -1;     // (CrossFade: the clips still playing under the one that plays, oldest first)
             xanimation::pose                        m_InPre, m_InPost; bool m_bInPair = false;     // (the pose just before and after the blend's offset: the settle plans against where the blend is going)
             std::chrono::steady_clock::time_point   m_LockT{};
