@@ -138,11 +138,13 @@ namespace xlionrender
             m_Handles.clear(); xecs::query::instance QH; QH.m_Must.AddFromComponents<xlioncore::transform, handle>();
             Foreach(Search(QH), [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const handle& H, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept
             {
-                const auto T = xlioncore::WorldOf(Local, pParent, pRender, Interpolate); auto& O = m_Handles[Ent.m_Value]; O.m_Kind = H.m_Kind; O.m_Name = H.m_Name; O.m_At.m_At = T.m_Position; O.m_At.m_Out = T.m_Rotation * xmath::fvec3(0, 0, 1);
-                O.m_At.m_With = H.m_Kind == handle_kind::PRESS ? xanimation::reach_with::FINGER : xanimation::reach_with::PALM; if (H.m_Kind == handle_kind::HOLD) O.m_At.m_Bar = T.m_Rotation * xmath::fvec3(0, 1, 0);
+                const auto T = xlioncore::WorldOf(Local, pParent, pRender, Interpolate); auto& O = m_Handles[Ent.m_Value]; O.m_Kind = H.m_Kind; O.m_Name = H.m_Name; O.m_Q = T.m_Rotation; O.m_Thing = ThingOf(Ent, pParent); O.m_At.m_At = T.m_Position; O.m_At.m_Out = T.m_Rotation * xmath::fvec3(0, 0, 1);
+                O.m_At.m_With = H.m_Kind == handle_kind::PRESS ? xanimation::reach_with::FINGER : xanimation::reach_with::PALM; if (H.m_Kind == handle_kind::HOLD || H.m_Kind == handle_kind::TAKE) { O.m_At.m_Bar = T.m_Rotation * xmath::fvec3(0, 1, 0); O.m_At.m_Grip = std::max(0.0f, 0.5f * H.m_Thick); }
             });
+            for (const auto& [Id, H] : m_Handles) if (H.m_Kind == handle_kind::HOLD && !m_Rested.contains(H.m_Thing) && Rests(H)) m_Rested.insert(H.m_Thing);
             // (a character that is gone, or no longer updated, holds nothing: the next one can have it)
             if (pGame->m_Time.m_DeltaTime > 0) for (auto It = m_Uses.begin(); It != m_Uses.end();) if (It->second.m_bSeen) { It->second.m_bSeen = false; ++It; } else { m_Poser.m_Reaches.erase(It->first); It = m_Uses.erase(It); }
+            for (auto It = m_Handled.begin(); It != m_Handled.end();) if (Clock() < It->second.second) ++It; else { xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_Handled.erase(It); }
             for (auto& [Id, R] : m_Poser.m_Reaches) if (const auto It = m_Handles.find(R.m_For); It != m_Handles.end()) R.m_At = It->second.m_At;
             xecs::query::instance Query;
             Query.m_Must.AddFromComponents<xlioncore::transform, skinned_mesh, animation>();
@@ -171,7 +173,7 @@ namespace xlionrender
                 if (A.m_bFollowParent && A.m_bFootIK && pParent)
                 {   // (only next to something that does not move: a sphere round the chest, above what is stepped on)
                     std::uint64_t Near[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), L2W.ExtractPosition() + xmath::fvec3(0, 1.3f * T.m_Scale.m_X, 0), xlioncore::physics::query_shape::Sphere(0.85f * T.m_Scale.m_X), Near, 8, true));
-                    const auto Fixed = [&](std::uint64_t E) { return E != Ent.m_Value && E != pParent->m_Value.m_Value && !hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }); };
+                    const auto Fixed = [&](std::uint64_t E) { return E != Ent.m_Value && E != pParent->m_Value.m_Value && (!hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }) || Shut(E)); };
                     bool bNear = false; for (int i = 0; i < n; ++i) bNear = bNear || Fixed(Near[i]);
                     m_Poser.KeepLimbsOut(*pSkel, Ent.m_Value, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& At, xmath::fvec3& N)
                         { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); At = H.m_Point; N = H.m_Normal; return H.m_bHit && Fixed(H.m_Entity); });
@@ -179,6 +181,7 @@ namespace xlionrender
                 m_Poser.ShowGive(Ent.m_Value, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
             });
             m_Poser.SweepPosed();
+            CarryThings(Interpolate, std::max(0.0f, pGame->m_Time.m_DeltaTime));
             // K3 sockets: each child with a Socket rides its parent character's bone, as posed just now (its Transform is relative to the parent:
             // the bone's place and turn in the character's frame, then the Offset and Turn in the bone's frame; its Scale stays its own)
             xecs::query::instance QS;
@@ -586,43 +589,235 @@ namespace xlionrender
         // other; from there each goes its own path on the same clock
         // USING THINGS, once a frame on a FollowParent character: Locomotion.Action "Use" (or "Use Name", or the player's Traverse button with a handle at hand). It walks to where the arm reaches the handle (Locomotion.Steer),
         // the hand sets off while it still walks the last steps, touches or holds, and goes back. The handles as they are drawn now: OnPostUpdate gathers them, before the poses
-        struct handle_seen { xanimation::reach_place m_At; handle_kind m_Kind = handle_kind::PRESS; std::string m_Name; };
-        std::unordered_map<std::uint64_t, handle_seen> m_Handles;
-        struct use_now { std::string m_Ask; std::uint64_t m_Of = 0; enum : std::uint8_t { NONE, WALK, REACH, ON } m_Phase = NONE; float m_T = 0, m_Near = 1e9f, m_Still = 0, m_Away = 0, m_Yaw = 0, m_Side = 0, m_Rest = -1; int m_Hand = -1; bool m_bStep = false, m_bLook = false, m_bButton = false, m_bSeen = true; };
+        struct handle_seen { xanimation::reach_place m_At; handle_kind m_Kind = handle_kind::PRESS; std::string m_Name; xmath::fquat m_Q = xmath::fquat::fromIdentity(); std::uint64_t m_Thing = 0; };      // (m_Thing: what it is a handle of: ThingOf)
+        std::unordered_map<std::uint64_t, handle_seen> m_Handles; std::unordered_set<std::uint64_t> m_Rested;      // (the doors that have been shut once: as they come into the world)
+        struct use_now { std::string m_Ask; std::uint64_t m_Of = 0; enum : std::uint8_t { NONE, WALK, REACH, ON } m_Phase = NONE; float m_T = 0, m_Near = 1e9f, m_Still = 0, m_Away = 0, m_Yaw = 0, m_Side = 0, m_Rest = -1; int m_Hand = -1; bool m_bStep = false, m_bLook = false, m_bButton = false, m_bSeen = true;
+                         bool m_bPut = false, m_bHinge = false; bool m_bLatch = false; float m_Back = 0, m_BackThing = 0; xmath::fvec3 m_BackAt{ 1e9f, 0, 0 }; handle_seen m_Put; float m_To = 0, m_Least = 1e9f, m_Stuck = 0; };       // (putting down what it carries, and where; opening: where to on the hinge, the least left so far, how long it has not come further)
         std::unordered_map<std::uint64_t, use_now> m_Uses;
+        // What a character carries: the thing rides its hand as it was when the hand closed on it. By character: one thing each
+        struct carry_now
+        {
+            std::uint64_t m_Of = 0, m_Thing = 0; int m_Hand = -1; bool m_bGot = false, m_bBody = false, m_bLand = false; float m_Below = 0, m_Kg = 0, m_Yaw = 0;      // (its handle; got: the hand has it; land: on its way down; how far its lowest point is under its origin; the way the body faced)
+            xmath::fvec3 m_Off{ 0, 0, 0 }, m_HOff{ 0, 0, 0 }, m_P{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_W{ 0, 0, 0 }, m_Half{ 0.08f, 0.08f, 0.08f }, m_DestP{ 0, 0, 0 };      // (the thing in the hand's frame, the handle in the thing's; where it is and how it goes, world; where it is to be)
+            xmath::fquat m_Turn = xmath::fquat::fromIdentity(), m_HTurn = xmath::fquat::fromIdentity(), m_Q = xmath::fquat::fromIdentity(), m_QTake = xmath::fquat::fromIdentity(), m_DestQ = xmath::fquat::fromIdentity(); xanimation::reach_place m_Place;      // (m_Place: how it is carried, in the character's own space)
+        };
+        std::unordered_map<std::uint64_t, carry_now> m_Carry;
+        std::unordered_map<std::uint64_t, std::pair<std::uint64_t, double>> m_Handled;      // character: the thing it uses, and until when what that thing does to it is no blow (a door it pulls to itself threw it on its back)
+        double Clock() noexcept { const auto* pGame = xlioncore::game::From(getGameMgr()); return pGame ? double(pGame->m_Time.m_Time) : 0.0; }
+        bool Alive(std::uint64_t E) noexcept { return E != 0 && getGameMgr().m_ComponentMgr.isEntityValid(xecs::component::entity{ E }); }
+        // (its own bodies do not touch the thing either: the hand on the handle held the door shut, and a drawer that came out stopped at the hips)
+        void Handles(const xecs::component::entity& Ent, std::uint64_t Thing, double For) noexcept
+        {
+            m_Handled[Ent.m_Value] = { Thing, Clock() + For }; std::uint64_t Up = 0; xlioncore::physics::ragdoll* pR = nullptr; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p, const ragdoll* r) noexcept { if (p) Up = p->m_Value.m_Value; if (r) pR = r->m_pRuntime ? r->m_pRuntime : r->m_pHitShapes; });      // (an animated character's bodies are its hit shapes)
+            xlioncore::physics::IgnoreThing(getGameMgr(), Ent.m_Value, Thing, Up ? Up : Ent.m_Value, pR);
+        }
+        // What a handle is a handle of: the body it is on or a child of (a door, a crate); without one its parent, or itself. A character is not a thing: what is on its belt is
+        std::uint64_t ThingOf(const xecs::component::entity& Ent, const xecs::component::parent* pParent) noexcept
+        {
+            std::uint64_t Root = Ent.m_Value; const auto* p = pParent; for (int i = 0; p && i < 16 && Alive(p->m_Value.m_Value); ++i) { Root = p->m_Value.m_Value; p = nullptr; (void)findEntity(xecs::component::entity{ Root }, [&](const xecs::component::parent* q, const xlioncore::transform&) noexcept { p = q; }); }
+            const xecs::component::entity R{ Root }; if (hasComponents<xlioncore::physics::physics_body>(R) && !hasComponents<xlioncore::physics::character_controller>(R)) return Root;
+            return pParent && Alive(pParent->m_Value.m_Value) && !hasComponents<animation>(pParent->m_Value) && !hasComponents<xlioncore::physics::character_controller>(pParent->m_Value) ? pParent->m_Value.m_Value : Ent.m_Value;
+        }
+        static xmath::fquat Spun(float Yaw) noexcept { return xmath::fquat(0, std::sin(0.5f * Yaw), 0, std::cos(0.5f * Yaw)); }
+        xlioncore::world_pose DrawnOf(std::uint64_t E) noexcept
+        {
+            xlioncore::world_pose W; const float k = xlioncore::FixedInterpolateOf(getGameMgr());
+            (void)findEntity(xecs::component::entity{ E }, [&](const xlioncore::transform& T, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept { W = xlioncore::WorldOf(T, pPar, pR, k); }); return W;
+        }
+        void PutThing(std::uint64_t E, const xmath::fvec3& P, const xmath::fquat& Q) noexcept
+        {
+            xlioncore::world_pose Up; (void)findEntity(xecs::component::entity{ E }, [&](const xlioncore::transform&, const xecs::component::parent* pPar) noexcept { if (pPar && Alive(pPar->m_Value.m_Value)) Up = DrawnOf(pPar->m_Value.m_Value); });
+            (void)findEntity(xecs::component::entity{ E }, [&](xlioncore::transform& T, const xecs::component::parent* pPar, xlioncore::render_transform* pR) noexcept
+            {
+                if (pPar) xlioncore::LocalFromWorld(Up, { P, Q, xmath::fvec3::fromOne() }, pPar->m_Follow, true, true, false, T); else { T.m_Position = P; T.m_Rotation = Q; }
+                if (pR) { pR->m_PrevPosition = T.m_Position; pR->m_PrevRotation = T.m_Rotation; }
+            });
+        }
+        // Out of the hand: it stands where it is put, or falls with the speed it had. What is no body has nothing to fall with: it is on the ground below
+        bool Stands(std::uint64_t E, std::uint64_t Me, std::uint64_t Own) noexcept { return E && E != Me && E != Own && !hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }) && !hasComponents<xlioncore::physics::character_controller>(xecs::component::entity{ E }); }      // (something that does not move: a wall, a table, the ground)
+        // (pFrom: the chest of the one who has it. A thing whose body was off may be in a wall or in the ground by now: it falls from this side of it)
+        void LetGo(carry_now& C, bool bPut, const xmath::fvec3* pFrom = nullptr) noexcept
+        {
+            if (!bPut && pFrom)
+            {
+                const auto D = C.m_P - *pFrom; const float d = D.Length(), Thin = std::min({ C.m_Half.m_X, C.m_Half.m_Y, C.m_Half.m_Z });
+                if (d > 1e-3f) if (const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), *pFrom, D * ((d + Thin) / d), true); H.m_bHit && Stands(H.m_Entity, C.m_Thing, 0)) { C.m_P = H.m_Point - D * ((Thin + 0.02f) / d); C.m_V = xmath::fvec3(0, 0, 0); }
+                const xmath::fvec3 Up(C.m_P.m_X, std::max(pFrom->m_Y, C.m_P.m_Y), C.m_P.m_Z); if (const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), Up, xmath::fvec3(0, C.m_P.m_Y - C.m_Below - Up.m_Y, 0), true); H.m_bHit && Stands(H.m_Entity, C.m_Thing, 0) && H.m_Normal.m_Y > 0.5f) C.m_P.m_Y = std::max(C.m_P.m_Y, H.m_Point.m_Y + C.m_Below + 0.005f);
+                if (const float v = C.m_V.Length(); v > 5) C.m_V = C.m_V * (5 / v);
+            }
+            if (C.m_Of && Alive(C.m_Of) && hasComponents<handle>(xecs::component::entity{ C.m_Of })) (void)findEntity(xecs::component::entity{ C.m_Of }, [&](handle& H) noexcept { H.m_bOn = false; }); if (!Alive(C.m_Thing)) return;
+            if (!bPut && !C.m_bBody) if (const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), C.m_P, xmath::fvec3(0, -20, 0), true); H.m_bHit) C.m_P.m_Y = H.m_Point.m_Y + C.m_Below;
+            PutThing(C.m_Thing, C.m_P, C.m_Q); if (C.m_bBody) (void)xlioncore::physics::CarryBody(getGameMgr(), xecs::component::entity{ C.m_Thing }, false, C.m_P, C.m_Q, bPut ? xmath::fvec3(0, 0, 0) : C.m_V, bPut ? xmath::fvec3(0, 0, 0) : C.m_W);
+        }
+        // How it is carried, in the character's own space: a thing that hangs from its handle (a bucket) at the side, the handle fore and aft; all else before the hand's own shoulder, the elbow bent, as upright as it stood. Clear of the body either way
+        static xanimation::reach_place CarryAt(const xanimation::reach_rig& R, const carry_now& C, const handle_seen& H, const xmath::fquat& Hand, const xmath::fquat& In, float Sc) noexcept
+        {
+            const auto& A = R.m_Hands[std::size_t(C.m_Hand)]; const float L = A.m_Length, Wide = std::max(C.m_Half.m_X, C.m_Half.m_Z) / Sc; const auto Out = R.m_SideAxis * (A.m_Side == 0 ? 1.0f : A.m_Side); xanimation::reach_place G;
+            G.m_With = xanimation::reach_with::PALM; G.m_Grip = H.m_At.m_Grip / Sc; G.m_bHeld = true; G.m_Hand = Hand; const auto Mid = In * (C.m_P - H.m_At.m_At) * (1.0f / Sc); const float Under = (H.m_At.m_At.m_Y - (C.m_P.m_Y - C.m_Below)) / Sc;
+            if (H.m_At.m_Out.m_Y > 0.7f && Under > 0.35f * L)
+            {
+                const auto Go = Hand * A.m_Along; const float Yaw = std::remainder(std::atan2(Out.m_X, Out.m_Z) - std::atan2(Go.m_X, Go.m_Z), 6.2831853f); G.m_Hand = (Spun(Yaw) * Hand).NormalizeCopy();
+                G.m_At = A.m_Shoulder + Out * (0.1f * L + std::max(0.0f, std::min(Wide, 0.4f * L) - 0.08f * L)) + xmath::fvec3(0, -0.93f * L - 0.8f * A.m_Middle.Length(), 0.05f * L); return G;
+            }
+            G.m_At = A.m_Shoulder + xmath::fvec3(0, -0.42f * L, 0.62f * L) - Out * (0.15f * L); G.m_At.m_Z += std::clamp(A.m_Shoulder.m_Z + 0.3f * L + Wide - (G.m_At + Mid).m_Z, 0.0f, 0.3f * L); return G;
+        }
+        // Once a frame, after the poses: each thing that is carried goes where the hand has it
+        void CarryThings(float Interpolate, float Dt) noexcept
+        {
+            if (m_Carry.empty()) return;
+            for (auto It = m_Carry.begin(); It != m_Carry.end();)
+            {
+                const auto Id = It->first; auto& C = It->second; bool bDown = true; xmath::fmat4 L2W;
+                if (Alive(Id) && hasComponents<xlioncore::transform, animation>(xecs::component::entity{ Id })) (void)findEntity(xecs::component::entity{ Id }, [&](const xlioncore::transform& T, const animation& A, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept { bDown = A.m_bDown; L2W = xlioncore::WorldOf(T, pPar, pR, Interpolate).Matrix(); });
+                if (bDown || !Alive(C.m_Thing))
+                {   // (it falls, or is gone: nobody holds on to a thing as he goes down)
+                    std::printf("[AnimUse] entity 0x%llX: what it carried %s\n", (unsigned long long)Id, Alive(C.m_Thing) ? "falls out of its hand" : "is gone"); std::fflush(stdout); const auto Chest = L2W.ExtractPosition() + xmath::fvec3(0, 0.6f * L2W.ExtractScale().m_X, 0); LetGo(C, false, bDown ? &Chest : nullptr); m_Poser.m_Holds.erase(Id); It = m_Carry.erase(It); continue;
+                }
+                const auto* pP = m_Poser.Posed(Id); const auto SI = pP ? m_Poser.m_AnimSkeleton.find(pP->m_pSkel) : m_Poser.m_AnimSkeleton.end(); ++It; if (SI == m_Poser.m_AnimSkeleton.end() || !SI->second.m_Reach.valid()) continue;
+                const auto& Rig = SI->second.m_Reach; const auto b = std::size_t(Rig.m_Arms.m_Arms[std::size_t(C.m_Hand)].m_Hand); if (b >= pP->m_Worlds.size()) continue;
+                const auto M = L2W * pP->m_Worlds[b]; const auto Hp = M.ExtractPosition(); const auto Hr = M.ExtractRotation().NormalizeSafeCopy(), In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X); auto& Tr = m_Poser.m_Tracks[Id];
+                if (!C.m_bGot)
+                {   // (the hand has closed on it: from now on it is where the hand is)
+                    const auto Hi = m_Handles.find(C.m_Of); if (Hi == m_Handles.end()) continue; const auto& H = Hi->second; const auto W = DrawnOf(C.m_Thing); C.m_P = W.m_Position; C.m_Q = C.m_QTake = W.m_Rotation.NormalizeSafeCopy(); C.m_bGot = true;
+                    C.m_Off = Hr.ConjugateCopy() * (C.m_P - Hp); C.m_Turn = (Hr.ConjugateCopy() * C.m_Q).NormalizeCopy(); C.m_HOff = C.m_Q.ConjugateCopy() * (H.m_At.m_At - C.m_P); C.m_HTurn = (C.m_Q.ConjugateCopy() * H.m_Q).NormalizeCopy();
+                    C.m_Place = CarryAt(Rig, C, H, (In * Hr).NormalizeCopy(), In, Sc); m_Poser.m_Holds[Id] = { C.m_Of ^ (1ull << 61), C.m_Place, true }; m_Poser.m_Reaches.erase(Id); Tr.m_Hold = Tr.m_Reach; Tr.m_HoldOut = Tr.m_ReachOut; Tr.m_Reach = {}; Tr.m_ReachOut = {};
+                }
+                auto P = Hp + Hr * C.m_Off; auto Q = (Hr * C.m_Turn).NormalizeCopy();
+                if (C.m_bLand)
+                {   // (the last of the way down it goes to its place itself: the wrist may not turn as far as it did to take it)
+                    const float t = std::clamp((Tr.m_HoldOut.m_W - 0.6f) / 0.4f, 0.0f, 1.0f), w = t * t * (3 - 2 * t); P = P + (C.m_DestP - P) * w; Q = xmath::fquat::Slerp(Q, Q.Dot(C.m_DestQ) < 0 ? xmath::fquat(-C.m_DestQ.m_X, -C.m_DestQ.m_Y, -C.m_DestQ.m_Z, -C.m_DestQ.m_W) : C.m_DestQ, w).NormalizeCopy();
+                }
+                if (Dt > 1e-4f) { C.m_V = C.m_V + ((P - C.m_P) * (1 / Dt) - C.m_V) * 0.4f; C.m_W = C.m_W + (xanimation::details::RotVec((Q * C.m_Q.ConjugateCopy()).NormalizeCopy()) * (1 / Dt) - C.m_W) * 0.4f; }
+                C.m_P = P; C.m_Q = Q; PutThing(C.m_Thing, P, Q); if (const auto Hi = m_Poser.m_Holds.find(Id); Hi != m_Poser.m_Holds.end()) { Hi->second.m_ThingP = P; Hi->second.m_ThingQ = Q; }
+            }
+            xlioncore::PropagateHierarchy(*this);       // (what hangs on the things: their handles, their parts)
+        }
+        // Where to put a thing down before the body: on what is there at that spot, flat and with room for it; the nearest to where the hand goes best. false: no such place
+        bool SpotFor(const xecs::component::entity& Ent, const carry_now& C, const xanimation::reach_rig& R, const xmath::fvec3& Body, float Yaw, float Sc, xmath::fvec3& Spot) noexcept
+        {
+            std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const auto& A = R.m_Hands[std::size_t(C.m_Hand)]; const auto Q = Spun(Yaw); const float L = A.m_Length * Sc, Wide = std::max(C.m_Half.m_X, C.m_Half.m_Z);
+            for (const float s : { 0.7f, 0.0f, 1.6f }) for (const float d : { 0.95f, 1.1f, 0.8f, 1.25f, 0.65f })
+            {
+                const auto At = Body + Q * xmath::fvec3(A.m_Shoulder.m_X * Sc * s, 0, std::max(d * L + 0.5f * Wide, 0.33f * Sc + Wide)), Top = At + xmath::fvec3(0, 1.3f * A.m_Shoulder.m_Y * Sc * 0.8f, 0); const auto Eye = Body + xmath::fvec3(0, Top.m_Y - Body.m_Y, 0);
+                if (const auto W = xlioncore::physics::CastRayClosest(getGameMgr(), Eye, Top - Eye, true); W.m_bHit && W.m_Entity != Own) continue;       // (a wall before it)
+                const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), Top, xmath::fvec3(0, Body.m_Y - Top.m_Y - 0.2f * Sc, 0), true); if (!H.m_bHit || H.m_Entity == Own || H.m_Normal.m_Y < 0.95f) continue;
+                std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), H.m_Point + xmath::fvec3(0, C.m_Half.m_Y + 0.02f, 0), xlioncore::physics::query_shape::Box(xmath::fvec3(Wide, C.m_Half.m_Y, Wide) * 0.98f), In, 8, true));
+                bool bFree = true; for (int i = 0; i < n; ++i) bFree = bFree && In[i] == Own; if (bFree) { Spot = H.m_Point; return true; }
+            }
+            return false;
+        }
         // The handle a character would use from where it is: by name from anywhere, or the nearest within Most (what is behind it counts as further). 0: none
         // One that another character is using, or is on its way to, is taken
-        std::uint64_t HandleFor(std::uint64_t Me, std::string_view Name, const xmath::fvec3& Body, float Yaw, float Most) const noexcept
+        // What is carried by somebody is taken too. With a thing in the hand there are places to put it, and no second thing to take; bPut: only those places
+        std::uint64_t HandleFor(std::uint64_t Me, std::string_view Name, const xmath::fvec3& Body, float Yaw, float Most, bool bPut = false) const noexcept
         {
-            std::uint64_t Best = 0; float Least = 1e30f; const auto Taken = [&](std::uint64_t Id) { for (const auto& [E, U] : m_Uses) if (E != Me && U.m_Of == Id && U.m_Phase != use_now::NONE) return true; return false; };
+            const bool bHas = m_Carry.contains(Me);
+            std::uint64_t Best = 0; float Least = 1e30f; const auto Taken = [&](std::uint64_t Id) { for (const auto& [E, U] : m_Uses) if (E != Me && U.m_Of == Id && U.m_Phase != use_now::NONE) return true; for (const auto& [E, C] : m_Carry) if (const auto Hi = m_Handles.find(Id); C.m_Of == Id || (Hi != m_Handles.end() && Hi->second.m_Thing == C.m_Thing)) return true; return false; };
             for (const auto& [Id, H] : m_Handles)
             {
+                if (H.m_Kind == handle_kind::PLACE ? !bHas : bPut || (bHas && H.m_Kind == handle_kind::TAKE)) continue;
                 if (!Name.empty() && H.m_Name != Name) continue; const auto D = H.m_At.m_At - Body; const float d = std::hypot(D.m_X, D.m_Z), Off = std::fabs(std::remainder(std::atan2(D.m_X, D.m_Z) - Yaw, 6.2831853f));
                 if (Name.empty() && (d > Most || std::fabs(D.m_Y) > 1.5f * Most)) continue; if (const float c = d + 0.4f * Most * Off / 3.1416f; c < Least && !Taken(Id)) { Least = c; Best = Id; }
             }
             return Best;
+        }
+        static xmath::fvec3 HingeArm(const xlioncore::physics::hinge_now& J, const xmath::fvec3& At) noexcept { const auto D = At - J.m_Anchor; return D - J.m_Axis * D.Dot(J.m_Axis); }
+        // A door or a drawer that has a handle to hold is shut until somebody uses the handle, and stays where it is left: without that, the body that had just closed a door brushed it open again
+        bool Rests(const handle_seen& H) noexcept
+        {
+            const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); if (!J.m_bThere) return false;
+            return xlioncore::physics::RestHinge(getGameMgr(), xecs::component::entity{ H.m_Thing }, J.m_bSlide ? 0.02f : 0.04f, 10.0f * (J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length())));
+        }
+        bool Shut(std::uint64_t Thing, float More = 1) noexcept { if (!m_Rested.contains(Thing) || !Alive(Thing)) return false; const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ Thing }); return J.m_bThere && std::fabs(J.m_At) <= (J.m_bSlide ? 0.02f : 0.04f) * More; }
+        // Is what is held a door or a drawer? Then to where it goes: closed when it is open; else open, away from the one who opens it when it goes both ways
+        void HingeAsked(use_now& U, const handle_seen& H, const xmath::fvec3& Body) noexcept
+        {
+            const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); if (!J.m_bThere) return; const float Some = J.m_bSlide ? 0.03f : 0.1f; const float Low = J.m_bLimit ? J.m_Low : J.m_bSlide ? -0.5f : -1.5708f, High = J.m_bLimit ? J.m_High : J.m_bSlide ? 0.5f : 1.5708f;
+            if (High - Low < Some) return; const auto Way = J.m_bSlide ? J.m_Axis : J.m_Axis.Cross(HingeArm(J, H.m_At.m_At)); const bool bAway = Way.Dot(H.m_At.m_At - Body) > 0;
+            if (std::fabs(J.m_At) > 0.15f * std::max(std::fabs(Low), std::fabs(High))) U.m_To = std::clamp(0.0f, Low, High); else U.m_To = High < Some ? Low : Low > -Some ? High : bAway ? High : Low;
+            U.m_bHinge = true; U.m_Least = 1e9f; U.m_Stuck = 0; std::printf("[AnimUse] a %s at %.2f of %.2f to %.2f: to %.2f\n", J.m_bSlide ? "slide" : "hinge", J.m_At, Low, High, U.m_To); std::fflush(stdout);
         }
         void Use(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanimation::skeleton_data* pBody, xlioncore::transform* pT, float Dt, const xlioncore::game::input* pIn) noexcept
         {
             const auto It = m_Uses.find(Ent.m_Value); if (It == m_Uses.end()) return; auto& U = It->second; U.m_bSeen = true; if (U.m_Ask.empty() && U.m_Phase == use_now::NONE) return;
             const auto Say = [&](const char* What, float M) { std::printf("[AnimUse] entity 0x%llX: %s (%.2f m), %s hand, %.2f s\n", (unsigned long long)Ent.m_Value, What, M, U.m_Hand < 0 ? "no" : U.m_Hand ? "second" : "first", U.m_T); std::fflush(stdout); };
             const auto Touch = [&](bool bOn) { if (U.m_Of) (void)findEntity(xecs::component::entity{ U.m_Of }, [&](handle& H) noexcept { if (bOn && !H.m_bOn) { ++H.m_Count; H.m_By = Ent.m_Value; } H.m_bOn = bOn; }); };
-            const auto Stop = [&](const char* Why, float M) { Say(Why, M); if (U.m_Phase == use_now::ON) Touch(false); if (U.m_bLook) A.m_LookAtWeight = 0; m_Poser.m_Reaches.erase(Ent.m_Value); U = {}; };
+            const auto Ci = m_Carry.find(Ent.m_Value); auto* pC = Ci != m_Carry.end() ? &Ci->second : nullptr; if (pC && !pC->m_bGot) return;
+            const auto Stop = [&](const char* Why, float M)
+            {
+                Say(Why, M); if (U.m_Phase == use_now::ON) Touch(false); if (U.m_bHinge || U.m_bLatch) if (const auto Hi = m_Handles.find(U.m_Of); Hi != m_Handles.end()) (void)Rests(Hi->second);
+                if (U.m_bPut && pC && pC->m_bLand) { pC->m_bLand = false; m_Poser.m_Holds[Ent.m_Value] = { pC->m_Of ^ (1ull << 61), pC->m_Place, true }; }       // (not put down after all: carried on)
+                if (U.m_bLook) A.m_LookAtWeight = 0; m_Poser.m_Reaches.erase(Ent.m_Value); U = {};
+            };
             if (!pLoco || !pT || !pBody || !pBody->m_Reach.valid() || Dt <= 0) { if (U.m_Phase != use_now::NONE) Stop("cannot use anything", 0); U = {}; return; }
             const float Sc = pT->m_Scale.m_X; const auto Body = Capsule + RootOffsetOf(A); const auto Fw = Rp * (pT->m_Rotation * xmath::fvec3(0, 0, 1)); const float Yaw = std::atan2(Fw.m_X, Fw.m_Z);
             if (U.m_Phase == use_now::NONE)
             {
-                const auto Name = U.m_Ask.starts_with("Use ") ? std::string_view(U.m_Ask).substr(4) : std::string_view{}; U.m_T = 0; U.m_Hand = -1; U.m_Of = HandleFor(Ent.m_Value, Name, Body, Yaw, 3.0f * Sc); U.m_Ask.clear();
-                if (!U.m_Of) { Say("there is nothing free to use", 0); U = {}; return; }
+                // (Use: a handle, by name or the nearest; Put: what it carries, on a place or before it; Drop; Act, the player's one button: what is at hand, and with nothing there what it carries is put down)
+                const std::string Asked = std::exchange(U.m_Ask, {}); const bool bAct = Asked == "Act"; bool bPut = Asked.starts_with("Put"); const auto Sp = Asked.find(' '); const auto Name = Sp != std::string::npos ? std::string_view(Asked).substr(Sp + 1) : std::string_view{}; U.m_T = 0; U.m_Hand = -1;
+                if ((bPut || Asked == "Drop") && !pC) { Say("has nothing in its hand", 0); U = {}; return; }
+                if (Asked == "Drop") { Say("lets it fall", 0); const auto Chest = Body + xmath::fvec3(0, 1.2f * Sc, 0); LetGo(*pC, false, &Chest); m_Poser.m_Holds.erase(Ent.m_Value); m_Carry.erase(Ent.m_Value); U = {}; return; }
+                U.m_Of = HandleFor(Ent.m_Value, Name, Body, Yaw, (bAct || bPut ? 1.5f : 3.0f) * Sc, bPut); if (!U.m_Of && bAct && pC) bPut = true;
+                if (!U.m_Of && (!bPut || !Name.empty())) { Say("there is nothing free to use", 0); U = {}; return; }
+                if (const auto Hi = m_Handles.find(U.m_Of); Hi != m_Handles.end() && Hi->second.m_Kind == handle_kind::TAKE && hasComponents<xlioncore::static_tag>(xecs::component::entity{ Hi->second.m_Thing })) { Say("cannot take it: it is Static", 0); U = {}; return; }
+                if (bPut || (U.m_Of && m_Handles.find(U.m_Of)->second.m_Kind == handle_kind::PLACE))
+                {   // (where it goes, once: turned to the body as it was when it was picked up, its lowest point on the ground there. So the hand comes to it as it came then)
+                    const auto Hi = m_Handles.find(U.m_Of); xmath::fvec3 Spot(0, 0, 0); float Face = Yaw; const int h = pC->m_Hand;
+                    if (Hi != m_Handles.end()) { Spot = Hi->second.m_At.m_At; xanimation::reach_place To; To.m_At = Spot + xmath::fvec3(0, pC->m_Below + (pC->m_QTake * pC->m_HOff).m_Y, 0); To.m_Out = Hi->second.m_At.m_Out; Face = xanimation::StandFor(pBody->m_Reach, To, Body, Yaw, Sc, ~(1u << h)).m_Yaw; }
+                    else if (!SpotFor(Ent, *pC, pBody->m_Reach, Body, Yaw, Sc, Spot)) { Say("there is no room to put it down", 0); U = {}; return; }
+                    pC->m_DestQ = (Spun(Face - pC->m_Yaw) * pC->m_QTake).NormalizeCopy(); pC->m_DestP = Spot + xmath::fvec3(0, pC->m_Below, 0); auto& G = U.m_Put; G.m_Kind = handle_kind::PLACE; G.m_At.m_At = pC->m_DestP + pC->m_DestQ * pC->m_HOff; const auto Hq = pC->m_DestQ * pC->m_HTurn;
+                    G.m_At.m_Out = Hq * xmath::fvec3(0, 0, 1); G.m_At.m_Bar = Hq * xmath::fvec3(0, 1, 0); G.m_At.m_With = xanimation::reach_with::PALM; G.m_At.m_Grip = pC->m_Place.m_Grip * Sc; G.m_At.m_bHeld = true; G.m_At.m_Hand = (pC->m_DestQ * pC->m_Turn.ConjugateCopy()).NormalizeCopy();
+                    U.m_bPut = true; U.m_Hand = h; U.m_Side = Face - (std::hypot(G.m_At.m_Out.m_X, G.m_At.m_Out.m_Z) > 0.5f ? std::atan2(-G.m_At.m_Out.m_X, -G.m_At.m_Out.m_Z) : 0.0f);
+                }
                 U.m_Phase = use_now::WALK; U.m_bButton = pLoco->m_bButtonAct; U.m_Near = 1e9f; U.m_Still = U.m_Away = 0; U.m_bStep = false; U.m_Yaw = Yaw; if (A.m_LookAtWeight <= 0) U.m_bLook = true;
             }
-            const auto Hit = m_Handles.find(U.m_Of); if (Hit == m_Handles.end()) { Stop("the handle is gone", 0); return; } const auto& H = Hit->second; U.m_T += Dt;
+            const auto Hit = m_Handles.find(U.m_Of); if (U.m_bPut ? pC == nullptr : Hit == m_Handles.end()) { Stop("the handle is gone", 0); return; } const auto& H = U.m_bPut ? U.m_Put : Hit->second; const bool bFirst = U.m_T == 0; U.m_T += Dt;
             if (A.m_bDown || A.m_bTrav || A.m_bPair || A.m_Fight != animation::fight::NONE || pLoco->m_bAir) { Stop("lets go: the body has something else to do", 0); return; }
             // (the side it comes from is chosen once, as it sets off: chosen again on the way, from a body that is beside its own shoulder, it went round a thing on the floor. It turns with the handle, as a door does)
             const bool bSide = std::hypot(H.m_At.m_Out.m_X, H.m_At.m_Out.m_Z) > 0.5f; const float Turned = bSide ? std::atan2(-H.m_At.m_Out.m_X, -H.m_At.m_Out.m_Z) : 0.0f; auto From = H.m_At; xanimation::stand_params Ps;
             if (U.m_Hand >= 0) { Ps.m_Aside = 0; From.m_Out = xmath::fvec3(-std::sin(U.m_Side + Turned), 0, -std::cos(U.m_Side + Turned)); }
-            const auto X = xanimation::StandFor(pBody->m_Reach, From, Body, Yaw, Sc, U.m_Hand < 0 ? 0u : ~(1u << U.m_Hand), Ps); if (X.m_Hand < 0) { Stop("no hand is free", 0); return; }
+            if (H.m_Thing && !U.m_bPut && (H.m_At.m_At - Body).Length() < 2.0f * Sc) Handles(Ent, H.m_Thing, 0.5);
+            if (U.m_bHinge && U.m_Phase == use_now::ON) if (const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); J.m_bThere)
+            {   // (the feet go to where the handle will be: a drawer that comes to it needs the room it stands in)
+                const auto Arm = HingeArm(J, H.m_At.m_At); const float r = J.m_bSlide ? 1.0f : std::max(0.05f, Arm.Length()), Left = (U.m_To - J.m_At) * r; const auto Way = J.m_bSlide ? J.m_Axis : J.m_Axis.Cross(Arm) * (1 / r); From.m_At = From.m_At + Way * std::clamp(Left, -0.15f * Sc, 0.15f * Sc);
+            }
+            auto X = xanimation::StandFor(pBody->m_Reach, From, Body, Yaw, Sc, U.m_Hand < 0 ? (pC ? 1u << pC->m_Hand : 0u) : ~(1u << U.m_Hand), Ps); if (X.m_Hand < 0) { Stop("no hand is free", 0); return; }
             if (U.m_Hand < 0) { U.m_Hand = X.m_Hand; U.m_bStep = !X.m_bHere; U.m_Side = X.m_Yaw - Turned; Say(U.m_bStep ? "walks to a handle" : "a handle is in reach", X.m_Way); }
+            if (U.m_bPut && bFirst) { U.m_bStep = !X.m_bHere || std::hypot(H.m_At.m_At.m_X - Body.m_X, H.m_At.m_At.m_Z - Body.m_Z) < 0.31f * Sc + std::max(pC->m_Half.m_X, pC->m_Half.m_Z); Say(U.m_bStep ? "walks to put it down" : "puts it down here", X.m_Way); }
+            if (U.m_bStep)
+            {   // (it stands where there is room for its body: before a table, not in it; off the door it opens; not where it puts the thing. The side it comes from is chosen for that as it sets off; how far off it stands, again when the handle has moved)
+                if ((H.m_At.m_At - U.m_BackAt).Length() > 0.05f * Sc)
+                {
+                    std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const auto Trunk = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, 0.32f * Sc);
+                    const bool bComing = U.m_Phase != use_now::ON; const std::uint64_t Its = bComing && !U.m_bPut ? H.m_Thing : 0;
+                    const auto Room = [&](const xanimation::reach_stand& Y, float& Back)
+                    {
+                        const auto D = H.m_At.m_At - Y.m_At; const float Least = U.m_bPut ? std::max(0.0f, 0.33f * Sc + std::max(pC->m_Half.m_X, pC->m_Half.m_Z) - std::hypot(D.m_X, D.m_Z)) : bComing ? 0.0f : U.m_BackThing;
+                        for (float s = Least; s <= Least + 0.6f * Sc; s += 0.05f * Sc)
+                        {
+                            std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), Y.m_At - xmath::fvec3(std::sin(Y.m_Yaw), 0, std::cos(Y.m_Yaw)) * s, Trunk, In, 8, true)); bool bRoom = true; for (int i = 0; i < n; ++i) bRoom = bRoom && !Stands(In[i], Ent.m_Value, Own) && (!Its || In[i] != Its);
+                            if (bRoom) { Back = s; return true; }
+                        }
+                        Back = Least; return false;
+                    };
+                    U.m_BackAt = H.m_At.m_At;
+                    if (bFirst && !U.m_bPut)
+                    {
+                        float Best = 1e9f; const float Was = U.m_Side; Ps.m_Aside = 0;
+                        for (const float a : { 0.0f, 0.26f, -0.26f, 0.52f, -0.52f, 0.79f, -0.79f, 1.05f, -1.05f, 1.57f, -1.57f, 2.1f, -2.1f })
+                        {
+                            const float Side = Was + a; if ((bSide && a != 0 && std::fabs(std::remainder(Side, 6.2831853f)) > 0.7f) || 0.25f * Sc * std::fabs(a) >= Best) continue; auto Out = From; Out.m_Out = xmath::fvec3(-std::sin(Side + Turned), 0, -std::cos(Side + Turned)); float Back = 0;
+                            const auto Y = xanimation::StandFor(pBody->m_Reach, Out, Body, Yaw, Sc, ~(1u << U.m_Hand), Ps); if (Y.m_Hand < 0 || !Room(Y, Back)) continue; if (const float c = Back + 0.25f * Sc * std::fabs(a); c < Best) { Best = c; U.m_Side = Side; U.m_Back = Back; X = Y; }
+                        }
+                    }
+                    else (void)Room(X, U.m_Back);
+                    if (bComing) U.m_BackThing = U.m_Back;
+                }
+                X.m_At = X.m_At - xmath::fvec3(std::sin(X.m_Yaw), 0, std::cos(X.m_Yaw)) * U.m_Back; X.m_Way = std::hypot(X.m_At.m_X - Body.m_X, X.m_At.m_Z - Body.m_Z);
+            }
+            // (a door stands still for who comes to it, as if on its latch: its body had pushed it open before the hand was there)
+            if (!U.m_bPut && H.m_Kind == handle_kind::HOLD && !U.m_bLatch && X.m_Way < 1.0f * Sc) if (const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); J.m_bThere)
+            { U.m_bLatch = true; if (std::fabs(J.m_At) > (J.m_bSlide ? 0.02f : 0.04f)) (void)xlioncore::physics::DriveHinge(getGameMgr(), xecs::component::entity{ H.m_Thing }, 0, 200.0f * Sc * Sc * Sc * (J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length()))); }
             if (U.m_bLook) { A.m_LookAt = H.m_At.m_At; A.m_LookAtWeight = 1; }
             const auto By = xmath::fvec3(X.m_At.m_X - Body.m_X, 0, X.m_At.m_Z - Body.m_Z); const float Off = std::fabs(std::remainder(X.m_Yaw - Yaw, 6.2831853f));
             // (the player's stick, held away from it, takes the character back)
@@ -644,13 +839,30 @@ namespace xlionrender
             if (U.m_Phase == use_now::WALK && (bThere || bStuck || (Left < 0.5f * Need && Off < 0.6f)))
             {   // (the hand goes while the last steps are walked: people do not wait for the feet)
                 if (bStuck && X.m_Way > 0.6f * Sc) { Stop("cannot get there", X.m_Way); return; }
-                U.m_Phase = use_now::REACH; Tr.m_ReachBusy = ~(1u << U.m_Hand); m_Poser.m_Reaches[Ent.m_Value] = { U.m_Of, H.m_At }; Say("reaches", X.m_Way); U.m_Still = 0;
+                U.m_Phase = use_now::REACH; if (U.m_bPut) { m_Poser.m_Holds[Ent.m_Value] = { pC->m_Of ^ (1ull << 62), H.m_At }; pC->m_bLand = true; } else { Tr.m_ReachBusy = ~(1u << U.m_Hand); m_Poser.m_Reaches[Ent.m_Value] = { U.m_Of, H.m_At }; } Say("reaches", X.m_Way); U.m_Still = 0;
             }
             else if (U.m_Phase == use_now::REACH)
             {
-                const auto& O = Tr.m_ReachOut;
-                if (O.m_Phase == xanimation::reach_phase::ON && O.m_Miss < 0.02f * Sc) { U.m_Phase = use_now::ON; U.m_Still = 0; Touch(true); Say(H.m_Kind == handle_kind::HOLD ? "holds it" : "touches it", X.m_Way); U.m_Away = 0; U.m_T = 0; }
+                const auto& O = U.m_bPut ? Tr.m_HoldOut : Tr.m_ReachOut; const bool bOn = O.m_Phase == xanimation::reach_phase::ON && O.m_Miss < 0.02f * Sc;
+                if (bOn && U.m_bPut)
+                {   // (it stands: the hand opens and goes)
+                    Say("has put it down", X.m_Way); Handles(Ent, pC->m_Thing, 1.0); pC->m_P = pC->m_DestP; pC->m_Q = pC->m_DestQ; LetGo(*pC, true); m_Poser.m_Holds.erase(Ent.m_Value); m_Carry.erase(Ent.m_Value); if (U.m_bLook) A.m_LookAtWeight = 0; U = {}; return;
+                }
+                if (bOn && H.m_Kind == handle_kind::TAKE)
+                {   // (the hand is round it: it goes along from here - CarryThings, after this frame's pose)
+                    Touch(true); Say("takes it", X.m_Way); carry_now C; C.m_Of = U.m_Of; C.m_Thing = H.m_Thing; C.m_Hand = U.m_Hand; C.m_Yaw = Yaw; xlioncore::physics::carried_body I; C.m_bBody = xlioncore::physics::CarryBody(getGameMgr(), xecs::component::entity{ H.m_Thing }, true, {}, xmath::fquat::fromIdentity(), {}, {}, &I);
+                    if (C.m_bBody) { C.m_Below = I.m_Below; C.m_Half = I.m_Half; C.m_Kg = I.m_Kg; } else { const auto P = DrawnOf(H.m_Thing).m_Position; if (const auto G = xlioncore::physics::CastRayClosest(getGameMgr(), P, xmath::fvec3(0, -0.6f, 0), true); G.m_bHit) C.m_Below = P.m_Y - G.m_Point.m_Y; }
+                    m_Carry[Ent.m_Value] = C; if (U.m_bLook) A.m_LookAtWeight = 0; U = {}; return;
+                }
+                if (bOn) { U.m_Phase = use_now::ON; U.m_Still = 0; Touch(true); Say(H.m_Kind == handle_kind::HOLD ? "holds it" : "touches it", X.m_Way); U.m_Away = 0; U.m_T = 0; if (H.m_Kind == handle_kind::HOLD) HingeAsked(U, H, Body); }
                 else if (O.m_Phase == xanimation::reach_phase::ON && (bThere || U.m_Still > 0.8f)) { Stop("cannot reach it", O.m_Miss); return; }
+            }
+            else if (U.m_Phase == use_now::ON && U.m_bHinge)
+            {   // (opening: the hand goes as fast as a hand does, slower as the end comes and when the feet are behind, and as hard as a person can; the feet come after it)
+                const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); const float Left = U.m_To - J.m_At, Far = std::fabs(Left), r = J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length()), Done = J.m_bSlide ? 0.01f : 0.03f;
+                U.m_Rest = -1; if (Far < U.m_Least - 0.2f * Done) { U.m_Least = Far; U.m_Stuck = 0; } else U.m_Stuck += Dt;
+                if (!J.m_bThere) Stop("it came off", 0); else if (Far < Done) Stop("has moved it", J.m_At); else if (U.m_Stuck > 0.8f) Stop("it does not move further", J.m_At);
+                else (void)xlioncore::physics::DriveHinge(getGameMgr(), xecs::component::entity{ H.m_Thing }, std::copysign(std::min({ 0.8f * std::sqrt(Sc) / r, 3.0f * Far + 0.1f * Done, (0.05f + 3.0f * U.m_T) / r }) * std::clamp(1.0f - (X.m_Way - 0.15f * Sc) / (0.35f * Sc), 0.0f, 1.0f), Left), 200.0f * Sc * Sc * Sc * r);
             }
             else if (U.m_Phase == use_now::ON && (H.m_Kind == handle_kind::PRESS ? U.m_T > 0.15f : U.m_T > 0.3f && pLoco->m_Action.empty())) Stop("lets go", X.m_Way);
         }
@@ -1523,8 +1735,8 @@ namespace xlionrender
                         std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
                 }
                 if (pLoco->m_Action.empty()) { A.m_TravArm = 0; A.m_PairAsk.clear(); }
-                if (bPlayAct && (A.m_ActWaitName == "Use" || A.m_ActWaitName.starts_with("Use ") || (A.m_ActWaitName == "Traverse" && pT && HandleFor(Ent.m_Value, {}, A.m_LastWorld, std::atan2((pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_X, (pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_Z), 1.5f * pT->m_Scale.m_X))))
-                { m_Uses[Ent.m_Value].m_Ask = A.m_ActWaitName == "Traverse" ? std::string("Use") : A.m_ActWaitName; bPlayAct = false; }       // (a handle: Use, below. The player's one Action button uses what is at hand, and climbs where there is nothing)
+                if (bPlayAct && (A.m_ActWaitName == "Use" || A.m_ActWaitName.starts_with("Use ") || A.m_ActWaitName == "Put" || A.m_ActWaitName.starts_with("Put ") || A.m_ActWaitName == "Drop" || (A.m_ActWaitName == "Traverse" && m_Carry.contains(Ent.m_Value)) || (A.m_ActWaitName == "Traverse" && pT && HandleFor(Ent.m_Value, {}, A.m_LastWorld, std::atan2((pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_X, (pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_Z), 1.5f * pT->m_Scale.m_X))))
+                { m_Uses[Ent.m_Value].m_Ask = A.m_ActWaitName == "Traverse" ? std::string("Act") : A.m_ActWaitName; bPlayAct = false; }       // (a handle: Use, below. The player's one Action button uses what is at hand, and climbs where there is nothing)
                 if (bPlayAct && A.m_ActWaitName == "Traverse") { A.m_TravArm = 1e9f; bPlayAct = false; }      // (not a clip: the world says which. Armed while it stays asked)
                 if (bPlayAct && A.m_ActWaitName.starts_with("Pair:")) { A.m_PairAsk = A.m_ActWaitName.substr(5); A.m_PairNear = 1e9f; A.m_bPairSaid = false; bPlayAct = false; }      // (Pair: with whom, in which part, from which frame. Armed while it stays asked: it begins where they stand right)
                 if (bPlayAct && A.m_ActWaitName == "Strike") { A.m_bStrikeAsk = true; bPlayAct = false; }             // (Fight: whom, with what and how)
@@ -2962,6 +3174,8 @@ namespace xlionrender
                     const int Side = (I.m_A == Me || (Up && I.m_A == Up)) ? 0 : (I.m_B == Me || (Up && I.m_B == Up)) ? 1 : -1; if (Side < 0) continue;
                     const float Mt = Side == 0 ? I.m_MassB : I.m_MassA; if (Mt <= 0) continue;
                     if (const auto It = m_Folk.find(Side == 0 ? I.m_B : I.m_A); It != m_Folk.end() && !It->second.m_bDown) continue;
+                    if (const auto It = pAS->m_Handled.find(Me); It != pAS->m_Handled.end() && It->second.first == (Side == 0 ? I.m_B : I.m_A) && Now < It->second.second) continue;      // (its own door, its own bucket)
+                    if (pAS->Shut(Side == 0 ? I.m_B : I.m_A, 4)) continue;      // (a door that is shut stands as a wall does: who brushed it with an elbow was thrown)
                     const float Dv = I.m_Speed * Mt / (Own + Mt); if (Dv <= Most) continue;
                     Most = Dv; Point = I.m_Point; Impulse = I.m_Normal * ((Side == 0 ? -1.0f : 1.0f) * Dv * Own); Pushed = Impulse;
                     std::printf("[Yield] entity 0x%llX: thrown by a hit of 0x%llX on 0x%llX at %.2f m/s (masses %.1f / %.1f kg): %.2f m/s, hips up %.2f\n", (unsigned long long)Me, (unsigned long long)I.m_A, (unsigned long long)I.m_B, I.m_Speed, I.m_MassA, I.m_MassB, Dv, A.m_HipsUp); std::fflush(stdout);
@@ -3835,6 +4049,7 @@ namespace xlionrender
         {
             xecs::query::instance Q; Q.m_Must.AddFromComponents<socket, xecs::component::parent>(); float Kg = 0;
             Foreach(Search(Q), [&](const socket& S, const xecs::component::parent& Par) noexcept { if (Par.m_Value.m_Value == Ent.m_Value && S.m_iBone >= 0) Kg += std::max(0.0f, S.m_Weight); });
+            if (const auto* pAS = findSystem<animation_system>()) if (const auto It = pAS->m_Carry.find(Ent.m_Value); It != pAS->m_Carry.end()) Kg += It->second.m_Kg;
             return Kg;
         }
 

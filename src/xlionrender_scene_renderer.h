@@ -709,7 +709,13 @@ namespace xlionrender
             // (a hand that uses a thing: the phase (1 goes, 2 on it, 3 back), which hand, how far it has come 0..1, short by (mm), and where its point is from the place, mm - measured on the pose drawn)
             if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_ReachOut.m_Hand >= 0)
             {
-                const auto& O = Ti->second.m_ReachOut; const auto Ri = Src.m_Reaches.find(Entity); std::fprintf(&F, ",\"use\":[%d,%d,%.3f,%.1f,%.1f]", int(O.m_Phase), O.m_Hand, O.m_W, O.m_Miss * 1000, Ri == Src.m_Reaches.end() ? -1.0f : (L2W * O.m_Point - Ri->second.m_At.m_At).Length() * 1000);
+                const auto& O = Ti->second.m_ReachOut; const auto Ri = Src.m_Reaches.find(Entity); std::fprintf(&F, ",\"use\":[%d,%d,%.3f,%.1f,%.1f]", int(O.m_Phase), O.m_Hand, O.m_W, O.m_Miss * 1000, Ri == Src.m_Reaches.end() || O.m_Bone < 0 || O.m_Bone >= int(m_PoseWorlds.size()) ? -1.0f : (L2W * (m_PoseWorlds[std::size_t(O.m_Bone)].ExtractPosition() + m_PoseWorlds[std::size_t(O.m_Bone)].ExtractRotation().NormalizeSafeCopy() * O.m_Grasp) - Ri->second.m_At.m_At).Length() * 1000);
+            }
+            // (a hand that carries something: as above, and then where the thing is and how it is turned)
+            if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_HoldOut.m_Hand >= 0)
+            {
+                const auto& O = Ti->second.m_HoldOut; const auto Hi = Src.m_Holds.find(Entity); const auto P = Hi == Src.m_Holds.end() ? xmath::fvec3(0, 0, 0) : Hi->second.m_ThingP; const auto Q = Hi == Src.m_Holds.end() ? xmath::fquat(0, 0, 0, 0) : Hi->second.m_ThingQ;
+                std::fprintf(&F, ",\"hold\":[%d,%d,%.3f,%.1f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]", int(O.m_Phase), O.m_Hand, O.m_W, O.m_Miss * 1000, P.m_X, P.m_Y, P.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W);
             }
             // (per wrist: the degrees the skin there is wrung by - the hand against the last bone before it - and those the forearm is turned about itself; the positions do not show a twist)
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !SI->second.m_Wrists.empty() && m_PoseWorlds.size() == SI->second.m_Parent.size())
