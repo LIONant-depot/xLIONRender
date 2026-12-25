@@ -22,6 +22,10 @@ namespace xlionrender
 #endif
     }
 
+    // The feet of a character under a capsule are fitted to the ground it stands on (XLION_ANIM_GROUND=0: as it was until 2026-12-25, not at all, for comparison)
+    inline bool GroundsChildren() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_GROUND"); return !(e && *e == '0'); }(); return s_On; }
+    // An animal's tail swings by itself (XLION_ANIM_TAIL=0: only what Springs/From names, for comparison)
+    inline bool TailSwings() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TAIL"); return !(e && *e == '0'); }(); return s_On; }
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)
     inline bool BackFollows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_BACKFOLLOW"); return !(e && *e == '0'); }(); return s_On; }
 

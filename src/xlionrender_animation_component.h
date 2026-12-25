@@ -72,6 +72,7 @@ namespace xlionrender
         xmath::fvec3        m_WarpClipDir{0, 0, 0}; //   (runtime: the clip's own travel line, eased as the angle is; not saved)
         float               m_WarpAngleEased = 0, m_WarpStrideEased = 1, m_WarpBody = 0; bool m_bWarpEased = false;     // (the warp eased toward what is asked: no snap at a jump)
         float               m_WarpBack = 0, m_WarpLead = 0, m_WarpCurve = 0, m_WarpFront = 0;    // (runtime: how far the front of a level back is turned past its hips, the part of it that lasts, how tight it turns, and the way the body goes in the world; radians)
+        float               m_WarpAside = 0;        // (runtime: 1, pushed: a level back's legs step to that side, the body faces as it did)
         bool                m_bMatching = false;    // K4: motion matching picks the clip and time from the package's clips by Move (a database built once per package)
         bool                m_bFaceMove = false;    // with MotionMatching: the character turns to face where it moves (the turn clips are chosen); off: it keeps its facing, the legs warp toward the move
         bool                m_bMoveInWorld = false; // Move is a world direction (not the entity's frame): "go there" stays there while the character turns
@@ -238,7 +239,7 @@ namespace xlionrender
         xmath::fvec3        m_DistTarget  {0, 0, 0};  // world
         float               m_DistLogAt   = -1;       // (runtime: the clip time of the last [AnimDistance] line)
         // N1 (superset): a spring chain - secondary motion (a ponytail, a tail, the upper body's sway)
-        std::string         m_SpringFrom;             // the chain's first bone (it and its first-child descendants); empty: off
+        std::string         m_SpringFrom;             // the chain's first bone (it and its first-child descendants); empty: the tail an animal's skeleton has (skeleton_data::m_Tail)
         float               m_SpringHz = 2.0f, m_SpringDamping = 0.5f, m_SpringWeight = 1.0f, m_SpringMaxAngle = 35.0f, m_SpringDroop = 0.0f;
         // N2 (superset: KINEMATION's lean, Unreal's lean from acceleration): the upper body leans into the body's acceleration, atan(a/g) x Amount
         float               m_LeanAmount = 0.0f, m_LeanMaxAngle = 20.0f, m_LeanSmooth = 0.2f;
@@ -393,7 +394,7 @@ namespace xlionrender
         , obj_member<"LookAtWeight", &animation::m_LookAtWeight, member_help<"How much the head turns toward LookAt: 0 off (eases back to the clip's own head), 1 full">>
         , obj_member<"FootIK",    &animation::m_bFootIK, member_help<"While the game runs the feet stand on the physics ground under them (stairs, slopes, kerbs): a ray down at each foot, each foot up or down by its ground, the hips follow the lowest, planted feet tilt to the slope. Off: the clip's flat floor">>
         , obj_scope<"Springs"
-            , obj_member<"From", &animation::m_SpringFrom, member_help<"The first bone of a chain that lags behind the body's motion and swings back (it and its first-child descendants: a ponytail, a tail). Empty: off">>
+            , obj_member<"From", &animation::m_SpringFrom, member_help<"The first bone of a chain that lags behind the body's motion and swings back (it and its first-child descendants: a ponytail, a tail). Empty: an animal's own tail, found from its skeleton; nothing on a person. Weight 0: off">>
             , obj_member<"Hz", &animation::m_SpringHz, member_help<"How stiff: the spring's frequency">>
             , obj_member<"Damping", &animation::m_SpringDamping, member_help<"1: no overshoot; lower: it swings">>
             , obj_member<"Weight", &animation::m_SpringWeight>
