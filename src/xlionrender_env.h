@@ -29,6 +29,8 @@ namespace xlionrender
     inline bool TurnsByLength() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TURNRATE"); return !(e && *e == '0'); }(); return s_On; }
     // An animal's tail swings by itself (XLION_ANIM_TAIL=0: only what Springs/From names, for comparison)
     inline bool TailSwings() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TAIL"); return !(e && *e == '0'); }(); return s_On; }
+    // The forearm takes the twist of the hand (XLION_ANIM_WRIST=0: the wrist alone has it, as it was until 2026-12-25, for comparison)
+    inline float WristAmount() noexcept { static const float s_Amount = [] { const char* e = Env("XLION_ANIM_WRIST"); return e ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 1.0f; }(); return s_Amount; }
     // A level back moves with the steps, as a dog's does (XLION_ANIM_LIVEBACK=0: the clip's own back, as it was until 2026-12-25, for comparison; 1.5: half as much again, to try)
     inline float LiveBackAmount() noexcept { static const float s_Amount = [] { const char* e = Env("XLION_ANIM_LIVEBACK"); return e ? std::clamp(float(std::atof(e)), 0.0f, 3.0f) : 1.0f; }(); return s_Amount; }
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)

@@ -706,6 +706,17 @@ namespace xlionrender
                 const auto H = (L2W.ExtractRotation().NormalizeSafeCopy() * (m_PoseWorlds[std::size_t(C.m_Head)].ExtractRotation().NormalizeSafeCopy() * C.m_HeadRestInv)) * C.m_Forward;
                 std::fprintf(&F, ",\"look\":[%.4f,%.4f,%.4f]", H.m_X, H.m_Y, H.m_Z);
             }
+            // (per wrist: the degrees the skin there is wrung by - the hand against the last bone before it - and those the forearm is turned about itself; the positions do not show a twist)
+            if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !SI->second.m_Wrists.empty() && m_PoseWorlds.size() == SI->second.m_Parent.size())
+            {
+                const auto& SD = SI->second; const auto Rot = [&](int b) { return m_PoseWorlds[std::size_t(b)].ExtractRotation().NormalizeSafeCopy(); }; std::fprintf(&F, ",\"wrist\":[");
+                for (std::size_t i = 0; i < SD.m_Wrists.size(); ++i)
+                {
+                    const auto& W = SD.m_Wrists[i]; const std::size_t f = std::size_t(W.m_Forearm); const int p = SD.m_Parent[f];
+                    std::fprintf(&F, i ? ",[%.1f,%.1f]" : "[%.1f,%.1f]", xanimation::WristTwistLeft(SD.view(), W, SD.m_Rest, Rot) * 57.29578f, p < 0 ? 0.0f : xanimation::TwistFrom(Rot(p).ConjugateCopy() * Rot(W.m_Forearm), SD.m_Rest.m_Rotation[f], SD.m_Rest.m_Rotation[f] * W.m_Axis) * 57.29578f);
+                }
+                std::fprintf(&F, "]");
+            }
             // (per leg: whether the clip's own Footstep/Contact events say that foot is down now - the ground truth a slide metric needs; a
             // height test also counts a run's swing skimming the ground)
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !A.m_Package.empty())

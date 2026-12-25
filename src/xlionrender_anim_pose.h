@@ -593,6 +593,7 @@ namespace xlionrender
             else if (m_pSpringAnim && pL2W && m_pSpringAnim->m_Fight == animation::fight::STRIKE && m_pSpringAnim->m_FightWith) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
+            if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
         }
 
