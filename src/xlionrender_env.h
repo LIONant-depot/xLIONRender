@@ -35,6 +35,10 @@ namespace xlionrender
     inline bool ReachShows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_REACH"); return !(e && *e == '0'); }(); return s_On; }
     // A level back moves with the steps, as a dog's does (XLION_ANIM_LIVEBACK=0: the clip's own back, as it was until 2026-12-25, for comparison; 1.5: half as much again, to try)
     inline float LiveBackAmount() noexcept { static const float s_Amount = [] { const char* e = Env("XLION_ANIM_LIVEBACK"); return e ? std::clamp(float(std::atof(e)), 0.0f, 3.0f) : 1.0f; }(); return s_Amount; }
+    // An animal's tail is towed by its hips in a turn, bone after bone (diag, XLION_ANIM_TAILTOW=0: it turns with them like a stick, for comparison)
+    inline bool TailTows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TAILTOW"); return !(e && *e == '0'); }(); return s_On; }
+    // How far a level back bends in a turn, degrees, stopping softly there (diag, XLION_ANIM_BACKMOST=0: 30, a hard stop, as before 2026-12-26)
+    inline float BackMost() noexcept { static const float s_Most = [] { const char* e = Env("XLION_ANIM_BACKMOST"); return e ? float(std::atof(e)) : 45.0f; }(); return s_Most * 0.017453293f; }
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)
     inline bool BackFollows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_BACKFOLLOW"); return !(e && *e == '0'); }(); return s_On; }
 

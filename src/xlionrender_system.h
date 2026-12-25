@@ -2094,7 +2094,7 @@ namespace xlionrender
                     const float Most = 3.0f * pGame->m_Time.m_DeltaTime / std::max(1e-3f, std::fabs(A.m_WarpAngleEased)); A.m_WarpAside += std::clamp(((bAside ? 1.0f : 0.0f) - A.m_WarpAside) * (1 - std::exp(-pGame->m_Time.m_DeltaTime / (bAside ? 0.02f : 0.15f))), -Most, Most);
                     const float Front = Body + Wp.m_Angle * (1 - A.m_WarpAside), Level = pBody && pT && xlionrender::BackFollows() ? pBody->m_Warp.m_Level * pT->m_Scale.m_X : 0.0f, Dt = pGame->m_Time.m_DeltaTime;
                     const float Went = bWas ? std::remainder(Front - A.m_WarpFront, 6.2831853f) : 0.0f, Way = std::max(ClipSpeed * Wp.m_Stride * Wp.m_Rate, Level) * Dt; A.m_WarpFront = Front;
-                    A.m_WarpBack = xanimation::FollowBack(A.m_WarpBack, Went, Way, Level); A.m_WarpLead = xanimation::LeadBack(A.m_WarpLead, A.m_WarpCurve, A.m_WarpBack, Went, Way, Level, Dt);
+                    A.m_WarpBack = xanimation::FollowBack(A.m_WarpBack, Went, Way, Level, xlionrender::BackMost() > 0 ? xlionrender::BackMost() : 0.52f, xlionrender::BackMost() > 0); A.m_WarpLead = xanimation::LeadBack(A.m_WarpLead, A.m_WarpCurve, A.m_WarpBack, Went, Way, Level, Dt);
                 }
                 // (the line the feet are stretched along, for the pose: the clip's own travel eased like the angle, held while the clip has none. It
                 // snapped with the clip, and to straight ahead the frame the ask reached zero: a planted-looking foot jumped 7-9 cm, SmokeTests PlayTest1

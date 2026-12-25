@@ -389,6 +389,7 @@ namespace xlionrender
                                 }
                                 // (an animal's back goes with its steps, before the warp: it reads the legs as the clip and the blend have them. An action has its own back)
                                 { xanimation::live_back_params Lb; Lb.m_Amount = xlionrender::LiveBackAmount() * (1 - Wp.m_Whole); xanimation::LiveBack(S.view(), S.m_Warp, m_AnimPose, Lb, Entity ? &Tr.m_LiveBack : nullptr, Tr.m_PoseDt); }
+                                if (Entity && !S.m_Tail.empty()) { auto& Tw = m_Tracks[Entity]; Tw.m_TowTurn = 0; if (Wp.active()) { xanimation::details::rigid_worlds Wt; xanimation::details::Worlds(S.view(), m_AnimPose, Wt); Tw.m_TowTurn = xanimation::details::HipsTurn(S.m_Warp, Wp, Wt); } }
                                 if (Wp.active()) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>());
                             }
                     break;
@@ -591,6 +592,7 @@ namespace xlionrender
                             if (m_pSpringAnim && pL2W && !m_pSpringAnim->m_TrailFrom.empty() && !m_pSpringAnim->m_TrailTo.empty()) ApplyTrail(Skel, S, Entity, *m_pSpringAnim, *pL2W);
                     break;
                 case fixup::SPRINGS:
+                            if (m_pSpringAnim && pL2W && !S.m_Tail.empty() && Entity && xlionrender::TailTows()) ApplyTow(S, Entity, *pL2W);
                             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_SpringWeight > 0 && (!m_pSpringAnim->m_SpringFrom.empty() || (!S.m_Tail.empty() && xlionrender::TailSwings()))) ApplySprings(Skel, S, Entity, *m_pSpringAnim, *pL2W);
                     break;
                 }
@@ -759,6 +761,18 @@ namespace xlionrender
 
         // N1 (superset: KINEMATION's sway, Unreal's Spring Bone / AnimDynamics): the Animation's spring chain - SpringFrom and its first-child
         // descendants lag behind the body's accelerations and swing back (motion/xanimation_springs.h). Last in the stack: it moves what was posed.
+        // An animal's tail behind its hips in a turn (xanimation::Tow), under the springs that swing it
+        void ApplyTow(const xanimation::skeleton_data& S, std::uint64_t Entity, const xmath::fmat4& L2W)
+        {
+            auto& Tr = m_Tracks[Entity]; const std::size_t n = std::min<std::size_t>(S.m_Tail.size(), 32); const float Sc = L2W.ExtractScale().m_X, Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
+            thread_local xanimation::details::rigid_worlds W; xanimation::details::Worlds(S.view(), m_AnimPose, W); const auto At = [&](std::size_t k) { return W.m_P[std::size_t(S.m_Tail[k])]; };
+            std::array<float, 32> Long{}, Bend{}; for (std::size_t k = 0; k < n; ++k) Long[k] = Sc * (k + 1 < n ? (At(k + 1) - At(k)).Length() : k > 0 ? (At(k) - At(k - 1)).Length() : 0.0f);
+            // (how far behind the body's own place it starts, eased: the hips sway with every step, and that is the clip's)
+            const xmath::fvec3 To(std::sin(Tr.m_TowTurn), 0, std::cos(Tr.m_TowTurn)); const float Far = At(0).Dot(To); if (!Tr.m_Tow.m_bInit) Tr.m_TowFar = Far; Tr.m_TowFar += (Far - Tr.m_TowFar) * (1 - std::exp(-Dt / 0.3f));
+            const auto Fw = L2W.ExtractRotation().NormalizeSafeCopy() * To; xanimation::Tow(Tr.m_Tow, L2W * (To * Tr.m_TowFar), std::atan2(Fw.m_X, Fw.m_Z), std::span<const float>(Long.data(), n), Dt, std::span<float>(Bend.data(), n));
+            xanimation::BendChain(S.view(), std::span<const int>(S.m_Tail.data(), n), m_AnimPose, std::span<const float>(Bend.data(), n));
+        }
+
         // ponytail: one chain per character; a list of chains when a character needs hair and a tail at once
         const animation*                            m_pSpringAnim = nullptr;
         void ApplySprings(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W)
@@ -1147,6 +1161,8 @@ namespace xlionrender
             std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
             xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
+            xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
+            float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)
             std::string                             m_SpringFrom;
             std::vector<int>                        m_SpringChain;
             int                                     m_SpringTip = -1;
