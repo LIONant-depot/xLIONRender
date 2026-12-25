@@ -706,6 +706,11 @@ namespace xlionrender
                 const auto H = (L2W.ExtractRotation().NormalizeSafeCopy() * (m_PoseWorlds[std::size_t(C.m_Head)].ExtractRotation().NormalizeSafeCopy() * C.m_HeadRestInv)) * C.m_Forward;
                 std::fprintf(&F, ",\"look\":[%.4f,%.4f,%.4f]", H.m_X, H.m_Y, H.m_Z);
             }
+            // (a hand that uses a thing: the phase (1 goes, 2 on it, 3 back), which hand, how far it has come 0..1, short by (mm), and where its point is from the place, mm - measured on the pose drawn)
+            if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_ReachOut.m_Hand >= 0)
+            {
+                const auto& O = Ti->second.m_ReachOut; const auto Ri = Src.m_Reaches.find(Entity); std::fprintf(&F, ",\"use\":[%d,%d,%.3f,%.1f,%.1f]", int(O.m_Phase), O.m_Hand, O.m_W, O.m_Miss * 1000, Ri == Src.m_Reaches.end() ? -1.0f : (L2W * O.m_Point - Ri->second.m_At.m_At).Length() * 1000);
+            }
             // (per wrist: the degrees the skin there is wrung by - the hand against the last bone before it - and those the forearm is turned about itself; the positions do not show a twist)
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !SI->second.m_Wrists.empty() && m_PoseWorlds.size() == SI->second.m_Parent.size())
             {

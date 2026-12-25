@@ -599,6 +599,33 @@ namespace xlionrender
         )
     };
 
+    enum class handle_kind : std::uint8_t { PRESS, HOLD };
+    static constexpr auto handle_kind_v = std::array
+    { xproperty::settings::enum_item("PRESS", handle_kind::PRESS)
+    , xproperty::settings::enum_item("HOLD",  handle_kind::HOLD)
+    };
+
+    // A place a hand goes to: put this on an entity on (or as a child of) a button, a door, a lever. Where the entity is, the hand goes; its blue arrow (+Z) points out of the thing, toward the one who uses it;
+    // its green arrow (+Y) runs along the bar that is held. Any character that has a hand can use it (Locomotion.Action "Use", or the player's Action button near it): it walks up, chooses the hand, reaches, and lets go
+    struct handle
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "Handle" };
+
+        handle_kind                     m_Kind      = handle_kind::PRESS;
+        std::string                     m_Name;                         // asked by it: Action "Use Lever". Empty: the nearest one is used
+        bool                            m_bOn       = false;            // (a hand is on it now; not saved)
+        int                             m_Count     = 0;                // (how many times a hand has come onto it since Play; not saved)
+        std::uint64_t                   m_By        = 0;                // (whose; not saved)
+
+        XPROPERTY_DEF
+        ( "Handle", handle
+        , obj_member<"Kind",  &handle::m_Kind, member_enum_span<handle_kind_v>, member_help<"PRESS: the index finger pushes it and leaves. HOLD: the hand closes round it and stays while it is asked to">>
+        , obj_member<"Name",  &handle::m_Name, member_help<"Optional. A character asked for it by name (Locomotion.Action \"Use Lever\") comes from anywhere; without a name the nearest handle is used">>
+        , obj_member<"On",    &handle::m_bOn, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"A hand is on it now">>
+        , obj_member<"Count", &handle::m_Count, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"How many times a hand has come onto it since the game started">>
+        )
+    };
+
     inline xmath::fquat SocketTurn( const socket& S ) noexcept      // (about X, then Y, then Z)
     {
         auto Axis = [](float x, float y, float z, float Deg) { const float h = 0.5f * Deg * 0.017453293f, s = std::sin(h); return xmath::fquat(x * s, y * s, z * s, std::cos(h)); };
@@ -1008,6 +1035,7 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(animation,   "Rendering", 59)
     XSCRIPT_REGISTER_COMPONENT(ragdoll,     "Rendering", 62)
     XSCRIPT_REGISTER_COMPONENT(socket,      "Rendering", 63)
+    XSCRIPT_REGISTER_COMPONENT(handle,      "Rendering", 64)
     XSCRIPT_REGISTER_COMPONENT(reflection_probe_component, "Rendering", 60)
     XSCRIPT_REGISTER_COMPONENT(mesh_material, "Deprecated", 57)     // (old files: the editor moves it into the Mesh, UpgradeOldMaterials; not offered to add)
 }

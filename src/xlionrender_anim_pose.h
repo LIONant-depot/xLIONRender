@@ -528,6 +528,7 @@ namespace xlionrender
                             {
                                 auto& Tr = m_Tracks[Entity];
                                 const bool bAhead = LookAtWeight <= 0 && Tr.m_HipsUp > 0.8f && m_pSpringAnim && m_pSpringAnim->m_bLookAhead && m_pSpringAnim->m_Fight == animation::fight::NONE && !m_pSpringAnim->m_bPair && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead);     // (look first: the intent's yaw. On his feet: on hands and knees the turned chest took a hand off the floor)
+                                if (!bAhead) Tr.m_bAheadBody = false;        // (what the body turned while the head looked at something is not taken off it after: the head jumped by as much, 2026-12-25)
                                 if (LookAtWeight > 0 || Tr.m_Look.m_W > 0 || bAhead)
                                 {
                                     const auto Now = std::chrono::steady_clock::now();
@@ -552,7 +553,7 @@ namespace xlionrender
                                     if (bAhead)
                                     {   // (quick: the head is there in ~0.1 s; weight 0 when there is nothing to look at - the clip's own head comes back)
                                         xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f;
-                                        const float Yw = m_pSpringAnim->m_AheadYaw;
+                                        const float Yw = m_pSpringAnim->m_AheadYaw; Tr.m_LookCalm = std::max(0.0f, Tr.m_LookCalm - Dt); if (Tr.m_LookCalm > 0 && std::fabs(Yw) <= 0.05f) Lp.m_EaseTime = 0.15f;      // (back from what it looked at, with nowhere to go: no hurry)
                                         {   // (the head eased in the WORLD: as the body turns under it, its angle off the body is taken back by as much - eased
                                             // off the body, it lagged the body's turn and looked ~10 deg past the new direction)
                                             const auto F = pL2W->ExtractRotation() * xmath::fvec3(0, 0, 1); const float By = std::atan2(F.m_X, F.m_Z);
@@ -561,7 +562,7 @@ namespace xlionrender
                                         }
                                         xanimation::LookAtAngles(S.view(), S.m_LookAt, m_AnimPose, Yw, 0.0f, std::fabs(Yw) > 0.05f ? 1.0f : 0.0f, Dt, Tr.m_Look, Lp);
                                     }
-                                    else if (m_pSpringAnim && m_pSpringAnim->m_bLookAngles)
+                                    else if (Tr.m_LookCalm = 0.8f; m_pSpringAnim && m_pSpringAnim->m_bLookAngles)
                                         xanimation::LookAtAngles(S.view(), *pChain, m_AnimPose, m_pSpringAnim->m_LookYaw * 0.017453293f, m_pSpringAnim->m_LookPitch * 0.017453293f, LookAtWeight, Dt, Tr.m_Look);
                                     else
                                         xanimation::LookAt(S.view(), *pChain, m_AnimPose, Inv * LookAt, LookAtWeight, Dt, Tr.m_Look);
@@ -591,6 +592,7 @@ namespace xlionrender
             }
             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_bTrav) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);      // (last: whatever moved the body, the hand stays on the edge)
             else if (m_pSpringAnim && pL2W && m_pSpringAnim->m_Fight == animation::fight::STRIKE && m_pSpringAnim->m_FightWith) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);
+            if (pL2W && S.m_Reach.valid() && !bDown) ReachOut(S, Entity, *pL2W);       // (a hand that uses a thing: on whatever the body does)
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
@@ -659,6 +661,19 @@ namespace xlionrender
         }
 
         // TRAVERSAL: the hands that lean on the edge stay where they lean (motion/xanimation_traversal.h); the retargeted clips let them creep 7-20 cm
+        // A hand that uses a thing (Handle): who asks and where it is now, world (the Animation system's; gone from here, the hand goes back by itself)
+        struct reach_ask { std::uint64_t m_For = 0; xanimation::reach_place m_At; };
+        std::unordered_map<std::uint64_t, reach_ask> m_Reaches;
+        void ReachOut(const xanimation::skeleton_data& S, std::uint64_t Entity, const xmath::fmat4& L2W)
+        {
+            const auto It = m_Reaches.find(Entity); auto& Tr = m_Tracks[Entity]; if (It == m_Reaches.end() && Tr.m_Reach.m_Phase == xanimation::reach_phase::NONE) { Tr.m_ReachOut = {}; return; }
+            const auto In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X); xanimation::reach_place G; std::uint64_t For = 0;
+            if (It != m_Reaches.end()) { For = It->second.m_For; G = It->second.m_At; G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; }
+            thread_local xanimation::pose Keep; if (!xlionrender::ReachShows()) Keep = m_AnimPose;
+            xanimation::reach_params Pm; Pm.m_Pace *= std::sqrt(Sc);        // (the arm is measured in the model's units: a body drawn twice the size takes its own time)
+            Tr.m_ReachOut = xanimation::Reach(S.view(), S.m_Reach, S.m_Warp, S.m_Rest, m_AnimPose, For, G, Tr.m_Reach, std::max(0.0f, std::min(m_GameDt, 0.1f)), Pm, Tr.m_ReachBusy); Tr.m_ReachOut.m_Miss *= Sc; if (!xlionrender::ReachShows()) m_AnimPose = Keep;
+        }
+
         void HoldHands(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, std::uint64_t Entity, const animation& A, const xmath::fmat4& L2W)
         {
             // (a blow: its fist goes to the one it hits - from where the pose has it, all of it at the hit, gone 0.15 s later)
@@ -1086,6 +1101,7 @@ namespace xlionrender
         {
             std::uint64_t                           m_Source = 0;
             const void*                             m_pSkel  = nullptr;
+            xanimation::reach_state                 m_Reach; xanimation::reach_result m_ReachOut; unsigned m_ReachBusy = 0;        // (a hand that uses a thing; busy: a bit per hand not to use)
             xanimation::pose                        m_Cur, m_Prev;
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;
@@ -1102,7 +1118,7 @@ namespace xlionrender
             std::chrono::steady_clock::time_point   m_LockT{};
             xanimation::look_at_state               m_Look;         // (LookAt: the aim's eased angles and weight)
             std::chrono::steady_clock::time_point   m_LookT{};
-            float                                   m_AheadBody = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
+            float                                   m_AheadBody = 0, m_LookCalm = 0; bool m_bAheadBody = false;    // (LookAhead: the body's yaw at the last pose, rad)
             float                                   m_ForceBlend = 0, m_StartDt = 0, m_LastDt = 0;    // (m_LastDt: how far apart the last two poses were shown; HandOver: the next transition's blend and its poses' spacing)
             float                                   m_MinBlend = 0;     // (LongerBlend: the next transition's blend at least this - an action far from the pose it leaves)
             std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
