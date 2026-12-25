@@ -383,6 +383,7 @@ namespace xlionrender
                                 // (through a transition's blend a planted foot is held farther: the blend moves the pose's foot between two clips while the body
                                 // goes on, and at the usual 25 cm the lock let go mid-blend - SoccerAnim's feet slid ~125 cm/s around matching jumps)
                                 xanimation::foot_lock_params LockPm; { static const float s_Long = [] { const char* e = xlionrender::Env("XLION_LEG_LETGO"); return e && *e ? float(std::atof(e)) : 0.95f; }(); LockPm.m_LetLong = s_Long; }
+                                { static const bool s_Ball = [] { const char* e = xlionrender::Env("XLION_BALL_HOLD"); return !(e && *e == '0'); }(); LockPm.m_bBallHold = s_Ball; }
                                 if (Tr.m_In.m_bActive || !Tr.m_Fade.empty()) LockPm.m_MaxPull = 0.6f;
                                 // (a foot that still moves as the clip puts it down slides to a stand over at most this far, and is caught only once it is slow enough for that)
                                 { static const float s_Brake = [] { const char* e = xlionrender::Env("XLION_ANIM_BRAKE"); return e && *e ? float(std::atof(e)) : 0.05f; }(); LockPm.m_BrakeDist = s_Brake; LockPm.m_BrakeHalf = 0.03f; }
