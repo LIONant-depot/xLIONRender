@@ -388,7 +388,7 @@ namespace xlionrender
                                     }
                                 }
                                 // (an animal's back goes with its steps, before the warp: it reads the legs as the clip and the blend have them. An action has its own back)
-                                { xanimation::live_back_params Lb; Lb.m_Amount = xlionrender::LiveBackAmount() * (1 - Wp.m_Whole); xanimation::LiveBack(S.view(), S.m_Warp, m_AnimPose, Lb, Entity ? &Tr.m_LiveBack : nullptr, Tr.m_PoseDt); }
+                                { xanimation::live_back_params Lb; Lb.m_Amount = xlionrender::LiveBackAmount() * (1 - Wp.m_Whole); Lb.m_Sway = xlionrender::Sway() > 0 ? xlionrender::Sway() : xanimation::SwayOf(S.m_Warp); xanimation::LiveBack(S.view(), S.m_Warp, m_AnimPose, Lb, Entity ? &Tr.m_LiveBack : nullptr, Tr.m_PoseDt); }
                                 if (Entity && !S.m_Tail.empty()) { auto& Tw = m_Tracks[Entity]; Tw.m_TowTurn = 0; if (Wp.active()) { xanimation::details::rigid_worlds Wt; xanimation::details::Worlds(S.view(), m_AnimPose, Wt); Tw.m_TowTurn = xanimation::details::HipsTurn(S.m_Warp, Wp, Wt); } }
                                 // (in a turn each foot of an animal steps the way its own place goes. An action has its own steps)
                                 const xanimation::turn_steps* pTurn = nullptr;
@@ -779,7 +779,15 @@ namespace xlionrender
             // (how far behind the body's own place it starts, eased: the hips sway with every step, and that is the clip's)
             const xmath::fvec3 To(std::sin(Tr.m_TowTurn), 0, std::cos(Tr.m_TowTurn)); const float Far = At(0).Dot(To); if (!Tr.m_Tow.m_bInit) Tr.m_TowFar = Far; Tr.m_TowFar += (Far - Tr.m_TowFar) * (1 - std::exp(-Dt / 0.3f));
             const auto Fw = L2W.ExtractRotation().NormalizeSafeCopy() * To; xanimation::Tow(Tr.m_Tow, L2W * (To * Tr.m_TowFar), std::atan2(Fw.m_X, Fw.m_Z), std::span<const float>(Long.data(), n), Dt, std::span<float>(Bend.data(), n));
-            xanimation::BendChain(S.view(), std::span<const int>(S.m_Tail.data(), n), m_AnimPose, std::span<const float>(Bend.data(), n));
+            const std::span<const int> Tail(S.m_Tail.data(), n); std::array<float, 32> Lift{};
+            if (xlionrender::TailWaves())
+            {   // (a longer tail is slower, as every body: by the root of its length. A fox's of 1.34 m, a quarter of a second)
+                float All = 0; for (std::size_t k = 0; k < n; ++k) All += Long[k];
+                const float Later = 0.216f * std::sqrt(std::max(All, 0.0f)); const auto Own = xanimation::ChainWag(S.view(), S.m_Rest, m_AnimPose, Tail); const auto& Now = Tr.m_LiveBack.m_Now; const std::span<const float> Lg(Long.data(), n);
+                xanimation::WaveDown(Tr.m_Tow.m_Aside, Now.m_Side, Own.m_X, Later, Lg, Dt, std::span<float>(Bend.data(), n));
+                xanimation::WaveDown(Tr.m_Tow.m_Up, Now.m_Tip, Own.m_Y, 0.5f * Later, Lg, Dt, std::span<float>(Lift.data(), n));      // (up and down goes twice a stride, and a wolf's tail is as many degrees behind there)
+            }
+            xanimation::BendChain(S.view(), Tail, m_AnimPose, std::span<const float>(Bend.data(), n), std::span<const float>(Lift.data(), n), xmath::fvec3(To.m_Z, 0, -To.m_X));
         }
 
         // ponytail: one chain per character; a list of chains when a character needs hair and a tail at once
