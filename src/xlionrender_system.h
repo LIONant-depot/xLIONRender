@@ -2307,6 +2307,7 @@ namespace xlionrender
                 const float Long = pBody && A.m_bLeading && xlionrender::TurnsByLength() ? pBody->m_Warp.carries() * pT->m_Scale.m_X : 0.0f, Side = !A.m_FacePlan.m_bFaceIsTravel ? 0.0f : !(Long > 0) ? SideOf(A) : std::fabs(A.m_AheadYaw) > 0.0175f ? A.m_AheadYaw : A.m_WarpBack;
                 const float Err = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), Side); float Max = 3.14159265f * pGame->m_Time.m_DeltaTime;
                 if (Long > 0) { const auto It = m_Match.find(pPkg); const float Walk = It != m_Match.end() ? It->second.m_Map.gait(0) * pT->m_Scale.m_X : 0.0f; Max = xanimation::TurnsAt(Long, std::max(Walk, A.m_FacePlan.m_Intent.Length() * (pLoco ? std::max(0.0f, pLoco->m_ActionSpeed) : 1.0f)), A.m_LeadVel.Length()) * pGame->m_Time.m_DeltaTime; }
+                float Wait = 1;      // (the share of its turn it may do while the head has to lead)
                 static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAheadTurn)
                 {   // look first: the body starts turning once the head has had LookLead to lead, then its rate eases in over TurnEase (the head's
@@ -2318,16 +2319,23 @@ namespace xlionrender
                     if (std::fabs(Err) > 0.1745f) A.m_AheadT += Dt; else { A.m_AheadT = 0; A.m_TurnRamp = 1; }
                     if (A.m_AheadT > 0 && A.m_AheadT <= Dt * 1.5f) A.m_TurnRamp = 0;                   // (a new gap: the body waits for the head)
                     if (A.m_AheadT > LookLead) A.m_TurnRamp = std::min(1.0f, A.m_TurnRamp + Dt / TurnEase);
-                    Max *= A.m_TurnRamp * A.m_TurnRamp * (3 - 2 * A.m_TurnRamp);
+                    Wait = A.m_TurnRamp * A.m_TurnRamp * (3 - 2 * A.m_TurnRamp);
                 }
-                if (A.m_bLeadHold) Max = 0;                         // (LookLead: the body waits for the head)
+                if (A.m_bLeadHold) Wait = 0; if (A.m_bDown) Max = 0;                        // (LookLead: the body waits for the head)
                 // (it goes with the way asked as that turns, and closes what is between them softly: at once, a turning start that ended 4 degrees past the travel was put back in one frame,
                 // legs and all, and every turn stopped dead from 270 degrees a second)
                 const float To = std::atan2(A.m_Face.m_X, A.m_Face.m_Z), With = A.m_FaceToT > 0 ? std::remainder(To - A.m_FaceTo, 6.2831853f) : 0.0f, w = std::fabs(With) < 0.1f ? With : 0.0f; A.m_FaceTo = To; A.m_FaceToT = 2;
-                const float Turn = std::clamp(w + (Err - w) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.05f)), -Max, Max);
+                const float Full = std::clamp(w + (Err - w) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.05f)), -Max, Max);
+                // (its speed of turning carries over from the clip that turned him, and changes no faster than his turning clips set off: TurnOn. Not in a frame in which something else turns him. XLION_ANIM_TURNON=0, diag: from one speed to another at once)
+                static const bool s_bTurnOn = [] { const char* e = xlionrender::Env("XLION_ANIM_TURNON"); return !(e && *e == '0'); }();
+                const auto Tw = m_Poser.m_Tracks.find(Ent.m_Value); const auto Mm = m_Match.find(pPkg); const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1);
+                const bool bAlone = Tw != m_Poser.m_Tracks.end() && std::fabs(std::remainder(std::atan2(Fw.m_X, Fw.m_Z) - Tw->second.m_YawWas, 6.2831853f)) < 1e-3f;
+                const float Turn = s_bTurnOn && bAlone ? xanimation::TurnOn(Full, Max * Wait, Tw->second.m_TurnWas, Mm != m_Match.end() ? Mm->second.m_Map.m_TurnGain : 40.0f, pGame->m_Time.m_DeltaTime) : std::clamp(Full, -Max * Wait, Max * Wait);
                 if (std::abs(Turn) > 1e-5f) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();
             }
             A.m_FaceToT = std::max(0, A.m_FaceToT - 1);
+            if (const float Dt = pGame->m_Time.m_DeltaTime; pT && Dt > 0) if (const auto Tw = m_Poser.m_Tracks.find(Ent.m_Value); Tw != m_Poser.m_Tracks.end())      // (how fast he turned, whatever turned him; put somewhere: not at all)
+            { const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); const float Y = std::atan2(Fw.m_X, Fw.m_Z), d = std::remainder(Y - Tw->second.m_YawWas, 6.2831853f); Tw->second.m_TurnWas = std::fabs(d) < 0.35f ? d / Dt : 0.0f; Tw->second.m_YawWas = Y; }
             A.m_bLow = pLoco && pLoco->m_bLow;
             if (A.m_bMatching && pT && pSkin && !A.m_bOneShot) Match(A, *pSkin, *pPkg, pT, Ent, pParent, A.m_FacePlan.m_bFaceIsTravel);     // (an action requested as a one-shot plays out; matching resumes after)
             if (pLoco && pT && A.m_bMatching) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && !It->second.m_Map.m_Gaits.empty()) { const float Sc = std::max(1e-6f, pT->m_Scale.m_X); const auto& Fa = pLoco->m_Face; const auto& Mo = pLoco->m_Move; const float To = (Fa.m_X != 0 || Fa.m_Z != 0) && (Mo.m_X != 0 || Mo.m_Z != 0) ? std::atan2(Mo.m_X, Mo.m_Z) - std::atan2(Fa.m_X, Fa.m_Z) : 0.0f; const auto& Ws = It->second.m_Ways;      // (facing one way, back and aside go slower than ahead)
