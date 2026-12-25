@@ -716,9 +716,12 @@ namespace xlionrender
                     const auto Ev = pPkg->getClipEvents(A.m_Clip);
                     for (std::size_t l = 0; l < SI->second.m_Warp.m_Legs.size(); ++l)
                     {
+                        // (played mirrored, the events of the other side's foot are this one's, as the foot lock reads them)
+                        const auto& Mir = SI->second.m_Mirror.m_Bones; const int iLeg = SI->second.m_Warp.m_Legs[l].m_Foot;
+                        const int iFoot = A.m_bMirror && iLeg >= 0 && std::size_t(iLeg) < Mir.size() && Mir[std::size_t(iLeg)].m_Src >= 0 ? int(Mir[std::size_t(iLeg)].m_Src) : iLeg;
                         bool bDown = false;
                         for (const auto& E : Ev)
-                            if (E.m_iBone == SI->second.m_Warp.m_Legs[l].m_Foot && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT)
+                            if (E.m_iBone == iFoot && (E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT)
                                 && A.m_Time >= E.m_Time && A.m_Time <= E.m_Time + E.m_Duration) bDown = true;
                         std::fprintf(&F, l ? ",%d" : "%d", int(bDown));
                     }
