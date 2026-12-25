@@ -597,8 +597,8 @@ namespace xlionrender
             }
             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_bTrav) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);      // (last: whatever moved the body, the hand stays on the edge)
             else if (m_pSpringAnim && pL2W && m_pSpringAnim->m_Fight == animation::fight::STRIKE && m_pSpringAnim->m_FightWith) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);
-            if (bDown) { auto& Tr = m_Tracks[Entity]; Tr.m_Reach = {}; Tr.m_Hold = {}; Tr.m_ReachOut = {}; Tr.m_HoldOut = {}; }      // (fallen: up again, its hand does not come from where it was)
-            if (pL2W && S.m_Reach.valid() && !bDown) ReachOut(S, Entity, *pL2W);       // (a hand that uses a thing: on whatever the body does)
+            if (bDown) { auto& Tr = m_Tracks[Entity]; Tr.m_Reach = {}; Tr.m_Hold = {}; Tr.m_ReachOut = {}; Tr.m_HoldOut = {}; Tr.m_Mouth = {}; }      // (fallen: up again, its hand does not come from where it was)
+            if (pL2W && (S.m_Reach.valid() || S.m_Mouth.valid()) && !bDown) ReachOut(S, Entity, *pL2W);       // (a hand or a mouth that uses a thing: on whatever the body does)
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
@@ -675,6 +675,13 @@ namespace xlionrender
         {
             auto& Tr = m_Tracks[Entity]; const auto In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
             thread_local xanimation::pose Keep; if (!xlionrender::ReachShows()) Keep = m_AnimPose;
+            const auto Mine = [&](xanimation::reach_place G) { G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; G.m_Grip /= Sc; if (G.m_Hand.Dot(G.m_Hand) > 0.5f) G.m_Hand = (In * G.m_Hand).NormalizeCopy(); return G; };
+            if (!S.m_Reach.valid())
+            {   // (an animal: one mouth, that goes to a place, or keeps shut round what it has while the clips move the head)
+                const auto Hi = m_Holds.find(Entity), Ri = m_Reaches.find(Entity); const bool bHas = Hi != m_Holds.end(), bPut = bHas && !Hi->second.m_bOwn; const auto* pAsk = bPut ? &Hi->second : !bHas && Ri != m_Reaches.end() ? &Ri->second : nullptr;
+                xanimation::mouth_params Pm; Pm.m_Pace *= std::sqrt(Sc); Pm.m_Habit = Tr.m_MouthHabit; auto Out = xanimation::ReachMouth(S.view(), S.m_Mouth, S.m_Warp, m_AnimPose, pAsk ? pAsk->m_For : 0, pAsk ? Mine(pAsk->m_At) : xanimation::reach_place{}, Tr.m_Mouth, std::max(0.0f, std::min(m_GameDt, 0.1f)), Pm, bHas ? Hi->second.m_At.m_Grip / (bPut ? Sc : 1.0f) : 0.0f);
+                Out.m_Miss *= Sc; Tr.m_HoldOut = bHas ? Out : xanimation::reach_result{}; Tr.m_ReachOut = bHas ? xanimation::reach_result{} : Out; if (!xlionrender::ReachShows()) m_AnimPose = Keep; return;
+            }
             const auto One = [&](const std::unordered_map<std::uint64_t, reach_ask>& Asks, xanimation::reach_state& St, xanimation::reach_result& Out, unsigned Busy)
             {
                 const auto It = Asks.find(Entity); if (It == Asks.end() && St.m_Phase == xanimation::reach_phase::NONE) { Out = {}; return; }
@@ -682,7 +689,7 @@ namespace xlionrender
                 if (It != Asks.end())
                 {
                     For = It->second.m_For; G = It->second.m_At; if (It->second.m_bOwn) Pm.m_Lean = 1.0f;       // (an arm that hangs with a bucket is straight: nothing to lean for)
-                    else { G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; G.m_Grip /= Sc; if (G.m_Hand.Dot(G.m_Hand) > 0.5f) G.m_Hand = (In * G.m_Hand).NormalizeCopy(); }
+                    else G = Mine(G);
                 }
                 Out = xanimation::Reach(S.view(), S.m_Reach, S.m_Warp, S.m_Rest, m_AnimPose, For, G, St, std::max(0.0f, std::min(m_GameDt, 0.1f)), Pm, Busy); Out.m_Miss *= Sc;
             };
@@ -1116,7 +1123,7 @@ namespace xlionrender
         {
             std::uint64_t                           m_Source = 0;
             const void*                             m_pSkel  = nullptr;
-            xanimation::reach_state                 m_Reach, m_Hold; xanimation::reach_result m_ReachOut, m_HoldOut; unsigned m_ReachBusy = 0;        // (a hand that uses a thing; busy: a bit per hand not to use)
+            xanimation::reach_state                 m_Reach, m_Hold; xanimation::reach_result m_ReachOut, m_HoldOut; unsigned m_ReachBusy = 0; xanimation::mouth_state m_Mouth; xanimation::mouth_habit m_MouthHabit;        // (a hand that uses a thing; busy: a bit per hand not to use)
             xanimation::pose                        m_Cur, m_Prev;
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;
