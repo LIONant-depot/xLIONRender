@@ -239,7 +239,7 @@ namespace xlionrender
                        , std::uint64_t Entity, std::vector<xmath::fmat4>& Out) noexcept
         {
             xanimation::warp_params Wp;          // K2: the Animation system's warping this frame
-            if (bClip) { Wp.m_Stride = pAnim->m_WarpStride; Wp.m_Angle = pAnim->m_WarpAngle; Wp.m_Dir = pAnim->m_WarpDir; }
+            if (bClip) { Wp.m_Stride = pAnim->m_WarpStride; Wp.m_Angle = pAnim->m_WarpAngle; Wp.m_Dir = pAnim->m_WarpDir; Wp.m_Back = pAnim->m_WarpBack; Wp.m_Lead = pAnim->m_WarpLead; Wp.m_bFollow = xlionrender::BackFollows(); }
             std::array<xanimation::ground_contact, 4> Ground; std::size_t nGround = 0;        // K3: the Animation system's casts this frame
             if (bClip && pAnim->m_bFootIK) for (; nGround < pAnim->m_nGround && nGround < Ground.size(); ++nGround)
                 Ground[nGround] = { pAnim->m_Ground[nGround].m_bHit, pAnim->m_Ground[nGround].m_Height, pAnim->m_Ground[nGround].m_Normal };
@@ -344,7 +344,7 @@ namespace xlionrender
                                 // (an action: a roll's legs were turned 22 degrees off its body, upside down, and stretched by a third. Eased by its own clock: the action is
                                 // flagged a frame before its clip plays, and the chest took 41 degrees in that frame, a hand 19 cm)
                                 { const bool bWhole = s_Whole && m_pSpringAnim && m_pSpringAnim->m_bOneShot && !m_pSpringAnim->m_bTip; const float St = Tr.m_PoseDt < 0 ? 1.0f : Tr.m_PoseDt / 0.3f; Tr.m_Whole = std::clamp(Tr.m_Whole + (bWhole ? St : -St), 0.0f, 1.0f); }
-                                if (const float w = FadeWeight(Tr.m_WarpAge, true); w < 1) { const auto& Wf = Tr.m_WarpFrom; if (!Wp.active()) Wp.m_Dir = Wf.m_Dir; Wp.m_Angle = Wf.m_Angle + (Wp.m_Angle - Wf.m_Angle) * w; Wp.m_Stride = Wf.m_Stride + (Wp.m_Stride - Wf.m_Stride) * w; }
+                                if (const float w = FadeWeight(Tr.m_WarpAge, true); w < 1) { const auto& Wf = Tr.m_WarpFrom; if (!Wp.active()) Wp.m_Dir = Wf.m_Dir; Wp.m_Angle = Wf.m_Angle + (Wp.m_Angle - Wf.m_Angle) * w; Wp.m_Stride = Wf.m_Stride + (Wp.m_Stride - Wf.m_Stride) * w; Wp.m_Back = Wf.m_Back + (Wp.m_Back - Wf.m_Back) * w; Wp.m_Lead = Wf.m_Lead + (Wp.m_Lead - Wf.m_Lead) * w; }
                                 Wp.m_Whole = Tr.m_Whole * Tr.m_Whole * (3 - 2 * Tr.m_Whole);
                                 Tr.m_WarpNow = Wp;
                                 // (which feet stand: by how high the clip has them over the floor, all of it gone at a fifth of the leg. At a twelfth the hips came up 4 cm in one frame)

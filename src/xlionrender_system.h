@@ -1404,12 +1404,13 @@ namespace xlionrender
             }
             if (A.m_nMix && A.m_MixLength > 1e-4f) A.m_Time = Before + (A.m_Time - Before) * (Length / A.m_MixLength);     // (a States blend space: Clip's clock at the blend's cycle)
             const xanimation::skeleton_data* pSD = nullptr;        // mirrored: the skeleton's mirror table (events' bones, root motion)
-            if (A.m_bMirror && pSkin && !pSkin->m_Geom.empty())
+            const xanimation::skeleton_data* pBody = nullptr;      // (mirrored or not: its legs and back)
+            if (pSkin && !pSkin->m_Geom.empty())
                 if (auto* pGeom = static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, pSkin->m_Geom.m_Instance.m_Value)))
-                    if (auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)); pSkel && pSkel->m_nMirror)
+                    if (auto* pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, pGeom->getSkeletonRef().m_Instance.m_Value)); pSkel)
                     {
                         auto& SD = m_Skeletons[pSkel]; if (SD.m_Parent.size() != pSkel->getBones().size()) SD = xanimation::MakeSkeleton(*pSkel);
-                        if (!SD.m_Mirror.empty()) pSD = &SD;
+                        pBody = &SD; if (A.m_bMirror && pSkel->m_nMirror && !SD.m_Mirror.empty()) pSD = &SD;
                     }
             if (pLoco)
             {
@@ -1742,7 +1743,7 @@ namespace xlionrender
             // (eased, not snapped: a matching jump changes the clip's travel and with it the angle - up to 90 deg in a frame swung the legs:
             // the AnimDemo pops, seen in the motion trace. The pose and the root motion both take the eased values)
             {
-                const float K = A.m_bWarpEased ? 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.15f) : 1.0f;
+                const bool bWas = A.m_bWarpEased; const float K = bWas ? 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.15f) : 1.0f;
                 const auto Fw = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1); const float Body = std::atan2(Fw.m_X, Fw.m_Z), Turned = A.m_bWarpEased ? std::remainder(Body - A.m_WarpBody, 6.2831853f) : 0.0f; A.m_WarpBody = Body;
                 static const bool s_bPast = [] { const char* e = xlionrender::Env("XLION_ANIM_BENDPAST"); return e && *e == '1'; }();      // (1: the bend goes past the way asked, as before 2026-12-25)
                 A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
@@ -1751,6 +1752,12 @@ namespace xlionrender
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
                 if (ClipDir.LengthSq() > 0) Wp.m_Dir = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), Wp.m_Angle) * ClipDir;
                 A.m_WarpStride = Wp.m_Stride; A.m_WarpAngle = Wp.m_Angle;
+                // (on all fours: the hips follow the front, by the way gone. Stood or slower than a back's length a second, by time: a back bent on the spot comes straight in a second or two)
+                {
+                    const float Front = Body + Wp.m_Angle, Level = pBody && pT && xlionrender::BackFollows() ? pBody->m_Warp.m_Level * pT->m_Scale.m_X : 0.0f, Dt = pGame->m_Time.m_DeltaTime;
+                    const float Went = bWas ? std::remainder(Front - A.m_WarpFront, 6.2831853f) : 0.0f, Way = std::max(ClipSpeed * Wp.m_Stride * Wp.m_Rate, Level) * Dt; A.m_WarpFront = Front;
+                    A.m_WarpBack = xanimation::FollowBack(A.m_WarpBack, Went, Way, Level); A.m_WarpLead = xanimation::LeadBack(A.m_WarpLead, A.m_WarpCurve, A.m_WarpBack, Went, Way, Level, Dt);
+                }
                 // (the line the feet are stretched along, for the pose: the clip's own travel eased like the angle, held while the clip has none. It
                 // snapped with the clip, and to straight ahead the frame the ask reached zero: a planted-looking foot jumped 7-9 cm, SmokeTests PlayTest1
                 // 2026-12-22. A line, not an arrow: the nearer of its two ways)
@@ -2470,7 +2477,7 @@ namespace xlionrender
             thread_local xanimation::pose P, Scratch;
             const float t = A.m_bLoop ? A.m_Time - Length * std::floor(A.m_Time / Length) : std::clamp(A.m_Time, 0.0f, Length);
             if (!xanimation::SampleClip(SD, Pkg, A.m_Clip, t, A.m_bMirror, P, Scratch)) { A.m_nGround = 0; return; }
-            xanimation::warp_params Wp; Wp.m_Stride = A.m_WarpStride; Wp.m_Angle = A.m_WarpAngle; Wp.m_Dir = A.m_WarpDir; Wp.m_Whole = A.m_bOneShot && !A.m_bTip ? 1.0f : 0.0f;
+            xanimation::warp_params Wp; Wp.m_Stride = A.m_WarpStride; Wp.m_Angle = A.m_WarpAngle; Wp.m_Dir = A.m_WarpDir; Wp.m_Whole = A.m_bOneShot && !A.m_bTip ? 1.0f : 0.0f; Wp.m_Back = A.m_WarpBack; Wp.m_Lead = A.m_WarpLead; Wp.m_bFollow = xlionrender::BackFollows();
             xanimation::WarpPose(SD.view(), Rig, P, Wp);
             std::array<xanimation::ground_contact, 4> Now;
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), P, W);

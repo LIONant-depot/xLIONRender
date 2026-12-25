@@ -22,6 +22,9 @@ namespace xlionrender
 #endif
     }
 
+    // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)
+    inline bool BackFollows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_BACKFOLLOW"); return !(e && *e == '0'); }(); return s_On; }
+
     // (the switches' values read: std::sscanf, which MSVC deprecates the same way - its _s form is MSVC's own; numbers only here, no %s)
     template< typename... T_ARGS >
     int Scan( const char* pText, const char* pFormat, T_ARGS... Args ) noexcept
