@@ -787,6 +787,13 @@ namespace xlionrender
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
             std::fprintf(&F, "]");
+            if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && TI->second.m_FeetGo > 0) std::fprintf(&F, ",\"about\":[%.2f,%.2f,%.2f]", TI->second.m_Pivot, TI->second.m_FeetAsk, TI->second.m_FeetGo);      // (an animal comes about: round a point so far ahead of its hips, its feet so fast)
+            if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && !TI->second.m_Near.empty())
+            {
+                std::fprintf(&F, ",\"near\":[");
+                for (std::size_t i = 0; i < TI->second.m_Near.size(); ++i) { const auto& n = TI->second.m_Near[i]; std::fprintf(&F, "%s[%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f]", i ? "," : "", int(n[0]), int(n[1]), n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]); }
+                std::fprintf(&F, "]");
+            }
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end())
             {   // ("lk" per leg - the pop explainer's signals, 2026-12-20): stepping, settle step, weight, the pose's foot to the pin (cm, ground plane),
                 // the release offset still eased (cm), the drawn foot to the pose's foot (cm, 3D), the soft reach; "pose_foot" world (m); "inr": the

@@ -400,8 +400,9 @@ namespace xlionrender
                                 if (Entity && pL2W && m_pSpringAnim && S.m_Warp.m_Level > 0 && xlionrender::TurnSteps())
                                 {
                                     thread_local xanimation::details::rigid_worlds Ws; xanimation::details::Worlds(S.view(), m_AnimPose, Ws); const auto Fw = pL2W->ExtractRotation().NormalizeSafeCopy() * xmath::fvec3(0, 0, 1);
-                                    const float Travel = m_pSpringAnim->m_ClipVel.Dot(Wp.m_Dir) / (std::max(0.1f, Wp.m_Stride) * std::max(1e-6f, pL2W->ExtractScale().m_X)) * (1 - Wp.m_Whole);
-                                    pTurn = &xanimation::StepsInTurn(m_Tracks[Entity].m_TurnSteps, S.m_Warp, Wp, Ws, std::atan2(Fw.m_X, Fw.m_Z), Travel, Tr.m_PoseDt);
+                                    const float Travel = m_pSpringAnim->m_ClipVel.Dot(Wp.m_Dir) / (std::max(0.02f, Wp.m_Stride) * std::max(1e-6f, pL2W->ExtractScale().m_X)) * (1 - Wp.m_Whole);
+                                    const float Of = 1 / std::max(1e-6f, std::hypot(Fw.m_X, Fw.m_Z) * pL2W->ExtractScale().m_X); const xmath::fvec3 Sw((Fw.m_Z * Tr.m_Swing.m_X - Fw.m_X * Tr.m_Swing.m_Z) * Of, 0, (Fw.m_X * Tr.m_Swing.m_X + Fw.m_Z * Tr.m_Swing.m_Z) * Of);
+                                    pTurn = &xanimation::StepsInTurn(m_Tracks[Entity].m_TurnSteps, S.m_Warp, Wp, Ws, std::atan2(Fw.m_X, Fw.m_Z), Travel, Tr.m_PoseDt, Sw);
                                 }
                                 if (Wp.active() || pTurn) xanimation::WarpPose(S.view(), S.m_Warp, m_AnimPose, Wp, bOn ? std::span<const float>(On.data(), nLeg) : std::span<const float>(), pTurn);
                             }
@@ -621,6 +622,11 @@ namespace xlionrender
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
+            if (Entity && S.m_Warp.m_Level > 0 && xlionrender::LongBodies())
+            {
+                thread_local xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), m_AnimPose, Wl); auto& Tr = m_Tracks[Entity]; const int Hd = S.m_Mouth.valid() ? S.m_Mouth.m_Head : -1; const float Sc = pL2W ? std::max(1e-6f, pL2W->ExtractScale().m_X) : 1.0f;
+                Tr.m_nSolid = xanimation::LongBody(S.m_Warp, Wl.m_P, Hd, Hd >= 0 ? Wl.m_P[std::size_t(Hd)] + Wl.m_R[std::size_t(Hd)] * S.m_Mouth.m_Mouth : xmath::fvec3(0, 0, 0), 0.4f / Sc, Tr.m_Solid);
+            }
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
         }
 
@@ -1242,6 +1248,11 @@ namespace xlionrender
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
             float                                   m_WarpAngleV = 0, m_HeldT = 0, m_HeldYaw = 0;       // (the update's: how fast an animal's bend toward a new way changes; how long the world has held the body back, s, and which way, world. The component is full)
             xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
+            std::vector<std::array<float, 11>> m_Near;      // (for a recording alone: what is solid round it, as seen from above: entity, kind, x, z, half x, half z, yaw, low, high, tilt; the kind: 0 stands, 1 loose, 2 its own capsule, 3 its own long parts)
+            std::array<xanimation::body_part, int(xanimation::long_part::COUNT)> m_Solid{}; int m_nSolid = 0; float m_SolidHead = 0; float m_WayRound = 0, m_WayAsk = 0, m_TurnHeld = 0, m_TurnSlow = 1, m_WithRate = 0;      // (m_TurnSlow: how much of its turning a wall leaves it; m_WithRate: rad/s, how fast the way asked turns, evened out; the way round it turns because the other has no room, +-1, and what was asked as it chose; how long a wall has held its turn)
+                 // (what of it is solid besides its capsule, as last drawn, model space; how much of its neck and head: none while its mouth uses a thing)
+            // (an animal comes about, ComeAbout: how fast its hips go to the side because it turns round a point ahead of them, world, and that point, eased; how fast its feet have to go, asked and now, world. 0: as fast as it goes)
+            xmath::fvec3                            m_Swing{ 0, 0, 0 }; float m_Pivot = 0, m_FeetAsk = 0, m_FeetGo = 0, m_LineWas = 0;
             xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
             float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)
             std::string                             m_SpringFrom;

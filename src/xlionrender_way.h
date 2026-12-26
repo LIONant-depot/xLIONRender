@@ -37,7 +37,7 @@ namespace xlionrender
         const flat From{ M.m_At.m_X, M.m_At.m_Z }, Goal{ To.m_X, To.m_Z }; std::vector<footprint> All, Fixed;
         for (const auto& T : Shapes)
         {
-            if (T.m_Entity && (T.m_Entity == M.m_Me || T.m_Entity == M.m_Own)) { Least = std::max(Least, std::min(T.m_HalfX, T.m_HalfZ)); W.m_Half = std::max(W.m_Half, Least); continue; }        // (as wide as its capsule at least: that is what comes against a wall)
+            if (T.m_Entity && (T.m_Entity == M.m_Me || T.m_Entity == M.m_Own)) { if (T.m_bPart) continue; Least = std::max(Least, std::min(T.m_HalfX, T.m_HalfZ)); W.m_Half = std::max(W.m_Half, Least); continue; }        // (as wide as its capsule at least: that is what comes against a wall)
             if ((T.m_Entity && (T.m_Entity == M.m_Its || T.m_Entity == M.m_Has)) || T.m_Low > Top || T.m_High < (T.m_bLoose ? Kick : Step) || (!T.m_bLoose && T.m_Tilt > 0.05f && T.m_Tilt < 0.8f)) continue;
             const footprint F{ { T.m_At.m_X, T.m_At.m_Z }, T.m_HalfX, T.m_HalfZ, T.m_Yaw }; if (T.m_bMesh && (xanimation::details::PointToBox(F, xanimation::details::InBox(F, From)) <= 0 || xanimation::details::PointToBox(F, xanimation::details::InBox(F, Goal)) <= 0)) continue;
             All.push_back(F); if (!T.m_bLoose) Fixed.push_back(F);

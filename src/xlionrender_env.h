@@ -43,6 +43,10 @@ namespace xlionrender
     inline bool TailTows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TAILTOW"); return !(e && *e == '0'); }(); return s_On; }
     // In a turn each foot of a body on all fours steps the way its own place under the body goes (diag, XLION_ANIM_TURNSTEP=0: all the one way the body goes, as before 2026-12-26)
     inline bool TurnSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TURNSTEP"); return !(e && *e == '0'); }(); return s_On; }
+    // Asked to go another way an animal brakes and turns about where it is, round its middle (diag, XLION_ANIM_COMEABOUT=0: round its hips at its walk's pace, in an arc, as before 2026-12-26)
+    inline bool ComesAbout() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_COMEABOUT"); return !(e && *e == '0'); }(); return s_On; }
+    // An animal is solid as long as it looks (diag, XLION_ANIM_LONGBODY=0: only its upright capsule at the hips, as before 2026-12-26)
+    inline bool LongBodies() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGBODY"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }
     // What a wall takes from a body's speed is not asked again (diag, XLION_ANIM_WALLHOLD=0: along a wall the speed into it goes up to 0.8 m/s and back to nothing, five times a second, as before 2026-12-26)
