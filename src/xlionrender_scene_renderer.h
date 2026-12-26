@@ -33,6 +33,7 @@
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_ragdoll_api.h"
 #include "xlionrender_primitive.h"
+#include "xlionrender_way.h"
 #include "dependencies/xprim_geom/source/xprim_geom.h"                         // (AddPrimitive: the shapes the old overlay drew)
 #include "dependencies/xLIONCore/src/transform/xlioncore_hierarchy.h"
 #include "xlionrender_anim_pose.h"                                          // (K0c) the pose stack: sample, transition, warp, ground, foot lock, look-at          // an active Ragdoll poses the skeleton from its bodies
@@ -525,8 +526,8 @@ namespace xlionrender
         }
 
         // Who can use a handle, and one of them doing it (asked by the editor: handle::m_bSee). GroundAt(P, Up, Down): how high the ground is there, at most Up over P and Down under it; P's own height when there is none. The same place to stand and the same reach as the game's (xanimation::LookAtReach), from where each stands now
-        struct onlooker { std::uint64_t m_Id; std::string m_Name; const skinned_mesh* m_pSkin; const animation* m_pAnim; xmath::fmat4 m_L2W; const void* m_pRagdoll; };      // (Ragdoll: the body it can let go loose; how big that is, HangBody says)
-        template<typename T_GROUND, typename T_BODY> void SeeHandle(std::uint64_t Id, const handle& H, const xanimation::reach_place& G, const xmath::fquat& Q, std::vector<onlooker>& All, T_GROUND&& GroundAt, T_BODY&& HangBody) noexcept
+        struct onlooker { std::uint64_t m_Id; std::string m_Name; const skinned_mesh* m_pSkin; const animation* m_pAnim; xmath::fmat4 m_L2W; const void* m_pRagdoll; std::uint64_t m_Own = 0; };      // (Ragdoll: the body it can let go loose; how big that is, HangBody says. Own: the entity its capsule is on)
+        template<typename T_GROUND, typename T_BODY, typename T_SHAPES> void SeeHandle(std::uint64_t Id, std::uint64_t Thing, const handle& H, const xanimation::reach_place& G, const xmath::fquat& Q, std::vector<onlooker>& All, T_GROUND&& GroundAt, T_BODY&& HangBody, T_SHAPES&& ShapesIn) noexcept
         {
             using namespace xlioncore::resources; using with = handle::user::with; using xanimation::reach_limb;
             H.m_bSee = false; if (!H.m_pSeen) H.m_pSeen = std::make_shared<handle::seen>(); auto& Out = *H.m_pSeen; Out.m_P = G.m_At; Out.m_Q = Q;
@@ -538,8 +539,12 @@ namespace xlionrender
                 if (auto* pGe = GeomOf(*O.m_pSkin); pGe && SkelOf(*pGe)) Kinds.push_back(&O);
             // (what each stands on: in the editor many are placed a little over it, and drop onto it when the game starts)
             float Floor[4]{}; for (std::size_t k = 0; k < Kinds.size(); ++k) Floor[k] = GroundAt(Kinds[k]->m_L2W.ExtractPosition(), 0.5f, 20.0f);
-            // (found again when the handle or one of them has moved)
+            // (what stands between: the way there goes round it)
+            xmath::fvec3 Lo = G.m_At, Hi = G.m_At; for (std::size_t k = 0; k < Kinds.size(); ++k) { const auto P = Kinds[k]->m_L2W.ExtractPosition(); Lo = xmath::fvec3(std::min(Lo.m_X, P.m_X), std::min(Lo.m_Y, Floor[k]), std::min(Lo.m_Z, P.m_Z)); Hi = xmath::fvec3(std::max(Hi.m_X, P.m_X), std::max(Hi.m_Y, Floor[k]), std::max(Hi.m_Z, P.m_Z)); }
+            std::vector<xlioncore::physics::seen_shape> Around; if (!Kinds.empty()) ShapesIn(Lo - xmath::fvec3(4, 0, 4), Hi + xmath::fvec3(4, 2.5f, 4), Around);
+            // (found again when the handle, one of them or a thing between has moved)
             std::vector<float> Key{ G.m_At.m_X, G.m_At.m_Y, G.m_At.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W, G.m_Grip, float(H.m_Kind) }; for (const auto& p : Kinds) { const auto P = p->m_L2W.ExtractPosition(), F = p->m_L2W * xmath::fvec3(0, 0, 1) - P; for (const float v : { P.m_X, Floor[std::size_t(&p - Kinds.data())], P.m_Z, F.m_X, F.m_Z }) Key.push_back(std::round(20 * v)); Key.push_back(float(p->m_Id & 0xFFFFFF)); Key.push_back(p->m_pRagdoll ? 1.0f : 0.0f); }
+            for (const auto& T : Around) for (const float v : { T.m_At.m_X, T.m_At.m_Y, T.m_At.m_Z, T.m_HalfX, T.m_HalfZ, T.m_Yaw }) Key.push_back(std::round(20 * v));
             if (Key != Out.m_Key || Out.m_nBodies != int(Kinds.size()))
             {
                 const auto T0 = std::chrono::steady_clock::now(); const auto Wanted = Out.m_iWanted >= 0 && Out.m_iWanted < int(Out.m_Users.size()) ? std::pair{ Out.m_Users[std::size_t(Out.m_iWanted)].m_Who, Out.m_Users[std::size_t(Out.m_iWanted)].m_With } : std::pair{ std::uint64_t(0), with::HAND };
@@ -553,6 +558,12 @@ namespace xlionrender
                         auto& Kp = m_StandsAs[{ &Skel, pPkg }]; if (Kp.m_pClips != pPkg->m_pClips) { Kp = { pPkg->m_pClips, S.m_Rest, {} }; if (!xanimation::SampleClip(S, *pPkg, std::max(0, xanimation::StandClip(S, *pPkg)), 0, false, Kp.m_Stand, m_AnimScratch)) Kp.m_Stand = S.m_Rest; if (S.m_Mouth.valid()) Kp.m_Habit = xanimation::MouthHabit(S, *pPkg); }
                         Start = Kp.m_Stand; Habit = Kp.m_Habit;
                     }
+                    // (how it walks to where it would stand, as the game has it: WayThrough; drawn along the ground)
+                    const auto WalkTo = [&](handle::user& U)
+                    {
+                        const auto W = WayThrough({ &S, p->m_Id, p->m_Own, H.m_Kind == handle_kind::PLACE ? 0 : Thing, 0, Pos, std::atan2(Fw.m_X, Fw.m_Z), Sc }, U.m_At, Around, nullptr, GroundAt); const auto& Pt = W.m_Points; U.m_bWay = !Pt.empty() || U.m_Walk < 0.6f * Sc; const auto Put = [&](float x, float z) { const float y = U.m_Way.empty() ? Pos.m_Y : U.m_Way.back().m_Y; U.m_Way.push_back(xmath::fvec3(x, GroundAt(xmath::fvec3(x, y, z), 0.5f * Sc, 1.0f), z)); };
+                        for (std::size_t i = 0; i < Pt.size(); ++i) { const int n = i ? std::clamp(int(xanimation::details::FlatDist(Pt[i - 1], Pt[i]) / (0.5f * Sc)), 1, 16) : 1; for (int k = 1; k <= n; ++k) { const float u = i ? float(k) / float(n) : 1.0f; const auto& a = Pt[i ? i - 1 : 0]; Put(a.m_X + (Pt[i].m_X - a.m_X) * u, a.m_Z + (Pt[i].m_Z - a.m_Z) * u); } }
+                    };
                     const auto Body = xanimation::BodyOf(S, Habit); if (H.m_Kind == handle_kind::HANG)
                     {   // (by its tail, and seen as it hangs there: also where it would touch the ground, or cannot leap so high)
                         if (!xanimation::HasLimb(Body, reach_limb::TAIL)) continue; const auto Big = p->m_pRagdoll ? HangBody(p->m_pRagdoll, S) : xanimation::hang_body{}; auto L = xanimation::LookAtHang(Body, &Big, G, Pos, Sc, Start);
@@ -560,7 +571,7 @@ namespace xlionrender
                         auto& U = Out.m_Users.emplace_back(); U.m_Who = p->m_Id; U.m_Name = p->m_Name; U.m_With = with::TAIL; U.m_iHand = 2; U.m_Scale = Sc; if (!L.can()) U.m_Why = L.Text(); U.m_bHolds = L.m_Stand.m_Hand >= 0; if (!U.m_bHolds) continue;
                         U.m_Miss = L.can() ? L.m_Out.m_Miss * Sc : 1e30f; U.m_Walk = L.m_Stand.m_Way; U.m_At = L.m_Stand.m_At; U.m_Yaw = L.m_Stand.m_Yaw; U.m_End = G.m_At; U.m_bHangs = true; U.m_Body = L.m_At; U.m_Turn = L.m_Turn; U.m_Worlds.resize(S.m_Parent.size()); xanimation::ComputeBoneWorlds(S.view(), L.m_Pose, U.m_Worlds);
                         { xanimation::details::rigid_worlds Wf; xanimation::details::Worlds(S.view(), Start, Wf); U.m_Wide = 0.1f * Sc; for (const auto& Leg : S.m_Warp.m_Legs) { const auto& F = Wf.m_P[std::size_t(Leg.m_Ball >= 0 ? Leg.m_Ball : Leg.m_Foot)]; U.m_Wide = std::max(U.m_Wide, 1.15f * Sc * std::hypot(F.m_X, F.m_Z)); } }
-                        if (L.can()) { const auto Turn = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), U.m_Yaw); for (int k = 0; k <= 16; ++k) U.m_Leap.push_back(U.m_At + Turn * (Body.m_pTail->m_Root * Sc + L.m_Plan.At(L.m_Plan.m_Time * float(k) / 16))); }
+                        WalkTo(U); if (L.can()) { const auto Turn = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), U.m_Yaw); for (int k = 0; k <= 16; ++k) U.m_Leap.push_back(U.m_At + Turn * (Body.m_pTail->m_Root * Sc + L.m_Plan.At(L.m_Plan.m_Time * float(k) / 16))); }
                         if (U.m_Who == Wanted.first && U.m_With == Wanted.second) Out.m_iWanted = int(Out.m_Users.size()) - 1; continue;
                     }
                     for (const auto Limb : { reach_limb::HAND, reach_limb::MOUTH, reach_limb::TAIL })
@@ -571,7 +582,7 @@ namespace xlionrender
                         auto& U = Out.m_Users.emplace_back(); U.m_Who = p->m_Id; U.m_Name = p->m_Name; U.m_With = with(Limb); U.m_iHand = L.m_Stand.m_Hand; U.m_bHolds = L.m_bHas; U.m_bRoom = L.m_bRoom; U.m_Scale = Sc; if (!L.m_bHas) continue;
                         const auto Turn = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), L.m_Stand.m_Yaw); U.m_Miss = L.m_Miss; U.m_Over = L.m_Over; U.m_Walk = L.m_Stand.m_Way; U.m_At = L.m_Stand.m_At; U.m_Yaw = L.m_Stand.m_Yaw; U.m_End = U.m_At + Turn * L.m_Out.m_Point * Sc; U.m_Worlds.resize(S.m_Parent.size()); xanimation::ComputeBoneWorlds(S.view(), L.m_Pose, U.m_Worlds);
                         U.m_Wide = 0.1f * Sc; for (const auto& Leg : S.m_Warp.m_Legs) { const auto F = U.m_Worlds[std::size_t(Leg.m_Ball >= 0 ? Leg.m_Ball : Leg.m_Foot)].ExtractPosition(); U.m_Wide = std::max(U.m_Wide, 1.15f * Sc * std::hypot(F.m_X, F.m_Z)); }
-                        if (U.m_Who == Wanted.first && U.m_With == Wanted.second) Out.m_iWanted = int(Out.m_Users.size()) - 1;
+                        WalkTo(U); if (U.m_Who == Wanted.first && U.m_With == Wanted.second) Out.m_iWanted = int(Out.m_Users.size()) - 1;
                     }
                 }
                 std::string T = H.UsedByText(); H.m_bSee = false; std::printf("[HandleSee] entity 0x%llX, used by: %s (%.2f ms)\n", (unsigned long long)Id, T.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count()); std::fflush(stdout);

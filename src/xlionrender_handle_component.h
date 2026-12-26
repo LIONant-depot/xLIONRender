@@ -48,13 +48,13 @@ namespace xlionrender
             float                       m_Yaw = 0, m_Wide = 0.3f;       // the way it faces; how much ground it stands on (radius)
             std::vector<xmath::fmat4>   m_Worlds;                       // its bones there, reaching (its own space)
             std::string                 m_Why;                          // (HANG) why it cannot, in words
-            bool                        m_bHangs = false; xmath::fvec3 m_Body{ 0, 0, 0 }; xmath::fquat m_Turn = xmath::fquat::fromIdentity(); std::vector<xmath::fvec3> m_Leap;      // (HANG) its body is not where it stands but under the branch, turned; the way it leaps there
+            bool                        m_bHangs = false; xmath::fvec3 m_Body{ 0, 0, 0 }; xmath::fquat m_Turn = xmath::fquat::fromIdentity(); std::vector<xmath::fvec3> m_Leap; bool m_bWay = true; std::vector<xmath::fvec3> m_Way;      // (HANG) its body is not where it stands but under the branch, turned; the way it leaps there. Then: there is a way to where it stands, round what is between; that way, on the ground
             xmath::fvec3 Place(const xmath::fvec3& P) const noexcept { return m_bHangs ? m_Body + m_Turn * P * m_Scale : m_At + xmath::fquat(0, std::sin(0.5f * m_Yaw), 0, std::cos(0.5f * m_Yaw)) * P * m_Scale; }       // (a point of its body, in the world)
-            bool Reaches(void) const noexcept { return m_bHolds && m_Miss < 0.02f * m_Scale; }       // (as the game has it)
+            bool Reaches(void) const noexcept { return m_bHolds && m_bWay && m_Miss < 0.02f * m_Scale; }       // (as the game has it)
             std::string Limb(void) const
             {
                 std::string T = m_With == with::HAND ? m_iHand ? "right hand" : "left hand" : m_With == with::MOUTH ? "mouth" : "tail"; if (!m_Why.empty()) return T + " (" + m_Why + ")";
-                if (!m_bHolds) return T + (m_bRoom ? " (cannot hold it)" : " (no room under it)"); if (Reaches()) return T; if (m_Miss > 1e3f) return T + " (does not get there)";
+                if (!m_bHolds) return T + (m_bRoom ? " (cannot hold it)" : " (no room under it)"); if (Reaches()) return T; if (m_Miss < 0.02f * m_Scale) return T + " (no way to it)"; if (m_Miss > 1e3f) return T + " (does not get there)";
                 return T + std::format(" ({} cm short, {})", int(std::lround(100 * m_Miss)), m_Over > 0.2f * m_Miss ? "too high" : m_Over < -0.2f * m_Miss ? "too low" : "too far");
             }
             std::string Text(void) const { return m_Name + ": " + Limb(); }
