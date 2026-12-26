@@ -340,28 +340,34 @@ vec3 VoxEmitters(in const vec3 P, in const vec3 N)
 // The lamps' marks (XLION_VOX_LAMP_MARKS, plan A41 - lamp_bounce_design_2026-12-26.md): a small bright spot was found only by the rare ray that hit it, and that
 // ray was cut as a firefly: half of a strong spot's bounce was lost. Now the lamps' own rays mark where they land; a face picks one of the marks and looks whether it sees it.
 // A normal ray can still hit the spot: each way counts by how likely it was to find that place (multiple importance sampling, the balance heuristic).
-// A half of the table: a header (the marks in it), then 2 entries a mark: its place, the light it sends on per unit of geometry (r); its normal (octahedral), (g b), the lamp rays' density there
-const uint vox_marks_max_v = 512u, vox_marks_lamp_v = 16u;      // (16 a lamp; past 32 lamps they share the 512)
-const uint vox_marks_base_v = vox_freeze_base_v + vox_slots_v / 4u, vox_marks_half_v = 1u + 2u * vox_marks_max_v;      // (gpu_trace::vox_marks_base_v)
+// The table: a ring of 16 blocks of 64 marks. A frame writes one block and reads the other 15 (960 marks), so 64 rays a frame are enough. 2 entries a mark: its place, the light it sends on per
+// unit of geometry (r); its normal (octahedral), (g b), the lamp rays' density there. A lamp's share of the rays goes by its strength and nearness to the eye (VoxLampShare).
+// The weight counts the 8 marks a face looks at, not all it could have (tools/lamp_choice_lab.py: with all of them one sample's spread is 2 to 3 times as large)
+const uint vox_marks_block_v = 64u, vox_marks_blocks_v = 16u, vox_marks_read_v = vox_marks_block_v * (vox_marks_blocks_v - 1u), vox_marks_few_v = 8u;
+const uint vox_marks_base_v = vox_freeze_base_v + vox_slots_v / 4u;      // (gpu_trace::vox_marks_base_v)
+vec3  g_VoxEye = vec3(0.0);
+float g_VoxMean = 0.0;      // (the light a face has, luminance; 0: not known. A mark that promises less than half of it casts its check ray only now and then)
 vec3  g_LampE = vec3(0.0);      // (of the last direct light read: the lamps' part, and how densely the lamps' rays land there, by area; 0: no lamp)
 float g_LampP = 0.0;
 bool  VoxMarksOn(void) { return Push.m_Bounces <= -10 && ((Push.m_First >> 8) & 7) != 7; }
 bool  VoxKeptOn(void)  { return Push.m_Bounces == -3 || Push.m_Bounces <= -10; }
-uint  VoxMarksHalf(in const bool bWrite) { return vox_marks_base_v + (((Push.m_Bounces == -11) == bWrite) ? vox_marks_half_v : 0u); }
-float VoxMarksPerLamp(void) { return min(float(vox_marks_lamp_v), float(vox_marks_max_v) / float(max(GD[3], 1u))); }
+uint  VoxMarksBlock(void) { return uint(-10 - Push.m_Bounces) & (vox_marks_blocks_v - 1u); }      // (the one this frame writes)
 float VoxLampSolid(in const float CosOuter) { return CosOuter > -1.5 ? max(2.0 * gi_pi_v * (1.0 - CosOuter), 1e-5) : 4.0 * gi_pi_v; }
+// (of the lamp at b: its flux, less the farther its reach is from the eye; and its share of the rays, a tenth for all lamps alike so none is ever left out)
+float VoxLampWeight(in const uint b) { const float r = distance(GV(b), g_VoxEye) / max(GF(b + 6u), 1e-3); return dot(GV(b + 3u), vec3(0.2126, 0.7152, 0.0722)) * VoxLampSolid(GF(b + 10u)) / (1.0 + r * r); }
+float VoxLampShare(in const float w, in const float W, in const uint nP) { return (W > 0.0 ? 0.9 * w / W + 0.1 / float(nP) : 1.0 / float(nP)); }
 uint  VoxOctPack(in const vec3 n) { vec2 p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z)); if (n.z < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0); return packSnorm2x16(p); }
 vec3  VoxOctUnpack(in const uint w) { const vec2 p = unpackSnorm2x16(w); vec3 n = vec3(p, 1.0 - abs(p.x) - abs(p.y)); if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0); return normalize(n); }
 #ifdef GI_VOX_ONLY
 // The marks' light on a surface point, by VoxEmitters' way: 8 of them, one picked by what it would give, one shadow ray
 vec3 VoxLampSpots(in const vec3 P, in const vec3 N)
 {
-    const uint Tb = VoxMarksHalf(false), nM = min(uint(GIRefAccum[Tb].x), vox_marks_max_v), Few = 8u;
+    const uint Few = vox_marks_few_v, nM = GD[3] > 0u ? vox_marks_read_v : 0u, B1 = VoxMarksBlock() + 1u;
     if (nM == 0u) return vec3(0.0);
     float Q = 0.0, PickQ = 0.0, Dist = 0.0; vec3 Pick = vec3(0.0), Dir = vec3(0.0);
     for (uint i = 0u; i < Few; ++i)
     {
-        const uint k = min(uint((float(i) + Rnd()) * float(nM) / float(Few)), nM - 1u), e = Tb + 1u + 2u * k;
+        const uint k = min(uint((float(i) + Rnd()) * float(nM) / float(Few)), nM - 1u), e = vox_marks_base_v + 2u * ((((B1 + k / vox_marks_block_v) & (vox_marks_blocks_v - 1u)) * vox_marks_block_v) + k % vox_marks_block_v);
         const vec4 A = GIRefAccum[e], B = GIRefAccum[e + 1u];
         const vec3 Fl = vec3(A.w, B.y, B.z);
         const vec3 D = A.xyz - P;
@@ -379,11 +385,13 @@ vec3 VoxLampSpots(in const vec3 P, in const vec3 N)
         if (Rnd() * Q < q) { Pick = C; PickQ = q; Dir = Dn; Dist = d; }
     }
     if (PickQ <= 0.0) return vec3(0.0);
+    const float Scale = float(nM) / float(Few), Keep = g_VoxMean > 0.0 ? min(Q * Scale / (0.5 * g_VoxMean), 1.0) : 1.0;      // (Russian roulette: what is left out is made up by those that go)
+    if (Keep < 1.0 && Rnd() >= Keep) return vec3(0.0);
     g_GIBvhAnyHit = true;      // (not Occluded: glass lets it pass, as it lets the cosine ray pass that shares this light with it)
     const bool bHid = GICast(P + N * 1e-3, Dir, Dist * 0.98).m_Inst >= 0;
     g_GIBvhAnyHit = false;
     if (bHid) return vec3(0.0);
-    return Pick * (Q / PickQ * float(nM) / float(Few));
+    return Pick * (Q / PickQ * Scale / Keep);
 }
 #endif
 // The lights at a hit: the sun as Direct, of the lamps in reach one shadow ray, the lamp picked by what it would give (a shadow ray to every lamp was 2 of 5.75 ms at 16384 rays). As noisy as it needs; a face averages it
@@ -393,11 +401,12 @@ vec3 VoxDirect(in const vec3 P, in const vec3 N)
     g_DirectNoSunShadow = (Push.m_First & 32768) != 0;      // (XLION_VOX_NO_SUN_SHADOW, measurement: the sun's shadow ray's share - S1's upper bound)
     vec3 E = Direct(P, N);
     const uint Lt = GD[2], nP = ((Push.m_First >> 8) & 7) == 7 ? 0u : GD[3];      // (XLION_VOX_ABLATE=7, measurement C49: the lamps left out of the hits' direct light)
-    float Q = 0.0, Dist = 0.0; vec3 Pick = vec3(0.0), Dir = vec3(0.0); float PickQ = 0.0, PickP = 0.0;
+    float Q = 0.0, Dist = 0.0; vec3 Pick = vec3(0.0), Dir = vec3(0.0); float PickQ = 0.0, PickP = 0.0, W = 0.0, PickW = 0.0; const bool bMarks = VoxMarksOn();
     g_LampE = vec3(0.0); g_LampP = 0.0;
     for (uint i = 0u; i < nP; ++i)
     {
         const uint b = Lt + 57u + 12u * i;
+        const float w = bMarks ? VoxLampWeight(b) : 0.0; W += w;
         const vec3 D = GV(b) - P;
         const float d = length(D), s = d / GF(b + 6u);
         if (s >= 1.0 || d < 1e-6) continue;
@@ -410,9 +419,9 @@ vec3 VoxDirect(in const vec3 P, in const vec3 N)
         const float q = dot(Li, vec3(0.2126, 0.7152, 0.0722));
         if (q <= 0.0) continue;
         Q += q;
-        if (Rnd() * Q < q) { Pick = Li; PickQ = q; Dir = D * (1.0 / d); Dist = d; PickP = c / (d * d * VoxLampSolid(Co)); }
+        if (Rnd() * Q < q) { Pick = Li; PickQ = q; Dir = D * (1.0 / d); Dist = d; PickP = c / (d * d * VoxLampSolid(Co)); PickW = w; }
     }
-    if (Q > 0.0) g_LampP = PickP * VoxMarksPerLamp();
+    if (Q > 0.0 && bMarks) g_LampP = PickP * float(vox_marks_few_v) * VoxLampShare(PickW, W, nP);
     if (Q > 0.0 && !Occluded(P + N * 1e-3, Dir, Dist - 2e-3)) { g_LampE = Pick * (Q / PickQ); E += g_LampE; }
     return E;
 }
@@ -671,19 +680,24 @@ void VoxMain()
         GIRefAccum[e + 3u] = vec4(Valid, min(V.y + 1.0, 65000.0), min(Since, 1e3), Bf);
         return;
     }
-    if (VoxMarksOn())      // (the lamps' marks for the next frame: the first lanes shoot from the lamps, not from the screen's points)
+    g_VoxEye = Hd.xyz;
+    if (VoxMarksOn())      // (the lamps' marks for the next frames: the first lanes shoot from the lamps, not from the screen's points)
     {
-        const uint nP = GD[3], nM = min(min(vox_marks_lamp_v * nP, vox_marks_max_v), uint(Push.m_Count) / 4u), k = gl_GlobalInvocationID.x, Tb = VoxMarksHalf(true);
-        if (k == 0u) GIRefAccum[Tb] = vec4(float(nM), 0.0, 0.0, 0.0);
+        const uint nP = GD[3], nM = nP > 0u ? min(vox_marks_block_v, uint(Push.m_Count) / 4u) : 0u, k = gl_GlobalInvocationID.x;
         if (k < nM)
         {
-            const uint Li = (k + uint(Push.m_Frame) & 0xFFFFFFu) % nP, b = GD[2] + 57u + 12u * Li, e = Tb + 1u + 2u * k;
+            // (which lamp: the lanes spread evenly over the lamps' shares, moved as a whole each frame)
+            const uint Sh = RHash(uint(Push.m_Frame) * 97u + 13u), Sl = RHash(Sh + 31u);
+            float W = 0.0, Sum = 0.0, Share = 1.0; uint Li = nP - 1u;
+            for (uint i = 0u; i < nP; ++i) W += VoxLampWeight(GD[2] + 57u + 12u * i);
+            const float t = (float(k) + float(Sl & 0xFFFFu) / 65536.0) / float(vox_marks_block_v);
+            for (uint i = 0u; i < nP; ++i) { Share = VoxLampShare(VoxLampWeight(GD[2] + 57u + 12u * i), W, nP); Sum += Share; if (t < Sum) { Li = i; break; } }
+            const uint b = GD[2] + 57u + 12u * Li, e = vox_marks_base_v + 2u * (VoxMarksBlock() * vox_marks_block_v + k);
             const vec3 Lp = GV(b), Lc = GV(b + 3u); const float Co = GF(b + 10u), Reach = GF(b + 6u);
             vec4 A = vec4(0.0), B = vec4(0.0);
             if (max(Lc.r, max(Lc.g, Lc.b)) > 0.0)
             {   // (evenly over its cone or all round: a low-discrepancy sequence, moved as a whole each frame)
-                const uint  Sh = RHash(Li * 2654435761u + uint(Push.m_Frame) * 97u + 13u);
-                const float j = float(k / nP), u = fract(float(Sh & 0xFFFFu) / 65536.0 + j * 0.7548776662), Phi = 2.0 * gi_pi_v * fract(float(Sh >> 16u) / 65536.0 + j * 0.5698402910);
+                const float j = float(k), u = fract(float(Sh & 0xFFFFu) / 65536.0 + j * 0.7548776662), Phi = 2.0 * gi_pi_v * fract(float(Sh >> 16u) / 65536.0 + j * 0.5698402910);
                 const float z = mix(1.0, Co > -1.5 ? Co : -1.0, u), r = sqrt(max(0.0, 1.0 - z * z));
                 const vec3  Ax = Co > -1.5 ? GV(b + 7u) : vec3(0.0, 1.0, 0.0), T = normalize(abs(Ax.y) < 0.9 ? cross(Ax, vec3(0.0, 1.0, 0.0)) : cross(Ax, vec3(1.0, 0.0, 0.0)));
                 const vec3  D = Ax * z + T * (r * cos(Phi)) + cross(Ax, T) * (r * sin(Phi));
@@ -700,10 +714,10 @@ void VoxMain()
                     {
                         vec3 Albedo, Emission; SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Albedo, Emission);
                         const float Cone = Co > -1.5 ? smoothstep(Co, max(GF(b + 11u), Co + 1e-6), z) : 1.0, Sol = VoxLampSolid(Co);
-                        // (VoxDirect's light there x albedo / pi, over the lamp rays' density by area - nM / nP of them; the cosine at the surface cancels)
-                        const vec3 Fl = Albedo * Lc * ((1.0 - s * s * s * s) / (1.0 + 2.0 * s * s) * Cone * d * d * Sol * float(nP) / (gi_pi_v * float(nM)));
+                        // (VoxDirect's light there x albedo / pi, over the lamp rays' density by area - of all the marks a face can read; the cosine at the surface cancels)
+                        const vec3 Fl = Albedo * Lc * ((1.0 - s * s * s * s) / (1.0 + 2.0 * s * s) * Cone * d * d * Sol / (gi_pi_v * Share * float(vox_marks_read_v)));
                         // (its weight's density: what the place's kept record says, so both ways weigh with one number; its own where nothing is kept yet)
-                        float Pm = VoxMarksPerLamp() * c / (d * d * Sol);
+                        float Pm = float(vox_marks_few_v) * Share * c / (d * d * Sol);
                         int Lk; ivec3 Ok; vec3 gk;
                         if (VoxCell(Ph, Hd.xyz, Hd.w, 0, Lk, Ok, gk))
                         {
@@ -793,7 +807,7 @@ void VoxMain()
             if (GIRefAccum[ep + 1u].x == VoxTagOf(hp) && (GIRefAccumW[VoxFreezeWord(hp.x)] & vox_frozen_v) != 0u) continue;
         }
         if (VoxIncon > 0.0) n = n < 64.0 ? n - 1e6 : -unpackHalf2x16(floatBitsToUint(GIRefAccum[VoxX2Of(ek)].y)).y;      // (XLION_VOX_INCON: the unknown first, then the most inconsistent)
-        if (n < Least) { Least = n; LeastCount = nCount; LeastIncon = nIncon; P = Ps.xyz; N = Nk; L = Lk; Org = Ok; g = gk; OriginAO = GIRefSample[2u * px + 1u].w; OriginKind = Kk; }
+        if (n < Least) { g_VoxMean = nCount >= 16.0 ? dot(GIRefAccum[ek].rgb, vec3(0.2126, 0.7152, 0.0722)) / max(GIRefAccum[ek].w, 1.0) : 0.0; Least = n; LeastCount = nCount; LeastIncon = nIncon; P = Ps.xyz; N = Nk; L = Lk; Org = Ok; g = gk; OriginAO = GIRefSample[2u * px + 1u].w; OriginKind = Kk; }
     }
     if (Least >= 1e30) return;
     // (XLION_VOX_INCON=<scale>: a known face takes the ray with probability inconsistency x scale - a resolved face (its long and short means agree within
@@ -837,7 +851,7 @@ void VoxMain()
             if (r == 0 && VoxCell(P, Hd.xyz, Hd.w, L + 1, Lp, Op, gp)) { g_VoxParentStore = true; VoxStore(Lp, Op, gp, N, Sample); g_VoxParentStore = false; }
         }
         if (g_Ablate == 5 || r == 1 || Push.m_Epoch >= 0 || !bHit || (RHash(gl_WorkGroupID.x * 2654435761u + uint(Push.m_Frame) * 97u) & 255u) >= 64u || !VoxCell(Ph, Hd.xyz, Hd.w, 0, L, Org, g)) break;
-        P = Ph; N = Nh;
+        P = Ph; N = Nh; g_VoxMean = 0.0;
     }
 }
 
