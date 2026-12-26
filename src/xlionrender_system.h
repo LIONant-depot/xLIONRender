@@ -237,7 +237,7 @@ namespace xlionrender
             using namespace xlioncore::resources;
             if (s_bNoDevice) { static xgpu::device s_None; xlioncore::resources::Initialize(s_None, getGameMgr().m_SceneMgr.m_ProjectPath.c_str()); }     // (E61: once - it returns at once after the first)
             xlioncore::PropagateHierarchy(*this);
-            ++m_Poser.m_Update; m_Poser.m_GameDt = std::max(0.0f, pGame->m_Time.m_DeltaTime); if (m_Poser.m_GameDt > 0) m_FarDt += (m_Poser.m_GameDt - m_FarDt) * (m_FarDt > 0 ? 0.1f : 1.0f); m_Poser.m_GameSteps = pGame->m_Time.m_FixedSteps;
+            ++m_Poser.m_Update; m_Poser.m_GameClock = double(pGame->m_Time.m_Time); m_Poser.m_GameDt = std::max(0.0f, pGame->m_Time.m_DeltaTime); if (m_Poser.m_GameDt > 0) m_FarDt += (m_Poser.m_GameDt - m_FarDt) * (m_FarDt > 0 ? 0.1f : 1.0f); m_Poser.m_GameSteps = pGame->m_Time.m_FixedSteps;
             const auto Interpolate = xlioncore::FixedInterpolateOf(getGameMgr());
             // (the handles where they are drawn now, and the hands on their way to one: it may have moved, a door swings)
             m_Handles.clear(); xecs::query::instance QH; QH.m_Must.AddFromComponents<xlioncore::transform, handle>();

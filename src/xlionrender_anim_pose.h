@@ -55,6 +55,7 @@ namespace xlionrender
         const xanimation::pose*                         m_pAnimUsed = nullptr;          // (the pose PoseWithLibrary posed: m_AnimPose or the rest)
         std::unordered_map<const void*, xanimation::skeleton_data>& m_AnimSkeleton = m_Sh.m_AnimSkeleton;      // per skeleton resource: the library's copy of its hierarchy and rest pose
         int                                             m_GameSteps = 0; float m_GameStepDt = 1.0f / 60.0f;      // the physics steps of this frame, and how long one is (0: this character's body is drawn smoothly between them): see xanimation_step_clock.h
+        double                                          m_GameClock = 0;                // the game's time these poses were made for (a recording's clock)
         float                                           m_GameDt = -1;                  // >= 0: the per-entity state advances by this (the update's game time), not the wall clock
 
         // What an update posed: per entity, its bone worlds (model space) and local pose, stamped with the update that made them
@@ -1234,9 +1235,9 @@ namespace xlionrender
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::ground_hips                 m_GroundHips;   // (GROUND: how far the hips went after the ground)
-            xanimation::landing_give                m_Give; xanimation::righting m_Right; std::chrono::steady_clock::time_point m_RightT{}; xanimation::landing_blow m_Fell; float m_GiveT = 0, m_Gather = 0;      // (a landing's blow in the legs; how the hips came down, model units; Gather: how far it is down on its legs before a leap, of their length: who sends it says it, each frame)
             xanimation::ground_hips                 m_GroundLack;   // (GROUND, on all fours: how far they came down for a standing leg that is too short)
             std::array<float, 3>                    m_GroundDid{};  // (GROUND, for a recording: the hips' way, what the short leg asked, what it got; model units)
+            xanimation::landing_give                m_Give; xanimation::righting m_Right; std::chrono::steady_clock::time_point m_RightT{}; xanimation::landing_blow m_Fell; float m_GiveT = 0, m_Gather = 0;      // (a landing's blow in the legs; how the hips came down, model units; Gather: how far it is down on its legs before a leap, of their length: who sends it says it, each frame)
             std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false; xmath::fvec3 m_HipClip{ 0, 0, 0 }, m_HipClipWas{ 0, 0, 0 }, m_HipWas{ 0, 0, 0 }, m_HipOff{ 0, 0, 0 };     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
             struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f, m_Out = 0, m_From = 0; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; bool m_bAir = false; };      // (Out: seconds since its clip ran out under the fade, 0 while it plays; From: where the clip over it was then. bAir: a clip of the air; the others stay on the floor they ran on while a jump leaves it)
             std::array<float, 8>                    m_FadeHeld{}, m_FadeHeldOld{}; std::size_t m_nFadeHeld = 0;      // (per leg: how much higher the cross-fade has the sole than the new clip has it, and than the one before it)

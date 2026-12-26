@@ -759,7 +759,7 @@ namespace xlionrender
         // fired, the warp. A reader turns it into numbers (slides, pops) and pictures (onion skins, foot paths).
         // One trace per process, shared by every renderer (the edit world and each Play copy draw through their own renderer): "w" tells
         // the worlds apart, "e" is the entity's handle in its world.
-        struct anim_trace { std::mutex m_Lock; std::FILE* m_pFile = nullptr; bool m_bTried = false; std::unordered_map<const void*, int> m_Skeletons; std::unordered_map<std::uint64_t, int> m_Worlds; std::chrono::steady_clock::time_point m_T0; std::uint64_t m_Lines = 0; };
+        struct anim_trace { std::mutex m_Lock; std::FILE* m_pFile = nullptr; bool m_bTried = false; std::unordered_map<const void*, int> m_Skeletons; std::unordered_map<std::uint64_t, int> m_Worlds; std::chrono::steady_clock::time_point m_T0; std::uint64_t m_Lines = 0; std::unordered_map<std::uint64_t, double> m_Ahead; };
         static anim_trace& AnimTrace() noexcept { static anim_trace T; return T; }
         void TraceAnimation(std::uint64_t Entity, const xskeleton::skeleton& Skel, const animation& A, const xmath::fmat4& L2W) noexcept
         {
@@ -792,7 +792,10 @@ namespace xlionrender
                 for (std::size_t i = 0; i < Bones.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", Roles.size() == Bones.size() ? int(Roles[i]) : 0);
                 std::fprintf(&F, "]}\n");
             }
-            const float T = std::chrono::duration<float>(xlioncore::test_clock::Now() - m_Trace.m_T0).count();
+            // ("t": the time this pose was made for. The wall clock at drawing ran ahead of the pose at every late picture, and a reader saw a jump and its return where there was none (2026-12-27). Each world's game
+            // time is laid on the wall clock at its first picture and goes by itself from there; a pose no update made has only the wall clock. "tw": the wall clock, to find late pictures)
+            const double Tw = std::chrono::duration<double>(xlioncore::test_clock::Now() - m_Trace.m_T0).count();
+            const float  T  = float(m_pUpdated && m_pUpdated->Posed(Entity) ? m_pUpdated->m_GameClock + m_Trace.m_Ahead.try_emplace(m_Serial, Tw - m_pUpdated->m_GameClock).first->second : Tw);
             const auto P = L2W.ExtractPosition(); const auto Q = L2W.ExtractRotation().NormalizeSafeCopy();
             const auto Fwd = Q * xmath::fvec3(0, 0, 1);
             // a world is its renderer's serial number, not its address: the edit world is freed for Play and Play's copy took its address,
@@ -808,7 +811,7 @@ namespace xlionrender
                 , P.m_X, P.m_Y, P.m_Z, std::atan2(Fwd.m_X, Fwd.m_Z) * 57.29578f);
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
-            std::fprintf(&F, "]");
+            std::fprintf(&F, "],\"tw\":%.4f", Tw);
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && (TI->second.m_GroundDid[0] != 0 || TI->second.m_GroundDid[1] != 0)) std::fprintf(&F, ",\"gr\":[%.4f,%.4f,%.4f]", TI->second.m_GroundDid[0], TI->second.m_GroundDid[1], TI->second.m_GroundDid[2]);      // (GROUND: the hips' way, what a short leg asked, what it got)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && TI->second.m_FeetGo > 0) std::fprintf(&F, ",\"about\":[%.2f,%.2f,%.2f]", TI->second.m_Pivot, TI->second.m_FeetAsk, TI->second.m_FeetGo);      // (an animal comes about: round a point so far ahead of its hips, its feet so fast)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && !TI->second.m_Near.empty())
