@@ -943,6 +943,8 @@ namespace xlionrender::gi
         static constexpr std::uint32_t      vox_probe_base_v = (1u << 21) * 3 + 4;      // (xlionrender_vox_read.glsl, _vox_levels.glsl)
         // (the per-face freeze's words, a uint a slot, after the probes and their scratch: xlionrender_gi_ref.glsl vox_freeze_base_v - 8 MB)
         static constexpr std::uint32_t      vox_freeze_base_v = vox_probe_base_v + mover_max_v * 12 * 4 * (1 + probe_rays_v);
+        // (the lamps' marks, XLION_VOX_LAMP_MARKS: two halves - one written, one read - of a header and 512 marks of 2 entries: xlionrender_gi_ref.glsl vox_marks_base_v - 33 KB)
+        static constexpr std::uint32_t      vox_marks_base_v = vox_freeze_base_v + (1u << 21) / 4, vox_marks_half_v = 1 + 2 * 512;
         // XLION_VOX_FREEZE=<samples> (1: the face's window, KeepMax; 0: off): the per-face freeze - static_settle_plan v4; on, the global settle stop's default is off
         static int FreezeBudget(int Keep) noexcept { static const int s = [] { const char* p = xlionrender::Env("XLION_VOX_FREEZE"); return p ? std::atoi(p) : 0; }(); return s == 1 ? Keep : s; }
         bool HasMovers(void) const noexcept { return !m_Movers.empty(); }
@@ -969,7 +971,7 @@ namespace xlionrender::gi
             if (dv.Dot(dv) > Cell * Cell * 0.0625f) { m_VoxEyeMoved = std::chrono::steady_clock::now(); m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; m_VoxTravel += std::sqrt(dv.Dot(dv)); m_VoxEyeAt = { Eye.m_X, Eye.m_Y, Eye.m_Z }; }
             const int Keep = KeepMax;
             if (!m_bVox || m_Data.empty() || m_Scene.m_bEmpty || nPixels == 0) return false;
-            const std::size_t nEntries = std::size_t(vox_freeze_base_v) + vox_slots_v / 4;      // (the faces, then the movers' probes: vox_probe_base_v, then their rays' scratch, then the freeze words)
+            const std::size_t nEntries = std::size_t(vox_marks_base_v) + 2 * vox_marks_half_v;      // (the faces, then the movers' probes: vox_probe_base_v, then their rays' scratch, then the freeze words)
             if (!FitScreen(nPixels) || (!m_ClipB[0].m_Private && !FitLocal(m_ClipB[0], 16, nEntries, "GI: voxel store"))) return false;
             // (XLION_VOX_RELIGHT=<connections a frame>, a prototype: rays keep what they found, 200000 of them; that many are relit each frame, no traversal; its buffer a token otherwise)
             static const int s_Relight = [] { const char* p = xlionrender::Env("XLION_VOX_RELIGHT"); return p ? std::atoi(p) : 0; }();
@@ -1091,7 +1093,10 @@ namespace xlionrender::gi
             Push.m_Epoch = (Push.m_Epoch & 0xFFFF) | (s_Incon << 16);
             if (s_bHits) Push.m_Epoch = -Push.m_Epoch;
             static const bool s_bKept = xlionrender::Env("XLION_VOX_NO_KEPT") == nullptr;     // (a hit's direct light from what its surface was found to have: xlionrender_gi_ref_comp.glsl VoxDirectKept)
-            if (s_bKept) Push.m_Bounces = -3;
+            // (XLION_VOX_LAMP_MARKS=1, plan A41, lamp_bounce_design_2026-12-26.md: the lamps' rays mark where they land, a face picks a mark as it picks an emitter.
+            // -10, -11: as -3, and which half of the marks this frame writes - by its own count: the device's frame steps by every window's)
+            static const bool s_bMarks = [] { const char* p = xlionrender::Env("XLION_VOX_LAMP_MARKS"); return p && *p == '1'; }();
+            if (s_bKept) Push.m_Bounces = !s_bMarks ? -3 : (PerFrame > 0 ? m_VoxMarksFrame++ : m_VoxMarksFrame) & 1 ? -11 : -10;
             static const bool s_bFirstOnly = xlionrender::Env("XLION_VOX_FIRST_ONLY") != nullptr;
             if (s_bFirstOnly) Push.m_First |= 2;
             static const float s_BucketAO = [] { const char* p = xlionrender::Env("XLION_VOX_AO_BUCKET"); return p ? float(std::atof(p)) : 0.0f; }();     // (P1 #1 prototype: a contact's rays feed their own records)
@@ -1578,6 +1583,7 @@ namespace xlionrender::gi
         float                               m_VoxTravel = 0.0f;
         double                              m_VoxRaysSince = 0.0;       // the voxels' rays since the lights or the eye last changed (VoxQuiet)
         std::chrono::steady_clock::time_point m_VoxEyeMoved{};
+        std::uint32_t                       m_VoxMarksFrame = 0;      // (the lamps' marks: which half is written)
         int                                   m_VoxSweep = 0;
         static constexpr std::uint32_t      vox_slots_v = 1u << 21;     // (xlionrender_gi_ref_comp.glsl, _gather_frag.glsl)
         std::size_t                         m_VoxCleared = 0;
