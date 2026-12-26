@@ -10,6 +10,7 @@
 // become a mesh of the renderer (referenced, not copied), a MaterialInstance its material (the Material's HDR shader + the instance's textures).
 // A resource not loaded yet is asked for again next frame; until then a mesh is not drawn and a material slot draws with the constant material.
 // ponytail: renderer meshes/materials are kept until the world closes (a recompiled resource is a new pointer: a new entry); evict when it shows.
+#include <map>
 #include <mutex>
 #include "xlionrender_instance.h"
 #include "xlionrender_scene_components.h"
@@ -359,6 +360,7 @@ namespace xlionrender
         // Meshes - one depth, shadows, GI - instead of over the scene picture with their own depth (they covered every Mesh, near or far). The
         // shapes are the old overlay's (xlionrender_renderer.cpp Init: the same xprim_geom calls); a capsule's size is baked into its mesh as
         // xlionrender_capsule_vert.glsl did (round caps at any scale), the others scale by L2W. The color is a constant material's base color.
+        static xmath::fvec3 LinearOf(const xmath::fvec3& C) noexcept { const auto Lin = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }; return { Lin(C.m_X), Lin(C.m_Y), Lin(C.m_Z) }; }     // (the old overlay wrote the color as the display's: sRGB; the scene's base color is linear)
         void AddPrimitive(shape Shape, const xmath::fvec3& Color, const xlioncore::world_pose& T, std::uint64_t Entity) noexcept
         {
             constexpr float CapsuleR = 0.25f;           // (renderer.cpp kCapsuleUnitRadius)
@@ -394,8 +396,7 @@ namespace xlionrender
             xmath::fmat4 L2W;
             L2W.setupSRT(bCapsule ? xmath::fvec3::fromOne() : T.m_Scale, T.m_Rotation, T.m_Position);
             draw D{ .m_Mesh = It->second, .m_L2W = L2W, .m_UserID = Entity, .m_Instance = std::uint64_t(m_InstanceIds.Of(Entity)) };
-            const auto Lin = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };     // (the old overlay wrote the color as the display's: sRGB; the scene's base color is linear)
-            D.m_Material.m_BaseColor = xmath::fvec3(Lin(Color.m_X), Lin(Color.m_Y), Lin(Color.m_Z));
+            D.m_Material.m_BaseColor = LinearOf(Color);
             ++m_Stats.m_Drawn;
             m_Scene.m_Draws.push_back(std::move(D));
         }
@@ -511,6 +512,68 @@ namespace xlionrender
             for (const auto& E : S.m_MoodBody.m_Ears) for (int b = E.m_Tip; b >= 0 && b != E.m_Bone; b = S.m_Parent[std::size_t(b)]) Add(b, E.m_Side > 0 ? part::LEFT_EAR : part::RIGHT_EAR);
         }
 
+        // A material of one colour for a skinned body (the renderer's constant material is not on the skins' path: a body with it was not drawn at all): its default material with a picture of one point. Kept, one a colour
+        struct plain_material { xgpu::texture m_Texture; material_id m_Id; }; std::map<std::uint32_t, plain_material> m_Plain;
+        material_id PlainMaterial(const xmath::fvec3& Color) noexcept
+        {
+            const auto L = LinearOf(Color); const auto Byte = [](float c) { return std::uint32_t(std::lround(255 * std::clamp(c, 0.0f, 1.0f))); }; const std::uint32_t Texel = Byte(L.m_X) | (Byte(L.m_Y) << 8) | (Byte(L.m_Z) << 16);      // (its alpha 0: this colour, not the grid that things without a material wear)
+            if (const auto It = m_Plain.find(Texel); It != m_Plain.end()) return It->second.m_Id;
+            auto& P = m_Plain[Texel]; const auto Mips = std::array{ xgpu::texture::setup::mip_size{ sizeof(Texel) } }; const auto Slots = std::array<xgpu::texture*, 2>{ nullptr, &P.m_Texture };
+            if (m_pDevice->Create(P.m_Texture, { .m_Format = xgpu::texture::format::R8G8B8A8_UNORM, .m_Width = 1, .m_Height = 1, .m_MipSizes = Mips, .m_AllFacesData = { reinterpret_cast<const std::byte*>(&Texel), sizeof(Texel) }, .m_isGamma = false })
+                || m_Renderer.CreateDefaultMaterial(P.m_Id, Slots)) P.m_Id = {};
+            return P.m_Id;
+        }
+
+        // Who can use a handle, and one of them doing it (asked by the editor: handle::m_bSee). GroundAt(P, Up, Down): how high the ground is there, at most Up over P and Down under it; P's own height when there is none. The same place to stand and the same reach as the game's (xanimation::LookAtReach), from where each stands now
+        struct onlooker { std::uint64_t m_Id; std::string m_Name; const skinned_mesh* m_pSkin; const animation* m_pAnim; xmath::fmat4 m_L2W; };
+        template<typename T_GROUND> void SeeHandle(std::uint64_t Id, const handle& H, const xanimation::reach_place& G, const xmath::fquat& Q, std::vector<onlooker>& All, T_GROUND&& GroundAt) noexcept
+        {
+            using namespace xlioncore::resources; using with = handle::user::with; using xanimation::reach_limb;
+            H.m_bSee = false; if (!H.m_pSeen) H.m_pSeen = std::make_shared<handle::seen>(); auto& Out = *H.m_pSeen; Out.m_P = G.m_At; Out.m_Q = Q;
+            const auto GeomOf = [](const skinned_mesh& S) { return S.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, S.m_Geom.m_Instance.m_Value)); };
+            const auto SkelOf = [](const xgeom_skin::xgpu::geom& Ge) { return static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, Ge.getSkeletonRef().m_Instance.m_Value)); };
+            // (one of each kind, the nearest: ten of the same body give one answer)
+            std::ranges::sort(All, {}, [&](const onlooker& O) { return (O.m_L2W.ExtractPosition() - G.m_At).LengthSq(); }); std::vector<const onlooker*> Kinds;
+            for (const auto& O : All) if (Kinds.size() < 4 && !std::ranges::any_of(Kinds, [&](const onlooker* p) { return p->m_pSkin->m_Geom.m_Instance.m_Value == O.m_pSkin->m_Geom.m_Instance.m_Value && std::fabs(p->m_L2W.ExtractScale().m_X - O.m_L2W.ExtractScale().m_X) < 0.02f; }))
+                if (auto* pGe = GeomOf(*O.m_pSkin); pGe && SkelOf(*pGe)) Kinds.push_back(&O);
+            // (what each stands on: in the editor many are placed a little over it, and drop onto it when the game starts)
+            float Floor[4]{}; for (std::size_t k = 0; k < Kinds.size(); ++k) Floor[k] = GroundAt(Kinds[k]->m_L2W.ExtractPosition(), 0.5f, 20.0f);
+            // (found again when the handle or one of them has moved)
+            std::vector<float> Key{ G.m_At.m_X, G.m_At.m_Y, G.m_At.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W, G.m_Grip, float(H.m_Kind) }; for (const auto& p : Kinds) { const auto P = p->m_L2W.ExtractPosition(), F = p->m_L2W * xmath::fvec3(0, 0, 1) - P; for (const float v : { P.m_X, Floor[std::size_t(&p - Kinds.data())], P.m_Z, F.m_X, F.m_Z }) Key.push_back(std::round(20 * v)); Key.push_back(float(p->m_Id & 0xFFFFFF)); }
+            if (Key != Out.m_Key || Out.m_nBodies != int(Kinds.size()))
+            {
+                const auto T0 = std::chrono::steady_clock::now(); const auto Wanted = Out.m_iWanted >= 0 && Out.m_iWanted < int(Out.m_Users.size()) ? std::pair{ Out.m_Users[std::size_t(Out.m_iWanted)].m_Who, Out.m_Users[std::size_t(Out.m_iWanted)].m_With } : std::pair{ std::uint64_t(0), with::HAND };
+                Out.m_Key = Key; Out.m_nBodies = int(Kinds.size()); Out.m_Users.clear(); Out.m_iWanted = -1;
+                for (const auto& p : Kinds)
+                {
+                    const auto& Skel = *SkelOf(*GeomOf(*p->m_pSkin)); const auto& S = SkeletonOf(Skel); auto Pos = p->m_L2W.ExtractPosition(); Pos.m_Y = Floor[std::size_t(&p - Kinds.data())]; const auto Fw = p->m_L2W * xmath::fvec3(0, 0, 1) - Pos; const float Sc = std::max(1e-6f, p->m_L2W.ExtractScale().m_X);
+                    const std::uint64_t Pg = !p->m_pAnim ? 0 : p->m_pAnim->m_Package.empty() ? GeomOf(*p->m_pSkin)->getAnimationRef().m_Instance.m_Value : p->m_pAnim->m_Package.m_Instance.m_Value; const auto* pPkg = Pg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pg)) : nullptr;
+                    xanimation::pose Start = S.m_Rest; xanimation::mouth_habit Habit; if (pPkg && pPkg->getClips().size() && int(pPkg->getBoneNameHashes().size()) == int(S.m_Parent.size()))
+                    {   // (how it stands, and how it goes to the ground: from its clips, once)
+                        auto& Kp = m_StandsAs[{ &Skel, pPkg }]; if (Kp.m_pClips != pPkg->m_pClips) { Kp = { pPkg->m_pClips, S.m_Rest, {} }; if (!xanimation::SampleClip(S, *pPkg, std::max(0, xanimation::StandClip(S, *pPkg)), 0, false, Kp.m_Stand, m_AnimScratch)) Kp.m_Stand = S.m_Rest; if (S.m_Mouth.valid()) Kp.m_Habit = xanimation::MouthHabit(S, *pPkg); }
+                        Start = Kp.m_Stand; Habit = Kp.m_Habit;
+                    }
+                    const auto Body = xanimation::BodyOf(S, Habit); for (const auto Limb : { reach_limb::HAND, reach_limb::MOUTH, reach_limb::TAIL })
+                    {
+                        if (!xanimation::HasLimb(Body, Limb) || (Limb == reach_limb::TAIL && H.m_Kind == handle_kind::PLACE)) continue;      // (how a tail puts a thing down hangs on what it carries)
+                        auto L = xanimation::LookAtReach(Body, Limb, G, Pos, std::atan2(Fw.m_X, Fw.m_Z), Sc, Start);
+                        if (L.m_bHas) if (const float y = GroundAt(L.m_Stand.m_At, 0.4f * Sc, 20.0f); std::fabs(y - Pos.m_Y) > 0.01f) L = xanimation::LookAtReach(Body, Limb, G, xmath::fvec3(Pos.m_X, y, Pos.m_Z), std::atan2(Fw.m_X, Fw.m_Z), Sc, Start);      // (it goes up a step to it, or down)
+                        auto& U = Out.m_Users.emplace_back(); U.m_Who = p->m_Id; U.m_Name = p->m_Name; U.m_With = with(Limb); U.m_iHand = L.m_Stand.m_Hand; U.m_bHolds = L.m_bHas; U.m_bRoom = L.m_bRoom; U.m_Scale = Sc; if (!L.m_bHas) continue;
+                        const auto Turn = xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), L.m_Stand.m_Yaw); U.m_Miss = L.m_Miss; U.m_Over = L.m_Over; U.m_Walk = L.m_Stand.m_Way; U.m_At = L.m_Stand.m_At; U.m_Yaw = L.m_Stand.m_Yaw; U.m_End = U.m_At + Turn * L.m_Out.m_Point * Sc; U.m_Worlds.resize(S.m_Parent.size()); xanimation::ComputeBoneWorlds(S.view(), L.m_Pose, U.m_Worlds);
+                        U.m_Wide = 0.1f * Sc; for (const auto& Leg : S.m_Warp.m_Legs) { const auto F = U.m_Worlds[std::size_t(Leg.m_Ball >= 0 ? Leg.m_Ball : Leg.m_Foot)].ExtractPosition(); U.m_Wide = std::max(U.m_Wide, 1.15f * Sc * std::hypot(F.m_X, F.m_Z)); }
+                        if (U.m_Who == Wanted.first && U.m_With == Wanted.second) Out.m_iWanted = int(Out.m_Users.size()) - 1;
+                    }
+                }
+                std::string T = H.UsedByText(); H.m_bSee = false; std::printf("[HandleSee] entity 0x%llX, used by: %s (%.2f ms)\n", (unsigned long long)Id, T.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count()); std::fflush(stdout);
+            }
+            // the one that was asked for; else the first that gets there, else the one that comes nearest
+            int i = Out.m_iWanted < int(Out.m_Users.size()) ? Out.m_iWanted : -1; if (i < 0) for (int k = 0; k < int(Out.m_Users.size()); ++k) if (const auto& U = Out.m_Users[std::size_t(k)]; U.m_bHolds && (i < 0 || (U.Reaches() && !Out.m_Users[std::size_t(i)].Reaches()) || (!U.Reaches() && !Out.m_Users[std::size_t(i)].Reaches() && U.m_Miss < Out.m_Users[std::size_t(i)].m_Miss))) i = k;
+            Out.m_iShown = i; if (i < 0) return; const auto& U = Out.m_Users[std::size_t(i)]; const auto It = std::ranges::find(Kinds, U.m_Who, [](const onlooker* p) { return p->m_Id; }); if (It == Kinds.end()) return;
+            const auto& Skin = *(*It)->m_pSkin; auto* pGe = GeomOf(Skin); m_PoseWorlds = U.m_Worlds; xmath::fmat4 L2W; L2W.setupSRT(xmath::fvec3(U.m_Scale), xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), U.m_Yaw), U.m_At); const xmath::fvec3 C = U.Reaches() ? xmath::fvec3(0.42f, 0.78f, 0.50f) : xmath::fvec3(0.86f, 0.38f, 0.32f);
+            DrawSkin(Skin, *pGe, *SkelOf(*pGe), L2W, Id ^ (0x5EEull << 52), Id, &C);
+        }
+        struct stands_as { const void* m_pClips = nullptr; xanimation::pose m_Stand; xanimation::mouth_habit m_Habit; }; std::map<std::pair<const void*, const void*>, stands_as> m_StandsAs;
+
         void AddSkinnedMesh(const skinned_mesh& Skin, const animation* pAnim, const xmath::fmat4& L2W, std::uint64_t Entity, const xlioncore::physics::ragdoll* pRagdoll = nullptr, float Alpha = 1.0f) noexcept
         {
             using namespace xlioncore::resources;
@@ -561,8 +624,14 @@ namespace xlionrender
             }
             if (pAnim) TraceAnimation(Entity, *pSkel, *pAnim, L2W);
             if (pAnim && pAnim->m_bSeeBones) SeeBones(*pSkel, *pAnim, L2W);
+            DrawSkin(Skin, *pGeom, *pSkel, L2W, Entity, Entity);
+        }
 
-            auto& E = m_Skinned[Entity];
+        // A skinned mesh in the pose of m_PoseWorlds. Key: whose bones these are (one entity can be drawn twice, in two poses); Entity: what a click on it picks; pPlain: all of it in this one colour (as displayed)
+        void DrawSkin(const skinned_mesh& Skin, xgeom_skin::xgpu::geom& Geom, const xskeleton::skeleton& Skel, const xmath::fmat4& L2W, std::uint64_t Key, std::uint64_t Entity, const xmath::fvec3* pPlain = nullptr) noexcept
+        {
+            auto* const pGeom = &Geom; const auto* const pSkel = &Skel; const auto Bones = Skel.getBones(); const int nBones = int(Bones.size()); if (int(m_PoseWorlds.size()) != nBones) return;
+            auto& E = m_Skinned[Key];
             if (E.m_pGeom != pGeom || E.m_nBones != nBones)
             {
                 ReleaseSkinned(E);
@@ -609,9 +678,9 @@ namespace xlionrender
             });
             E.m_Last = m_SkinMatrices;
 
-            draw D{ .m_Mesh = E.m_Mesh[k], .m_L2W = L2W, .m_UserID = Entity, .m_Instance = std::uint64_t(m_InstanceIds.Of(Entity)) | (std::uint64_t(gi_role::RECEIVER) << draw_gi_role_shift_v) };
+            draw D{ .m_Mesh = E.m_Mesh[k], .m_L2W = L2W, .m_UserID = Entity, .m_Instance = std::uint64_t(m_InstanceIds.Of(Key)) | (std::uint64_t(gi_role::RECEIVER) << draw_gi_role_shift_v) };
             const auto Defaults = pGeom->getDefaultMaterialInstances();
-            D.m_Materials.resize(Defaults.size());
+            D.m_Materials.resize(std::max<std::size_t>(1, Defaults.size())); if (pPlain) for (auto& M : D.m_Materials) M = PlainMaterial(*pPlain); else
             for (std::size_t i = 0; i < Defaults.size(); ++i)
             {
                 const auto* pSlot = Skin.m_bOverrideMaterials && i < Skin.m_Slots.size() ? &Skin.m_Slots[i] : nullptr;
@@ -740,6 +809,12 @@ namespace xlionrender
             {
                 const auto& O = Ti->second.m_HoldOut; const auto Hi = Src.m_Holds.find(Entity); const auto P = Hi == Src.m_Holds.end() ? xmath::fvec3(0, 0, 0) : Hi->second.m_ThingP; const auto Q = Hi == Src.m_Holds.end() ? xmath::fquat(0, 0, 0, 0) : Hi->second.m_ThingQ;
                 std::fprintf(&F, ",\"hold\":[%d,%d,%.3f,%.1f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]", int(O.m_Phase), O.m_Hand, O.m_W, O.m_Miss * 1000, P.m_X, P.m_Y, P.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W);
+            }
+            // (a tail that uses or carries something: the phase, how far it has come, short by (mm), where the bar is from where its bone has it (mm, -1: it carries it), then the thing as in "hold")
+            if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_TailOut.m_Hand >= 0)
+            {
+                const auto& O = Ti->second.m_TailOut; const auto Ri = Src.m_TailReaches.find(Entity); const auto Hi = Src.m_TailHolds.find(Entity); const auto P = Hi == Src.m_TailHolds.end() ? xmath::fvec3(0, 0, 0) : Hi->second.m_ThingP; const auto Q = Hi == Src.m_TailHolds.end() ? xmath::fquat(0, 0, 0, 0) : Hi->second.m_ThingQ; const auto b = std::size_t(std::max(0, O.m_Bone));
+                std::fprintf(&F, ",\"tail\":[%d,%.3f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]", int(O.m_Phase), O.m_W, O.m_Miss * 1000, Hi != Src.m_TailHolds.end() || Ri == Src.m_TailReaches.end() || b >= m_PoseWorlds.size() ? -1.0f : (L2W * (m_PoseWorlds[b].ExtractPosition() + m_PoseWorlds[b].ExtractRotation().NormalizeSafeCopy() * O.m_Grasp) - Ri->second.m_At.m_At).Length() * 1000, P.m_X, P.m_Y, P.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W);
             }
             // (per wrist: the degrees the skin there is wrung by - the hand against the last bone before it - and those the forearm is turned about itself; the positions do not show a twist)
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !SI->second.m_Wrists.empty() && m_PoseWorlds.size() == SI->second.m_Parent.size())
@@ -1006,6 +1081,7 @@ namespace xlionrender
             m_Renderer.DestroyView(m_View);
             m_Overrides.Clear(m_Renderer);
             for (auto& [Key, M] : m_Materials) m_Renderer.DestroyMaterial(M.m_Id);
+            for (auto& [Key, P] : m_Plain) { if (P.m_Id.isValid()) m_Renderer.DestroyMaterial(P.m_Id); if (P.m_Texture.m_Private) m_pDevice->Destroy(std::move(P.m_Texture)); }
             for (auto& [Key, M] : m_Meshes)     m_Renderer.DestroyMesh(M.m_Id);
             for (auto& [Key, M] : m_PrimMeshes) m_Renderer.DestroyMesh(M);
             for (auto& [Key, E] : m_Skinned)    ReleaseSkinned(E);

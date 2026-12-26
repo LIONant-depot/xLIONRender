@@ -18,7 +18,7 @@ void main()
 #ifdef XLION_GBUFFER_OUTPUT
 	, texture(SamplerDiffuseMap, In.UV).rgb
 #else
-	, UBOLight.ShadowLevels[2].x > 0.5 ? GridTriplanarAlbedo(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, normalize(In.Normal.xyz), In.wSpacePosition.xyz)     // (XLION_GRID_DEFAULT_MATERIAL=1: the editor grid, world space, triplanar)
+	, UBOLight.ShadowLevels[2].x > 0.5 && texture(SamplerDiffuseMap, In.UV).a > 0.5 ? GridTriplanarAlbedo(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, normalize(In.Normal.xyz), In.wSpacePosition.xyz)     // (XLION_GRID_DEFAULT_MATERIAL=1: the editor grid, world space, triplanar; a picture that is see-through asks for its own colour: scene_renderer::PlainMaterial)
 	                                      : texture(SamplerDiffuseMap, In.UV).rgb
 #endif
 	, 1

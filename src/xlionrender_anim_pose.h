@@ -611,8 +611,9 @@ namespace xlionrender
             }
             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_bTrav) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);      // (last: whatever moved the body, the hand stays on the edge)
             else if (m_pSpringAnim && pL2W && m_pSpringAnim->m_Fight == animation::fight::STRIKE && m_pSpringAnim->m_FightWith) HoldHands(Skel, S, Entity, *m_pSpringAnim, *pL2W);
-            if (bDown) { auto& Tr = m_Tracks[Entity]; Tr.m_Reach = {}; Tr.m_Hold = {}; Tr.m_ReachOut = {}; Tr.m_HoldOut = {}; Tr.m_Mouth = {}; }      // (fallen: up again, its hand does not come from where it was)
+            if (bDown) { auto& Tr = m_Tracks[Entity]; Tr.m_Reach = {}; Tr.m_Hold = {}; Tr.m_ReachOut = {}; Tr.m_HoldOut = {}; Tr.m_Mouth = {}; Tr.m_TailHold = {}; Tr.m_TailOut = {}; }      // (fallen: up again, its hand does not come from where it was)
             if (pL2W && (S.m_Reach.valid() || S.m_Mouth.valid()) && !bDown) ReachOut(S, Entity, *pL2W);       // (a hand or a mouth that uses a thing: on whatever the body does)
+            if (pL2W && S.m_TailHold.valid() && !bDown) TailOut(S, Entity, *pL2W);       // (after them: a mouth that bows moves the hips)
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
@@ -684,12 +685,23 @@ namespace xlionrender
         // A hand that uses a thing (Handle): who asks and where it is now, world (the Animation system's; gone from here, the hand goes back by itself)
         // m_Holds: the same for the hand that carries one; the place goes with the character (m_bOwn: it is in its own space) until the thing is put down. m_ThingP, Q: where the thing is (for the recording)
         struct reach_ask { std::uint64_t m_For = 0; xanimation::reach_place m_At; bool m_bOwn = false; xmath::fvec3 m_ThingP{ 0, 0, 0 }; xmath::fquat m_ThingQ = xmath::fquat::fromIdentity(); };
-        std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds;
+        std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds, m_TailReaches, m_TailHolds;      // (a tail's are its own: it holds one thing while the mouth or a hand has another)
+        static xanimation::reach_place InOwn(xanimation::reach_place G, const xmath::fmat4& L2W) noexcept      // (a place in the world as one in the character's own space)
+        {
+            const auto In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X); G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; G.m_Grip /= Sc; if (G.m_Hand.Dot(G.m_Hand) > 0.5f) G.m_Hand = (In * G.m_Hand).NormalizeCopy(); return G;
+        }
+        void TailOut(const xanimation::skeleton_data& S, std::uint64_t Entity, const xmath::fmat4& L2W)
+        {
+            auto& Tr = m_Tracks[Entity]; const auto Hi = m_TailHolds.find(Entity), Ri = m_TailReaches.find(Entity); const auto* pAsk = Hi != m_TailHolds.end() ? &Hi->second : Ri != m_TailReaches.end() ? &Ri->second : nullptr;
+            if (!pAsk && Tr.m_TailHold.m_Phase == xanimation::reach_phase::NONE) { Tr.m_TailOut = {}; return; } const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X); thread_local xanimation::pose Keep; if (!xlionrender::ReachShows()) Keep = m_AnimPose;
+            xanimation::tail_params Pm; Pm.m_Pace *= std::sqrt(Sc); Tr.m_TailOut = xanimation::ReachTail(S.view(), S.m_TailHold, m_AnimPose, pAsk ? pAsk->m_For : 0, pAsk ? pAsk->m_bOwn ? pAsk->m_At : InOwn(pAsk->m_At, L2W) : xanimation::reach_place{}, Tr.m_TailHold, std::max(0.0f, std::min(m_GameDt, 0.1f)), Pm);
+            Tr.m_TailOut.m_Miss *= Sc; if (!xlionrender::ReachShows()) m_AnimPose = Keep;
+        }
         void ReachOut(const xanimation::skeleton_data& S, std::uint64_t Entity, const xmath::fmat4& L2W)
         {
-            auto& Tr = m_Tracks[Entity]; const auto In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
+            auto& Tr = m_Tracks[Entity]; const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
             thread_local xanimation::pose Keep; if (!xlionrender::ReachShows()) Keep = m_AnimPose;
-            const auto Mine = [&](xanimation::reach_place G) { G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; G.m_Grip /= Sc; if (G.m_Hand.Dot(G.m_Hand) > 0.5f) G.m_Hand = (In * G.m_Hand).NormalizeCopy(); return G; };
+            const auto Mine = [&](const xanimation::reach_place& G) { return InOwn(G, L2W); };
             if (!S.m_Reach.valid())
             {   // (an animal: one mouth, that goes to a place, or keeps shut round what it has while the clips move the head)
                 const auto Hi = m_Holds.find(Entity), Ri = m_Reaches.find(Entity); const bool bHas = Hi != m_Holds.end(), bPut = bHas && !Hi->second.m_bOwn; const auto* pAsk = bPut ? &Hi->second : !bHas && Ri != m_Reaches.end() ? &Ri->second : nullptr;
@@ -1194,7 +1206,7 @@ namespace xlionrender
         {
             std::uint64_t                           m_Source = 0;
             const void*                             m_pSkel  = nullptr;
-            xanimation::reach_state                 m_Reach, m_Hold; xanimation::reach_result m_ReachOut, m_HoldOut; unsigned m_ReachBusy = 0; xanimation::mouth_state m_Mouth; xanimation::mouth_habit m_MouthHabit;        // (a hand that uses a thing; busy: a bit per hand not to use)
+            xanimation::reach_state                 m_Reach, m_Hold; xanimation::reach_result m_ReachOut, m_HoldOut; unsigned m_ReachBusy = 0; xanimation::mouth_state m_Mouth; xanimation::tail_state m_TailHold; xanimation::reach_result m_TailOut; xanimation::mouth_habit m_MouthHabit;        // (a hand that uses a thing; busy: a bit per hand not to use)
             xanimation::pose                        m_Cur, m_Prev;
             std::chrono::steady_clock::time_point   m_T;
             xanimation::inertializer                m_In;

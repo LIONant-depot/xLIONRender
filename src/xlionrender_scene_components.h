@@ -20,6 +20,7 @@
 #include "dependencies/xLIONCore/src/physics/xlioncore_physics_api.h"     // pushed_body (PushOnContact's drill)     // the Mesh's slots and their parameters, as loaded (the inspector's rows)
 #include "xlionrender_animation_component.h"   // the Animation component (its own header: a tool that reads it needs none of the others - their reflection reads the resources of the core it is compiled against)
 #include "dependencies/xLIONRender/src/xlionrender_expression_component.h"
+#include "dependencies/xLIONRender/src/xlionrender_handle_component.h"
 #include "plugins/xmaterial.plugin/source/xmaterial_xgpu_rsc_loader.h"
 #include "plugins/xmaterial_instance.plugin/source/xmaterial_instance_xgpu_rsc_loader.h"
 #include "plugins/xmaterial.plugin/source/xmaterial_runtime.h"
@@ -597,38 +598,6 @@ namespace xlionrender
         , obj_member<"Turn",   &socket::m_Turn, member_help<"Its turn on the bone, degrees about the bone's X, Y and Z">>
         , obj_member<"Weight", &socket::m_Weight, member_help<"What it weighs, in kg, for the character that carries it. Hit or knocked over, the character has it in its hand: it swings the arm, it pulls, it lies under or beside him, and he is harder to push. 0: it weighs nothing">>
         , obj_member<"BoneFound", +[](socket& S, bool bRead, int& V) { if (bRead) V = S.m_iBone; }, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"The bone's index in the parent's skeleton (-1: not found yet: no parent character, its skin not loaded, or no bone of that name)">>
-        )
-    };
-
-    enum class handle_kind : std::uint8_t { PRESS, HOLD, TAKE, PLACE };
-    static constexpr auto handle_kind_v = std::array
-    { xproperty::settings::enum_item("PRESS", handle_kind::PRESS)
-    , xproperty::settings::enum_item("HOLD",  handle_kind::HOLD)
-    , xproperty::settings::enum_item("TAKE",  handle_kind::TAKE)
-    , xproperty::settings::enum_item("PLACE", handle_kind::PLACE)
-    };
-
-    // A place a hand goes to: put this on an entity on (or as a child of) a button, a door, a lever. Where the entity is, the hand goes; its blue arrow (+Z) points out of the thing, toward the one who uses it;
-    // its green arrow (+Y) runs along the bar that is held. Any character that has a hand can use it (Locomotion.Action "Use", or the player's Action button near it): it walks up, chooses the hand, reaches, and lets go.
-    // On a door or a drawer (a body with a PhysicsJoint, REVOLUTE or PRISMATIC, this entity or the root it is a child of) HOLD opens it, or closes it when it is open
-    struct handle
-    {
-        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "Handle" };
-
-        handle_kind                     m_Kind      = handle_kind::PRESS;
-        std::string                     m_Name;                         // asked by it: Action "Use Lever". Empty: the nearest one is used
-        bool                            m_bOn       = false;            // (a hand is on it now; not saved)
-        int                             m_Count     = 0;                // (how many times a hand has come onto it since Play; not saved)
-        std::uint64_t                   m_By        = 0;                // (whose; not saved)
-        float                           m_Thick     = 0.03f;            // m: how thick what the fingers close round is there. 0: the hand stays flat
-
-        XPROPERTY_DEF
-        ( "Handle", handle
-        , obj_member<"Kind",  &handle::m_Kind, member_enum_span<handle_kind_v>, member_help<"PRESS: the index finger pushes it and leaves. HOLD: the hand closes round it and stays while it is asked to; a door or a drawer (a body on a PhysicsJoint) is opened, or closed when it is open. TAKE: it is picked up and carried off (Action \"Put\" puts it down, \"Drop\" lets it fall). PLACE: where a thing that is carried is put down">>
-        , obj_member<"Name",  &handle::m_Name, member_help<"Optional. A character asked for it by name (Locomotion.Action \"Use Lever\") comes from anywhere; without a name the nearest handle is used">>
-        , obj_member<"Thick", &handle::m_Thick, member_help<"HOLD and TAKE: how thick it is where the hand closes round it, in metres (a broom's stick 0.03, a cup 0.08). 0: the hand stays flat on it">>
-        , obj_member<"On",    &handle::m_bOn, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"A hand is on it now">>
-        , obj_member<"Count", &handle::m_Count, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"How many times a hand has come onto it since the game started">>
         )
     };
 
