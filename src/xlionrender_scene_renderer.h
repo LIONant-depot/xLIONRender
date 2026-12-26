@@ -118,6 +118,7 @@ namespace xlionrender
             float                               m_Margin = 0;       // how far its mesh reaches past those bones at rest (each side, the largest)
         };
         std::unordered_map<std::uint64_t, skinned_entity> m_Skinned;
+        std::unordered_map<const void*, std::shared_ptr<gi::character_load>> m_GIPieces;     // per skinned geometry (XLION_GI_CHARACTERS); let go with its last user (Begin)
         std::vector<xmath::fmat4>                       m_PoseWorlds, m_SkinMatrices, m_CheckWorlds;
         xanimation::pose                                m_RdPose;                       // (scratch: a ragdoll's local pose)
         std::vector<xanimation::rigid>                  m_RdAnim, m_RdOut;
@@ -699,6 +700,21 @@ namespace xlionrender
             });
             E.m_Last = m_SkinMatrices;
 
+            std::shared_ptr<const gi::character_pieces> pPieces;       // (XLION_GI_CHARACTERS)
+            if (gi::CharactersInLight()[0] > 0 && m_Scene.m_GI.m_bEnable && !pPlain)
+            {
+                auto& P = m_GIPieces[pGeom];
+                if (!P)      // (its arrays copied here, the cut on a worker, as MeshOf's: until then the character is not in the light)
+                {
+                    const auto T0 = std::chrono::steady_clock::now();
+                    P = std::make_shared<gi::character_load>();
+                    std::vector<int> Parents; for (const auto& B : Bones) Parents.push_back(int(B.m_iParent));
+                    auto Copy = std::make_shared<gi::geom_skin_copy<xgeom_skin::geom>>(static_cast<const xgeom_skin::geom&>(*pGeom));
+                    gi::Scheduler().SubmitLambda(xscheduler::str_v<"GI character">, [P, Copy, Parents = std::move(Parents)]() noexcept { P->m_pPieces = gi::MakeCharacterPieces(*Copy, Parents); P->m_bDone.store(true, std::memory_order_release); });
+                    std::printf("GICHARACTER copied in %.2f ms on the main thread\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count()); std::fflush(stdout);
+                }
+                if (P->m_bDone.load(std::memory_order_acquire)) pPieces = P->m_pPieces;
+            }
             draw D{ .m_Mesh = E.m_Mesh[k], .m_L2W = L2W, .m_UserID = Entity, .m_Instance = std::uint64_t(m_InstanceIds.Of(Key)) | (std::uint64_t(gi_role::RECEIVER) << draw_gi_role_shift_v) };
             const auto Defaults = pGeom->getDefaultMaterialInstances();
             D.m_Materials.resize(std::max<std::size_t>(1, Defaults.size())); if (pPlain) for (auto& M : D.m_Materials) M = PlainMaterial(*pPlain); else
@@ -710,6 +726,12 @@ namespace xlionrender
                 m_Stats.m_ConstantSlots += !D.m_Materials[i].isValid();
             }
             ++m_Stats.m_Drawn;
+            if (pPieces)
+            {
+                D.m_GIPieceL2W.reserve(pPieces->m_Pieces.size());
+                for (const auto& P : pPieces->m_Pieces) D.m_GIPieceL2W.push_back(L2W * m_SkinMatrices[std::size_t(P.m_Bone)]);
+                D.m_pGIPieces = std::move(pPieces);
+            }
             if (E.m_Margin >= 0)
             {
                 xmath::fbbox B{ xmath::fvec3(1e30f), xmath::fvec3(-1e30f) };
@@ -992,6 +1014,8 @@ namespace xlionrender
             for (auto It = m_Skinned.begin(); It != m_Skinned.end();)
                 if (m_Frame - It->second.m_Frame > 2u * skin_frames_v) { ReleaseSkinned(It->second); It = m_Skinned.erase(It); }
                 else ++It;
+            // (a geometry nobody draws: its address may be another's later)
+            if (!m_GIPieces.empty()) std::erase_if(m_GIPieces, [&](const auto& P) { return std::ranges::none_of(m_Skinned, [&](const auto& S) { return S.second.m_pGeom == P.first; }); });
 
             // The override slots not drawn last frame let their materials go
             for (auto It = m_OverrideSlots.begin(); It != m_OverrideSlots.end();)

@@ -4,7 +4,7 @@
 // root code and its world id. The includer declares the buffers with these names (std430):
 //   GINode     { uint m_W[16]; }                        GIBvhNodes[]        (64 bytes: 0-2 the origin, floats; 3 an exponent per axis; 4-9 the children's bytes, x lo, x hi, y lo ..; 10-13 the child codes; 14-15 the children front to back per ray octant, a byte an octant)
 //   GITri4     { vec4 m_V0[3], m_E1[3], m_E2[3]; ivec4 m_Tri; }   GIBvhTri4[]
-//   GIInstance { vec4 m_W2L[3]; ivec4 m_Info; }         GIBvhInstances[]       (m_Info.x: root code, .y: world instance)
+//   GIInstance { vec4 m_W2L[3]; ivec4 m_Info; }         GIBvhInstances[]       (m_Info.x: root code, .y: world instance, .z: not 0: a character's piece)
 //   int                                                 GIBvhTlasLeaves[]      (per leaf first, count; the primitives from g_GIBvhPrimOffset)
 // and sets g_GIBvhTlasRoot, g_GIBvhPrimOffset
 
@@ -12,6 +12,9 @@ int g_GIBvhTlasRoot   = 0;
 int g_GIBvhPrimOffset = 0;
 bool g_GIBvhAnyHit = false;
 bool g_GIBvhInstMasked = false;     // (GI_BVH_ALPHA: the instance being walked has masked triangles - read once as the walk enters it, not per candidate)        // the first hit before TMax ends the walk (a shadow ray: gi::world::Occluded), not the nearest
+#ifdef GI_BVH_PIECES
+bool g_GIBvhPiece = false;          // (the instance being walked is a character's piece, m_Info.z: rigid, so the bent skin a ray starts on can lie inside it - its back faces stop nothing)
+#endif
 bool g_GIBvhSeeThrough = false;     // the casts leave the see-through triangles out (GISeeThrough(world instance, triangle), the includer's when it
                                     // defines GI_BVH_SEE_THROUGH); the shadow rays do not, as gi::world::Occluded
 #ifndef GI_BVH_SEE_THROUGH
@@ -74,6 +77,9 @@ int GIIntersectTri4(int Row, int Inst, vec3 O, vec3 D, float TMax, out float Dis
         const vec3 P  = cross(D, E2);
         const float det = dot(E1, P);
         if (abs(det) <= 1e-12) continue;
+#ifdef GI_BVH_PIECES
+        if (g_GIBvhPiece && det < 0.0) continue;
+#endif
         if (g_GIBvhSeeThrough && GISeeThrough(Inst, GIBvhTri4[Row].m_Tri[k])) continue;
         const float inv = 1.0 / det;
         const vec3 Tv = O - vec3(GIBvhTri4[Row].m_V0[0][k], GIBvhTri4[Row].m_V0[1][k], GIBvhTri4[Row].m_V0[2][k]);
@@ -123,6 +129,9 @@ gi_hit GICast(vec3 O, vec3 D, float TMax)
             Inv = GISafeInverse(Rd);
             Near = ivec3(Inv.x < 0.0 ? 1 : 0, Inv.y < 0.0 ? 3 : 2, Inv.z < 0.0 ? 5 : 4);
             Inst = GIBvhInstances[p].m_Info.y;
+#ifdef GI_BVH_PIECES
+            g_GIBvhPiece = GIBvhInstances[p].m_Info.z != 0;
+#endif
 #ifdef GI_BVH_ALPHA
             g_GIBvhInstMasked = GIInstMasked(Inst);
 #endif
@@ -203,6 +212,9 @@ gi_hit GICast(vec3 O, vec3 D, float TMax)
                 const vec4 R0 = GIBvhInstances[p].m_W2L[0], R1 = GIBvhInstances[p].m_W2L[1], R2 = GIBvhInstances[p].m_W2L[2];
                 const vec3 MO = vec3(dot(R0.xyz, O) + R0.w, dot(R1.xyz, O) + R1.w, dot(R2.xyz, O) + R2.w);
                 const vec3 MD = vec3(dot(R0.xyz, D), dot(R1.xyz, D), dot(R2.xyz, D));
+#ifdef GI_BVH_PIECES
+                g_GIBvhPiece = GIBvhInstances[p].m_Info.z != 0;
+#endif
                 GIWalkMesh(GIBvhInstances[p].m_Info.x, MO, MD, GIBvhInstances[p].m_Info.y, H);
                 if (g_GIBvhAnyHit && H.m_Inst >= 0) return H;
             }

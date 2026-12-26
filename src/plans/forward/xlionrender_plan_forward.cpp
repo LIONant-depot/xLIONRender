@@ -67,8 +67,14 @@ namespace xlionrender
         constexpr std::uint32_t s_GIRefComp[] = {           // the GI's ground truth (XLION_GI_REF)
             #include "xlionrender_gi_ref_comp.h"
         };
+        constexpr std::uint32_t s_GIRefCharsComp[] = {      // the same with the characters in it (XLION_GI_CHARACTERS)
+            #include "xlionrender_gi_ref_chars_comp.h"
+        };
         constexpr std::uint32_t s_GIVoxComp[] = {           // the voxel rays
             #include "xlionrender_gi_vox_comp.h"
+        };
+        constexpr std::uint32_t s_GIVoxCharsComp[] = {      // the same with the characters in them (XLION_GI_CHARACTERS=2)
+            #include "xlionrender_gi_vox_chars_comp.h"
         };
         constexpr std::uint32_t s_GIClipComp[] = {          // experiment X1: the clipmap (XLION_GI_CLIP)
             #include "xlionrender_gi_clip_comp.h"
@@ -224,7 +230,9 @@ namespace xlionrender
             const std::span<const std::uint32_t> GISurfelPass = m_Device.hasSubgroupClustered()
                 ? std::span<const std::uint32_t>{ s_GISurfelPassComp }
                 : std::span<const std::uint32_t>{ s_GISurfelPassCompNoClustered };
-            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, s_GIRefComp, s_GIVoxComp }) )
+            const int Chars = m_pGITrace->m_CharactersIn = gi::CharactersInLight()[0];
+            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : std::span<const std::uint32_t>{ s_GIVoxComp };
+            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp }) )
                 { m_pGITrace.reset(); m_bGITraceFailed = true; }
         }
         // The light lives on the GPU (m_bGPUOwned). Turned off, the GPU's light comes back into the world first (a read back: one frame
@@ -353,6 +361,60 @@ namespace xlionrender
                     for( const auto& G : S.m_Ghosts ) Owners.push_back({ G.m_Chunk < Ids.size() ? Ids[G.m_Chunk] : -1, int(G.m_Local) });
                     W.SetGhosts(Ids[k], S.m_nOwned, std::move(Owners));
                 }
+        }
+        // The characters (xlionrender_gi_characters.h): the nearest ones' pieces moved with their bones. A character that leaves hides its pieces for the next one of its kind:
+        // no new instances, so no whole pack (a crowd walks in and out of the nearest all the time)
+        if( const auto [Kind, nMost] = gi::CharactersInLight(); Kind > 0 )
+        {
+            XPROFILE_SCOPE("GI: characters");
+            const auto T0 = std::chrono::steady_clock::now();
+            std::vector<std::pair<float, std::size_t>> Near;
+            for( std::size_t i = 0; i < Scene.m_Draws.size(); ++i )
+                if( const auto& D = Scene.m_Draws[i]; D.m_pGIPieces && D.m_GIPieceL2W.size() == D.m_pGIPieces->m_Pieces.size() ) { const auto d = D.m_L2W.ExtractPosition() - Eye; Near.push_back({ d.Dot(d), i }); }
+            const std::size_t nAll = Near.size();
+            std::ranges::sort(Near);
+            if( Near.size() > std::size_t(nMost) ) Near.resize(std::size_t(nMost));
+            bool bMoved = false; int nPieces = 0;
+            std::vector<std::size_t> Wait;
+            const auto Put = [&](gi_character& C, const draw& D)
+            {
+                C.m_Owner = std::uint32_t(D.m_Instance); C.m_Render = m_GIRender;
+                const auto& Ps = D.m_pGIPieces->m_Pieces;
+                const bool bNew = C.m_Ids.empty();
+                C.m_Last.resize(Ps.size());
+                for( std::size_t k = 0; k < Ps.size(); ++k )
+                {
+                    const auto& M = D.m_GIPieceL2W[k];
+                    // ponytail: one grey for every character; its materials' mean colour when the light is worth keeping
+                    if( bNew ) C.m_Ids.push_back(W.AddPiece(Ps[k].m_Mesh, M, xmath::fvec3{ 0.5f, 0.5f, 0.5f }, Kind));
+                    else if( C.m_bHidden || std::memcmp(&C.m_Last[k], &M, sizeof(M)) != 0 ) W.MovePiece(C.m_Ids[k], M, false);
+                    // (moved: a corner of its box by 2 mm; a breath starts nothing over)
+                    if( !bNew && !C.m_bHidden ) { const auto& B = Ps[k].m_Mesh; if( (C.m_Seen[k] * B.m_Lo - M * B.m_Lo).Length() > 0.002f || (C.m_Seen[k] * B.m_Hi - M * B.m_Hi).Length() > 0.002f ) { bMoved = true; C.m_Seen[k] = M; } }
+                    C.m_Last[k] = M;
+                }
+                if( bNew || C.m_bHidden ) { bMoved = true; C.m_Seen = C.m_Last; }
+                C.m_bHidden = false; nPieces += int(Ps.size());
+            };
+            for( const auto& [d, i] : Near )
+            {
+                const auto& D = Scene.m_Draws[i];
+                const auto It = std::ranges::find_if(m_GICharacters, [&](const gi_character& C) { return C.m_pPieces == D.m_pGIPieces && C.m_Owner == std::uint32_t(D.m_Instance) && C.m_Render != m_GIRender; });
+                if( It != m_GICharacters.end() ) Put(*It, D); else Wait.push_back(i);
+            }
+            for( const auto i : Wait )
+            {
+                const auto& D = Scene.m_Draws[i];
+                auto It = std::ranges::find_if(m_GICharacters, [&](const gi_character& C) { return C.m_pPieces == D.m_pGIPieces && C.m_Render != m_GIRender; });
+                if( It == m_GICharacters.end() ) { m_GICharacters.push_back({ .m_pPieces = D.m_pGIPieces }); It = m_GICharacters.end() - 1; }
+                else It->m_bHidden = true;      // (another's: all of it placed again)
+                Put(*It, D);
+            }
+            for( auto& C : m_GICharacters ) if( C.m_Render != m_GIRender && !C.m_bHidden ) { for( const int Id : C.m_Ids ) W.MovePiece(Id, {}, true); C.m_bHidden = true; bMoved = true; }
+            if( bMoved ) ++m_GICharacterGen;
+            m_GITrack.resize(std::max(m_GITrack.size(), std::size_t(W.InstanceCount())));
+            static double s_Ms = 0; static int s_n = 0, s_nMoved = 0;      // (measurement)
+            s_Ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count(); s_nMoved += bMoved;
+            if( ++s_n == 120 ) { std::printf("GICHARACTERS %zu of %zu in the rays, %d pieces, %.3f ms a frame on the CPU, moved in %d of 120 frames\n", Near.size(), nAll, nPieces, s_Ms / s_n, s_nMoved); std::fflush(stdout); s_Ms = 0; s_n = s_nMoved = 0; }
         }
         XPROFILE_SCOPE("GI: retire and lights");
         const auto Retire = [&](auto& Ids)
@@ -3593,7 +3655,7 @@ namespace xlionrender
                         { const float Sk[16] = { Scene.m_Sky.m_Intensity, Scene.m_Sky.m_Zenith[0], Scene.m_Sky.m_Zenith[1], Scene.m_Sky.m_Zenith[2], Scene.m_Sky.m_Horizon[0], Scene.m_Sky.m_Horizon[1], Scene.m_Sky.m_Horizon[2]
                                                , Scene.m_Sky.m_Ground[0], Scene.m_Sky.m_Ground[1], Scene.m_Sky.m_Ground[2], Scene.m_Ambient[0], Scene.m_Ambient[1], Scene.m_Ambient[2], Scene.m_Sun.m_bGI ? 1.0f : 0.0f, Scene.m_GI.m_EmissiveScale, Scene.m_Sky.m_pCubemap ? 1.0f : 0.0f };
                           KeyOf(Sk, sizeof(Sk)); }
-                        if( (s_Ref[0] > 0 || Scene.m_GI.m_bPathTraced || Scene.m_bDebugReflectionPathTraced) && m_pGITrace && m_pGITrace->RefStep(Window, std::size_t(View.m_GIScreenWidth) * View.m_GIScreenHeight, m_Device.getFrameIndex(), s_Ref[0] > 0 ? s_Ref[0] : 1 << 18, s_Ref[1], LightsKey) )
+                        if( (s_Ref[0] > 0 || Scene.m_GI.m_bPathTraced || Scene.m_bDebugReflectionPathTraced) && m_pGITrace && m_pGITrace->RefStep(Window, std::size_t(View.m_GIScreenWidth) * View.m_GIScreenHeight, m_Device.getFrameIndex(), s_Ref[0] > 0 ? s_Ref[0] : 1 << 18, s_Ref[1], LightsKey ^ (m_GICharacterGen * 2654435761u)) )      // (a character moved: every pixel starts over)
                         {
                             m_pGatherRefS = m_pGITrace->RefSamples(); m_pGatherRefA = m_pGITrace->RefAccum();
                             const float Ey[3] = { Eye[0], Eye[1], Eye[2] };
@@ -3603,7 +3665,7 @@ namespace xlionrender
                             std::memcpy(m_GatherTable.data() + 30, &GradeRef, sizeof(GradeRef));
                             std::memcpy(m_GatherTable.data() + 25, Ey, sizeof(Ey));
                         }
-                        if( s_Vox[0] > 0.0f ) { m_VoxPixels = std::size_t(View.m_GIScreenWidth) * View.m_GIScreenHeight; m_VoxKey = LightsKey; }
+                        if( s_Vox[0] > 0.0f ) { m_VoxPixels = std::size_t(View.m_GIScreenWidth) * View.m_GIScreenHeight; m_VoxKey = LightsKey ^ (gi::CharactersInLight()[0] == 2 ? m_GICharacterGen * 2654435761u : 0u); }      // (2: a moving character is a light change to the store)
                         // Experiment X1c: the voxels' rays (here, not in updateGI: at the frame's start they measured 3.4 ms whatever their number), as many as fit their ms a frame by what they measured
                         // (64 rays cost about as much as 32768 and long rays are what cost - why is not known yet (gi_next_level_analysis.md) -, so with nothing changing, none on most frames, not fewer on each)
             static const double s_VoxStop = [] { const char* p = xlionrender::Env("XLION_VOX_STOP"); return p ? std::atof(p) : 0.0; }();      /* (measurement: the voxels' rays stop this many seconds after the first: what still moves is not the store) */

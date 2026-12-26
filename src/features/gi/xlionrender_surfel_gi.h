@@ -2404,6 +2404,28 @@ namespace xlionrender::gi
             return Id;
         }
 
+        // A character's piece (xlionrender_gi_characters.h): in the rays' trees only, seen by the rays Kind says. The surfels' links and light know nothing of it
+        int AddPiece(const surfel_mesh& Mesh, const xmath::fmat4& L2W, const v3& Albedo, int Kind) noexcept
+        {
+            ++m_GPUGen;
+            m_Instances.push_back({ &Mesh });
+            auto& I = m_Instances.back();
+            I.m_Albedo = Albedo; I.m_Piece = std::uint8_t(Kind); I.m_Role = role::FULL;
+            Place(I, L2W);
+            Resize(I);
+            I.m_bDirty = false;
+            m_bPiecesDirty = true;
+            return int(m_Instances.size()) - 1;
+        }
+        void MovePiece(int Id, const xmath::fmat4& L2W, bool bHidden) noexcept
+        {
+            auto& I = m_Instances[std::size_t(Id)];
+            if (bHidden && I.m_bHidden) return;
+            I.m_bHidden = bHidden;
+            if (!bHidden) { Place(I, L2W); I.m_bDirty = false; }
+            ++m_GPUXformGen; m_bPiecesDirty = true;
+        }
+
         // The colors of an instance's surface, per fine surfel (its material sampled where the surfel is: albedo and emitted radiance).
         // The light a ray brings back from the instance is its color there times what lights it, plus what it emits. Empty: the
         // instance's albedo, no emission. Its neighbors re-solve (what they see changed)
@@ -3111,6 +3133,7 @@ namespace xlionrender::gi
             std::vector<instance>   m_Instances;
             std::vector<int>        m_TlasLeaves;       // per TLAS leaf its first and count in the primitives after them (m_PrimOffset on)
             int                     m_TlasRoot   = 0;
+            int                     m_TlasRootAll = 0;  // the same and the characters' pieces (AddPiece): the rays that start here see both. None: m_TlasRoot
             int                     m_PrimOffset = 0;
             bool                    m_bEmpty     = true;
             int                     m_nMeshNodes = 0;   // G4c: the meshes' nodes come first, the TLAS's after them (PackGPUTlas)
@@ -3130,6 +3153,13 @@ namespace xlionrender::gi
                 It->second = CopyBvh(Out, pM->m_Bvh, int(Out.m_Nodes.size()), int(Out.m_Tri4.size()));
                 Out.m_Tri4.insert(Out.m_Tri4.end(), pM->m_Tri4.begin(), pM->m_Tri4.end());
             }
+            for (const auto& I : m_Instances)         // (every piece's, hidden ones too: one shown again is a move, not a new scene)
+                if (I.m_Piece && I.m_bAlive)
+                    if (auto [It, bNew] = Out.m_MeshRoots.try_emplace(I.m_pMesh, 0); bNew)
+                    {
+                        It->second = CopyBvh(Out, I.m_pMesh->m_Bvh, int(Out.m_Nodes.size()), int(Out.m_Tri4.size()));
+                        Out.m_Tri4.insert(Out.m_Tri4.end(), I.m_pMesh->m_Tri4.begin(), I.m_pMesh->m_Tri4.end());
+                    }
             Out.m_nMeshNodes = int(Out.m_Nodes.size());
             PackGPUTlas(Out);
             if (xlionrender::Env("XLION_BVH_STATS"))        // (measurement: the TLAS's share - BLAS flattening, pt_performance_whitepaper_notes_2026-11-07.md)
@@ -3156,20 +3186,40 @@ namespace xlionrender::gi
             Out.m_Nodes.resize(std::size_t(Out.m_nMeshNodes));
             Out.m_Instances.clear(); Out.m_TlasLeaves.clear();
             Out.m_TlasRoot = CopyBvh(Out, m_Tlas, Out.m_nMeshNodes, 0);
-            for (const int i : m_TlasIds)
+            PackPiecesTlas(Out);
+            for (const auto* pIds : { &m_TlasIds, &m_PieceIds }) for (const int i : *pIds)
             {
                 const auto& I = m_Instances[std::size_t(i)];
                 const auto It = Out.m_MeshRoots.find(I.m_pMesh);
                 if (It == Out.m_MeshRoots.end()) return false;
                 gpu_scene::instance G;
                 for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) G.m_W2L[r][c] = I.m_W2L(r, c);
-                G.m_Root = It->second; G.m_Inst = i;
+                G.m_Root = It->second; G.m_Inst = i; G.m_Pad0 = I.m_Piece;      // (m_Info.z: xlionrender_gi_bvh.glsl g_GIBvhPiece)
                 Out.m_Instances.push_back(G);
             }
             for (const auto& L : m_Tlas.m_Leaves) { Out.m_TlasLeaves.push_back(L.m_First); Out.m_TlasLeaves.push_back(L.m_Count); }
+            if (!m_PieceIds.empty()) for (const auto& L : m_PieceTlas.m_Leaves) { Out.m_TlasLeaves.push_back(L.m_First + int(m_Tlas.m_Prims.size())); Out.m_TlasLeaves.push_back(L.m_Count); }
             Out.m_PrimOffset = int(Out.m_TlasLeaves.size());
             Out.m_TlasLeaves.insert(Out.m_TlasLeaves.end(), m_Tlas.m_Prims.begin(), m_Tlas.m_Prims.end());
+            if (!m_PieceIds.empty()) for (const int p : m_PieceTlas.m_Prims) Out.m_TlasLeaves.push_back(p + int(m_TlasIds.size()));
             return true;
+        }
+        // The pieces' own tree and a node over both: who starts at m_TlasRoot never meets a piece and pays nothing for them
+        void PackPiecesTlas(gpu_scene& Out) const noexcept
+        {
+            Out.m_TlasRootAll = Out.m_TlasRoot;
+            if (m_PieceIds.empty()) return;
+            const int Codes[2] = { CopyBvh(Out, m_PieceTlas, int(Out.m_Nodes.size()), int(m_Tlas.m_Leaves.size())), Out.m_TlasRoot };
+            bvh::node N{};
+            for (int k = 0; k < 4; ++k) for (int a = 0; a < 3; ++a) { N.m_B[2 * a][k] = 1e30f; N.m_B[2 * a + 1][k] = -1e30f; }
+            const std::vector<int>* const Ids[2] = { &m_PieceIds, &m_TlasIds };
+            for (int k = 0; k < 2; ++k)
+                for (const int i : *Ids[k])
+                    for (int a = 0; a < 3; ++a) { N.m_B[2 * a][k] = std::min(N.m_B[2 * a][k], m_Instances[std::size_t(i)].m_Lo[a] - 1e-4f); N.m_B[2 * a + 1][k] = std::max(N.m_B[2 * a + 1][k], m_Instances[std::size_t(i)].m_Hi[a] + 1e-4f); }
+            N.m_Order[0] = N.m_Order[1] = 0xE4E4E4E4u;      // (the pieces first, whatever the direction: they are few)
+            bvh Top; Top.m_Nodes.push_back(N); Top.m_Root = 0; Top.m_bEmpty = false;
+            Out.m_TlasRootAll = CopyBvh(Out, Top, int(Out.m_Nodes.size()), 0);
+            for (int k = 0; k < 4; ++k) Out.m_Nodes.back().m_Child[k] = Codes[std::min(k, 1)];
         }
         static int CopyBvh(gpu_scene& Out, const bvh& B, int NodeBase, int LeafBase) noexcept       // its nodes, the child codes made global
         {
@@ -4866,6 +4916,8 @@ namespace xlionrender::gi
             bool                    m_bDirty    = true;
             bool                    m_bPicked   = false;
             bool                    m_bAlive    = true;
+            std::uint8_t            m_Piece     = 0;            // a character's piece (AddPiece): 1 the path traced view's rays see it, 2 the voxel rays too; 0: not a piece
+            bool                    m_bHidden   = false;        // (a piece kept for the next character: in no ray's way)
             float                   m_MeanScale = 1;            // the transform's mean axis scale (surfel radii are mesh space)
             v3                      m_MeanE{ 0, 0, 0 };                 // this update's mean light of its valid surfels: an unsupported query's value (Unsupported)
             std::uint32_t           m_MomentsReset = 0;         // ResetMoments' count (MomentsReset)
@@ -5100,9 +5152,16 @@ namespace xlionrender::gi
 
         void BuildTlas() const noexcept
         {
+            if (m_bPiecesDirty)      // (the characters' pieces: every frame one moves, and only their own small tree)
+            {
+                m_PieceIds.clear();
+                for (int i = 0; i < int(m_Instances.size()); ++i) if (m_Instances[i].m_bAlive && m_Instances[i].m_Piece && !m_Instances[i].m_bHidden) m_PieceIds.push_back(i);
+                m_PieceTlas.Build(int(m_PieceIds.size()), [&](int t, v3& Lo, v3& Hi) { Lo = m_Instances[m_PieceIds[t]].m_Lo; Hi = m_Instances[m_PieceIds[t]].m_Hi; });
+                m_bPiecesDirty = false;
+            }
             if (!m_bTlasDirty) return;
             m_TlasIds.clear();
-            for (int i = 0; i < int(m_Instances.size()); ++i) if (m_Instances[i].m_bAlive && Transports(m_Instances[i])) m_TlasIds.push_back(i);
+            for (int i = 0; i < int(m_Instances.size()); ++i) if (m_Instances[i].m_bAlive && !m_Instances[i].m_Piece && Transports(m_Instances[i])) m_TlasIds.push_back(i);
             m_Tlas.Build(int(m_TlasIds.size()), [&](int t, v3& Lo, v3& Hi) { Lo = m_Instances[m_TlasIds[t]].m_Lo; Hi = m_Instances[m_TlasIds[t]].m_Hi; });
             m_bTlasDirty = false;
         }
@@ -5646,6 +5705,9 @@ namespace xlionrender::gi
         std::vector<instance>                   m_Instances;
         bool                                    m_bSolverFreed = false;     // GPU-owned at the last Update: the CPU solver's arrays freed (AllocSolver)
         mutable bvh                             m_Tlas;
+        mutable bvh                             m_PieceTlas;        // the characters' pieces: a tree of their own (PackPiecesTlas)
+        mutable std::vector<int>                m_PieceIds;
+        mutable bool                            m_bPiecesDirty = false;
         mutable std::vector<int>                m_TlasIds;          // TLAS primitive -> instance (the alive ones)
         bvh                                     m_LightBvh;         // over the point lights' spheres
         std::size_t                             m_nLightBvh = ~std::size_t(0);

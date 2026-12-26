@@ -17,6 +17,7 @@
 #include "features/culling/xlionrender_frustum.h"
 #include "features/gi/xlionrender_surfel_gi_gpu.h"
 #include "features/gi/xlionrender_surfel_gi_chunks.h"
+#include "features/gi/xlionrender_gi_characters.h"
 #include "plans/forward/xlionrender_plan_forward.h"     // (details::push_static_geom, draw_indexed_indirect: the half-resolution GI pass's lists)
 #include "features/cull/xlionrender_gpu_cull.h"
 #include "features/shadows/xlionrender_shadow_pairs.h"
@@ -751,6 +752,17 @@ namespace xlionrender
         std::chrono::steady_clock::time_point m_GIStart{};      // the first GI frame (the frame log's clock)
         std::unordered_map<std::uint32_t, int> m_GIIds;
         std::unordered_map<std::uint64_t, int> m_GISecIds;              // GI sections: (draw id << 16 | section) -> world instance
+        struct gi_character      // (XLION_GI_CHARACTERS: a character's pieces in the GI's world, handed on when it leaves)
+        {
+            std::shared_ptr<const gi::character_pieces> m_pPieces;
+            std::vector<int>            m_Ids;                          // per piece its world instance
+            std::vector<xmath::fmat4>   m_Last, m_Seen;                 // where each piece is, and was when it last counted as moved
+            std::uint32_t               m_Owner   = 0;                  // the draw's instance id
+            std::uint64_t               m_Render  = 0;
+            bool                        m_bHidden = false;
+        };
+        std::vector<gi_character>   m_GICharacters;
+        std::uint32_t               m_GICharacterGen = 0;               // one more each frame a character in the rays moved
         std::vector<gi_track>       m_GITrack;                          // per world instance
         std::vector<std::pair<std::uint32_t, std::uint32_t>> m_DrawGI;  // per draw: offset, level (0xFFFFFFFF: none)
         std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> m_DrawGISec;     // GI sections: per draw, per section the same

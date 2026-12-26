@@ -7,10 +7,13 @@
 
 #include "dependencies/xmath/source/xmath.h"
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include <optional>
 
 namespace xgpu { struct texture; }
+
+namespace xlionrender::gi { struct character_pieces; }
 
 namespace xlionrender
 {
@@ -123,6 +126,9 @@ namespace xlionrender
         // Its world bounds when its geometry's box is not them (a skinned mesh's pose: the box of its bones this frame - its casters' pages,
         // the shadows' overlaps). Empty (the default, min > max): its mesh's box times m_L2W
         xmath::fbbox                m_Bounds        { xmath::fvec3(1e30f), xmath::fvec3(-1e30f) };
+        // A character in the soft light's rays (XLION_GI_CHARACTERS): its pieces by bone, and each one's matrix this frame, mesh space at rest -> world. None: not in them
+        std::shared_ptr<const gi::character_pieces> m_pGIPieces;
+        std::vector<xmath::fmat4>   m_GIPieceL2W;
     };
 
     // What an instance does in the GI's transport (documentation/gi_dynamic_master_plan.md, Phase 5), overriding its geometry's GI mode:

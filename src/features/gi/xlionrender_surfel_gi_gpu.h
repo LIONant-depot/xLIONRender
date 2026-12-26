@@ -30,6 +30,7 @@ namespace xlionrender::gi
         // The SPIR-V of the shaders (shaders/xlionrender_gi_*_comp.glsl)
         struct shaders { std::span<const std::uint32_t> m_Pass, m_Scatter, m_Commit, m_Ops, m_Filter, m_Expand, m_Means, m_Cube, m_Migrate, m_ReadBack, m_Links, m_Solve, m_Ghosts, m_Probes, m_Clip, m_Ref, m_Vox; };     // (m_Links, m_Solve: optional, experiment D)
 
+        int m_CharactersIn = 0;      // (gi::CharactersInLight: whose rays start where the characters' pieces are too - 1 the path traced view's, 2 the voxels' as well. Their shaders are the ones made for it)
         bool Init(xgpu::device& Device, const shaders& S) noexcept
         {
             m_pDevice = &Device;
@@ -928,7 +929,7 @@ namespace xlionrender::gi
             if (!m_bRef || m_Data.empty() || m_Scene.m_bEmpty || nPixels == 0) return false;
             if (!FitScreen(nPixels)) return false;
             if (LightsKey != m_RefLightsKey) { m_RefLightsKey = LightsKey; ++m_RefEpoch; }      // (the lights changed: every pixel starts over)
-            const struct { int m_nPixels, m_First, m_Count, m_Frame, m_TlasRoot, m_PrimOffset, m_Bounces, m_Epoch; } Push{ int(nPixels), int(m_RefNext % nPixels), PerFrame, int(Frame), m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, Bounces, m_RefEpoch };
+            const struct { int m_nPixels, m_First, m_Count, m_Frame, m_TlasRoot, m_PrimOffset, m_Bounces, m_Epoch; } Push{ int(nPixels), int(m_RefNext % nPixels), PerFrame, int(Frame), m_CharactersIn >= 1 ? m_Scene.m_TlasRootAll : m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, Bounces, m_RefEpoch };
             xgpu::buffer* B[] = { &m_Nodes, &m_Tri4, &m_Inst, &m_Tlas, &m_DataB, &m_RefSampleB, &m_RefAccumB };
             Window.Dispatch(m_RefC, B, &Push, sizeof(Push), (PerFrame + 3) / 4);
             m_RefNext += std::size_t(PerFrame);
@@ -1070,7 +1071,7 @@ namespace xlionrender::gi
             if (!Fit(m_MoverB, 16, mover_ring_v * (1 + 2 * std::size_t(mover_max_v)), "GI: mover lattices")) return false;
             xgpu::buffer* B[] = { &m_Nodes, &m_Tri4, &m_Inst, &m_Tlas, &m_DataB, &m_RefSampleB, &m_ClipB[0], &m_ConnB, &m_MoverB };
             m_VoxAnchor = { Eye.m_X, Eye.m_Y, Eye.m_Z };
-            struct { int m_nPixels, m_First, m_Count, m_Frame, m_TlasRoot, m_PrimOffset, m_Bounces, m_Epoch; } Push{ int(nPixels), bStill ? 0 : 1, PerFrame, int(Frame), m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, -1, Keep };
+            struct { int m_nPixels, m_First, m_Count, m_Frame, m_TlasRoot, m_PrimOffset, m_Bounces, m_Epoch; } Push{ int(nPixels), bStill ? 0 : 1, PerFrame, int(Frame), m_CharactersIn >= 2 ? m_Scene.m_TlasRootAll : m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, -1, Keep };
             // (m_Frame's bit 24, with bit 31 (XLION_VOX_FREEZE) off: the lights changed in the last XLION_VOX_RESTART seconds - default 5, as VoxQuiet's; 0.5: as before.
             // So long a face may start over when its short mean leaves its long one (xlionrender_gi_ref.glsl VoxStore): after a lamp goes off a face needs 100 to 300 samples to
             // be sure, and got about 30 in the half second it had: a tenth of the lamp's bounce stayed on the walls, for good once the rays stopped)
