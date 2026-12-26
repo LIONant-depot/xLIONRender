@@ -13,7 +13,7 @@ void XecsPlugin_RegisterComponents(xecs::game_mgr::instance& GameMgr, xecs::plug
 }
 
 // Every component of another library that this one asks about BY NAME (hasComponents, a query, a lambda's parameter). One that is missing has no bit here (0xFFFF): hasComponents then reads 8 KB behind the
-// archetype's bits, which answers anything or ends the editor (physics_body_properties, 2026-12-26: about one start in sixty). xLION_Docs tools/foreign_bits_check.py reads the sources against this list
+// archetype's bits, which answers anything or ends the editor (physics_body_properties, 2026-12-26: about one start in sixty). Our own check reads the sources against this list before every build
 static void SyncBits(void) noexcept
 {
     xecs::component::mgr::SyncLocalBitIDs<xlioncore::transform, xlioncore::render_transform, xlioncore::locomotion, xlioncore::no_render_tag, xecs::editor::no_render_tag, xlioncore::physics::character_controller, xlioncore::physics::physics_dynamics, xlioncore::physics::physics_body, xlioncore::physics::physics_body_properties, xlioncore::static_tag, xlioncore::camera_follow>();

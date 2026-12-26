@@ -2612,7 +2612,7 @@ namespace xlionrender
                 const float d = xanimation::RootTurnAt(*pPkg, A.m_Clip, Ta) - xanimation::RootTurnAt(*pPkg, A.m_Clip, Tb);
                 if (std::abs(d) < 1.0f) A.m_ClipTurnDt = pSD ? -d : d;
             }
-            // turn in place (Unreal Lyra's TurnInPlace: a turn animation chosen by the angle, its rotation landing on the yaw asked): a FollowParent
+            // turn in place (a turn animation chosen by the angle, its rotation landing on the yaw asked): a FollowParent
             // matching character standing, asked to face more than 60 deg off its body (Locomotion.Face), plays the package's turn clip that fits
             // best - a clip that does not loop, travels under 0.5 m/s and turns more than 57 deg, or its mirror - as a one-shot whose root turn is
             // scaled (0.6-1.5x) to land on the facing asked; the code's in-place turn waits for it. Before, the body spun on planted feet at up to
@@ -3075,7 +3075,7 @@ namespace xlionrender
             // the wish is the speed asked, straight ahead: the direction is orientation warping's (up to 90 deg). (A clip's root motion DOES carry
             // its turn - the compiler takes the root yaw out with XZ Only / XYZ, RootTurnAt - and FaceMove uses it below; a FollowParent character
             // (Lesson 5: the capsule owns the facing) asks straight ahead, so its turning clips are matched as if they went straight - stage 2,
-            // xLION_Docs areas/animation/plans/turning_clips_root_yaw_2026-12-20.md)
+            // 2026-12-20)
             // FaceMove: the whole move in the character's frame and a facing asked toward it (the turn clips win; their root turn turns it)
             xmath::fvec3 Wish(0, 0, std::hypot(A.m_Move.m_X, A.m_Move.m_Z));
             float YawAsked = 0;

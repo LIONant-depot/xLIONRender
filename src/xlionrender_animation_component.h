@@ -294,7 +294,7 @@ namespace xlionrender
         bool                m_bTipLeft = false;     // (it ended the update before: the clip has no speed to read yet, the drawn body still goes as the capsule was sent; not saved)
         float               m_TipCap = 0;           // (after a turn into a start: the root offset's cap, coming down as the body closes the gap - no snap; not saved)
         bool                m_bTipStart = false;    // (turn in place into a start: a move asked behind the body; the move does not end it; not saved)
-        // Facing arbiter (2026-12-21, xLION_Docs plans/facing_arbiter_design): ONE owner of which way the drawn body faces. Before, six writers
+        // Facing arbiter (2026-12-21): ONE owner of which way the drawn body faces. Before, six writers
         // and four switches each decided it for one bug, and two of them fought (a lock-on's Face overwritten by the travel). PlanFacing decides
         // once a frame from the intent; the writers (the code turn, the matcher's ask, turn in place, the head) only read the plan. Not saved.
         enum class facing_mode : std::uint8_t { STAND, STAND_FACE, FREE_MOVE, LOCK_ON, TURN_IN_PLACE, ACTION };
@@ -312,7 +312,7 @@ namespace xlionrender
             float           m_MaxTurn       = 0;        // the matcher's most warp turn, rad (0: any) - a lock-on: past it the legs twist under the chest
         };
         facing_plan         m_FacePlan;
-        // Transition system (2026-12-21, xLION_Docs plans/transition_system_design): every clip change goes through SwitchClip; why it changed last
+        // Transition system (2026-12-21): every clip change goes through SwitchClip; why it changed last
         enum class switch_reason : std::uint8_t { NONE, REQUEST, INTERACT, TURN, RETURN, MATCH, GET_UP, AIR };
         switch_reason       m_LastSwitch = switch_reason::NONE;     // (not saved)
         std::uint32_t       m_nSwitches  = 0;                       // (not saved)

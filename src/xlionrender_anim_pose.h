@@ -1309,7 +1309,7 @@ namespace xlionrender
         // move as clips do. Easing out a frozen difference in 0.15 s (inertialization) is right for a near pose; the matcher's clips are 15-40 cm of
         // leg apart, and that took 10-20 cm of it in a single frame. A change during a fade is another layer on top. An action is entered in 0.2 s (it must read
         // at once) and left in 0.3; two bodies in one clip, a fall and a get-up keep the inertializer
-        // (0.3 s: with our clips and with Unreal's 0.3, 0.4 and 0.5 leave as few jumps, 0.3 the least foot sliding)
+        // (0.3 s: with both of our clip sets 0.3, 0.4 and 0.5 leave as few jumps, 0.3 the least foot sliding)
         static float FadeTime(void) noexcept { static const float s = [] { const char* e = xlionrender::Env("XLION_ANIM_XFADE"); return e && *e ? float(std::atof(e)) : 0.3f; }(); return s; }
         static float FadeWeight(float Age, bool bLeg, float T = -1) noexcept
         {
