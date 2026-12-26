@@ -76,6 +76,9 @@ namespace xlionrender
         constexpr std::uint32_t s_GIVoxCharsComp[] = {      // the same with the characters in them (XLION_GI_CHARACTERS=2)
             #include "xlionrender_gi_vox_chars_comp.h"
         };
+        constexpr std::uint32_t s_GIBodyBenchComp[] = {     // the bodies' soft shadow, timed (XLION_GI_BODY_BENCH)
+            #include "xlionrender_gi_body_bench_comp.h"
+        };
         constexpr std::uint32_t s_GIClipComp[] = {          // experiment X1: the clipmap (XLION_GI_CLIP)
             #include "xlionrender_gi_clip_comp.h"
         };
@@ -6236,6 +6239,9 @@ namespace xlionrender
                 }
             }
         }
+        // XLION_GI_BODY_BENCH (measurement): what the bodies' soft shadow costs on the GPU (features/gi/xlionrender_gi_body_bench.h)
+        static const bool s_bBodyBench = xlionrender::Env("XLION_GI_BODY_BENCH") != nullptr;
+        if( s_bBodyBench && !m_BodyBench.isDone() ) m_BodyBench.Step(m_Device, Window, s_GIBodyBenchComp);
         // XLION_NOISE_LAGS="<seconds to wait> <frames>" (measurement, Tomas 2026-11-06): the noise of the tone-mapped image by how far apart in time, at the
         // real frame rate - every 4th pixel's luminance a frame into a CPU-readable ring (xlionrender_noise_lags_comp.glsl), compared on the CPU at lags
         // 1 to 60 frames once the GPU is done with them; a NOISELAGS line when it ends

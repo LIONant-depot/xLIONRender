@@ -18,6 +18,7 @@
 #include "features/gi/xlionrender_surfel_gi_gpu.h"
 #include "features/gi/xlionrender_surfel_gi_chunks.h"
 #include "features/gi/xlionrender_gi_characters.h"
+#include "features/gi/xlionrender_gi_body_bench.h"
 #include "plans/forward/xlionrender_plan_forward.h"     // (details::push_static_geom, draw_indexed_indirect: the half-resolution GI pass's lists)
 #include "features/cull/xlionrender_gpu_cull.h"
 #include "features/shadows/xlionrender_shadow_pairs.h"
@@ -481,6 +482,7 @@ namespace xlionrender
         // A5.2: the tile pass's draws tested EQUAL against a classification of each pixel's graph (XLION_TILE_CLASSIFY=0: off)
         static bool TileClassify( void ) noexcept { static const bool s_b = [] { const char* p = xlionrender::Env("XLION_TILE_CLASSIFY"); return !(p && p[0] == '0'); }(); return s_b; }
         const tile_graph*           m_pBuildTile = nullptr;         // (buildMaterialPipeline: that pipeline)
+        gi::body_bench              m_BodyBench;                    // XLION_GI_BODY_BENCH
         xgpu::shader                m_NoiseLagsShader;              // XLION_NOISE_LAGS (xlionrender_noise_lags_comp.glsl): the noise by lag, at the real frame rate
         xgpu::compute               m_NoiseLagsCompute;
         xgpu::buffer                m_NoiseLagsRing;
