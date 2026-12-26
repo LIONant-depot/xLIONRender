@@ -148,9 +148,21 @@ namespace xlionrender
         std::unordered_set<std::uint64_t> m_Unposed;     // (the entities already said not posed)
         static inline bool s_bNoDevice = false;           // E61: registered without the render system (a windowless editor): this system opens the core's resources
         static int SearchBudget(void) noexcept { static const int B = [] { const char* e = xlionrender::Env("XLION_ANIM_SEARCH_BUDGET"); return e && *e ? std::max(1, std::atoi(e)) : 64; }(); return B; }
-        void OnPreUpdate(void) noexcept { m_Searches = 0; }
+        // WHAT IT COSTS (XLION_ANIM_COST=1): once a second, ms an update: choosing (clips, speeds, uses, ways: every operator() together), posing (all of OnPostUpdate), and the time from one update to the next, which is the whole frame
+        struct cost { using clock = std::chrono::steady_clock; clock::time_point m_Pre{}, m_Said{}; std::vector<float> m_Choose, m_Pose, m_Frame; static float Ms(clock::time_point A, clock::time_point B) noexcept { return std::chrono::duration<float, std::milli>(B - A).count(); } };
+        cost m_Cost;
+        static bool CostOn(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_COST"); return e && *e == '1'; }(); return b; }
+        void SayCost(cost& C, cost::clock::time_point Post) noexcept
+        {
+            const auto Now = cost::clock::now(); C.m_Choose.push_back(cost::Ms(C.m_Pre, Post)); C.m_Pose.push_back(cost::Ms(Post, Now)); if (cost::Ms(C.m_Said, Now) < 1000.0f) return; C.m_Said = Now;
+            const auto At = [](std::vector<float>& V, float P) { if (V.empty()) return 0.0f; std::sort(V.begin(), V.end()); return V[std::min(V.size() - 1, std::size_t(P * float(V.size())))]; };
+            std::printf("[AnimCost] %zu posed, %zu updates: choose %.3f / %.3f ms, pose %.3f / %.3f ms, frame %.3f / %.3f ms (middle / 99 of 100)\n", m_Poser.m_Posed.size(), C.m_Choose.size(), At(C.m_Choose, .5f), At(C.m_Choose, .99f), At(C.m_Pose, .5f), At(C.m_Pose, .99f), At(C.m_Frame, .5f), At(C.m_Frame, .99f)); std::fflush(stdout);
+            C.m_Choose.clear(); C.m_Pose.clear(); C.m_Frame.clear();
+        }
+        void OnPreUpdate(void) noexcept { m_Searches = 0; if (CostOn()) { auto& C = m_Cost; const auto Now = cost::clock::now(); if (C.m_Pre != cost::clock::time_point{}) C.m_Frame.push_back(cost::Ms(C.m_Pre, Now)); C.m_Pre = Now; } }
         void OnPostUpdate(void) noexcept
         {
+            struct said { animation_system& S; cost::clock::time_point T = cost::clock::now(); ~said() { if (CostOn()) S.SayCost(S.m_Cost, T); } } Said{ *this };
             if (scene_renderer::AnimMode() != scene_renderer::anim_mode::NEW) return;
             const auto* pGame = xlioncore::game::From(getGameMgr());
             if (pGame == nullptr) return;
