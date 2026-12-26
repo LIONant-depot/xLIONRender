@@ -323,6 +323,106 @@ namespace xlionrender::gi
         }
     };
 
+    // A crowd's tree (plan A43): a body's pieces keep their neighbours whatever the pose, so each kind of body has one small tree, built the first time it is
+    // seen; a frame gives every body a copy with this pose's boxes and builds only the tree over the bodies. 203 bodies, 3,567 pieces: 0.16 ms, not 1.3
+    // (bvh::Build over all the pieces), for rays that open about as many boxes (tools/gi_crowd_tree_check.cpp)
+    struct crowd_bvh
+    {
+        struct body  { const void* m_pKind; int m_First, m_Count; };        // its pieces: Bounds' [m_First, m_First + m_Count); the same kind: the same pieces in the same order
+        struct shape { int m_n = 0; bvh m_Tree; };
+        std::unordered_map<const void*, shape> m_Shapes;
+        bvh                 m_Top;
+        std::vector<v3>     m_Lo, m_Hi;             // the bodies' boxes
+        std::vector<int>    m_Roots;                // and where each one's tree starts in the result (a child code)
+
+        static void Empty(bvh::node& N) noexcept { for (int k = 0; k < 4; ++k) { N.m_Child[k] = 0; for (int a = 0; a < 3; ++a) { N.m_B[2 * a][k] = 1e30f; N.m_B[2 * a + 1][k] = -1e30f; } } }
+        static void SetBox(bvh::node& N, int k, const v3& Lo, const v3& Hi) noexcept { for (int a = 0; a < 3; ++a) { N.m_B[2 * a][k] = Lo[a]; N.m_B[2 * a + 1][k] = Hi[a]; } }
+        // The children front to back a direction's octant (bvh::node::m_Order), by their boxes' middles: a body that turned has them in another order
+        static void Order(bvh::node& N) noexcept
+        {
+            N.m_Order[0] = N.m_Order[1] = 0;
+            for (int o = 0; o < 8; ++o)
+            {
+                float Key[4]; int Seq[4];
+                for (int k = 0; k < 4; ++k)
+                {
+                    Key[k] = N.m_B[0][k] > N.m_B[1][k] ? 1e30f : 0.0f;
+                    if (Key[k] == 0) for (int a = 0; a < 3; ++a) Key[k] += (N.m_B[2 * a][k] + N.m_B[2 * a + 1][k]) * (((o >> a) & 1) ? -1.0f : 1.0f);
+                    int j = k; for (; j > 0 && Key[Seq[j - 1]] > Key[k]; --j) Seq[j] = Seq[j - 1];
+                    Seq[j] = k;
+                }
+                std::uint32_t Bits = 0;
+                for (int s = 0; s < 4; ++s) Bits |= std::uint32_t(Seq[s]) << (2 * s);
+                N.m_Order[o >> 2] |= Bits << (8 * (o & 3));
+            }
+        }
+
+        template <class F> void Build(bvh& Out, std::span<const body> Bodies, F&& Bounds)       // Bounds(piece, Lo&, Hi&): as bvh::Build's
+        {
+            Out.m_Nodes.clear(); Out.m_Leaves.clear(); Out.m_Prims.clear(); Out.m_Root = 0; Out.m_bEmpty = Bodies.empty();
+            if (Bodies.empty()) return;
+            m_Lo.resize(Bodies.size()); m_Hi.resize(Bodies.size()); m_Roots.resize(Bodies.size());
+            const v3 Pad{ 1e-4f, 1e-4f, 1e-4f }, None{ 1e30f, 1e30f, 1e30f };
+            for (std::size_t b = 0; b < Bodies.size(); ++b)
+            {
+                const auto& Body = Bodies[b];
+                auto& S = m_Shapes[Body.m_pKind];
+                if (S.m_n != Body.m_Count) { S.m_Tree.Build(Body.m_Count, [&](int i, v3& Lo, v3& Hi) { Bounds(Body.m_First + i, Lo, Hi); }); S.m_n = Body.m_Count; }
+                const auto& T = S.m_Tree;
+                const int Node0 = int(Out.m_Nodes.size()), Leaf0 = int(Out.m_Leaves.size()), Prim0 = int(Out.m_Prims.size());
+                const auto Global = [&](int c) { return c >= 0 ? c + Node0 : ~(~c + Leaf0); };
+                for (const int i : T.m_Prims) Out.m_Prims.push_back(Body.m_First + i);
+                for (const auto& L : T.m_Leaves) Out.m_Leaves.push_back({ L.m_First + Prim0, L.m_Count });
+                Out.m_Nodes.resize(Out.m_Nodes.size() + T.m_Nodes.size());
+                const auto Box = [&](int c, v3& Lo, v3& Hi)                    // what a child holds, by this pose
+                {
+                    Lo = None; Hi = None * -1.0f;
+                    if (c >= 0)
+                    {
+                        const auto& N = Out.m_Nodes[std::size_t(Node0 + c)];
+                        for (int k = 0; k < 4; ++k) for (int a = 0; a < 3; ++a) { Lo[a] = std::min(Lo[a], N.m_B[2 * a][k]); Hi[a] = std::max(Hi[a], N.m_B[2 * a + 1][k]); }
+                        return;
+                    }
+                    const auto& L = T.m_Leaves[std::size_t(~c)];
+                    for (int j = 0; j < L.m_Count; ++j) { v3 l, h; Bounds(Body.m_First + T.m_Prims[std::size_t(L.m_First + j)], l, h); Lo = v3::Min(Lo, l - Pad); Hi = v3::Max(Hi, h + Pad); }
+                };
+                for (std::size_t x = T.m_Nodes.size(); x-- > 0;)            // (bvh::Build's collapse: a node comes before its children)
+                {
+                    auto& N = Out.m_Nodes[std::size_t(Node0) + x];
+                    Empty(N);
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        if (T.m_Nodes[x].m_B[0][k] > T.m_Nodes[x].m_B[1][k]) continue;
+                        v3 Lo, Hi; Box(T.m_Nodes[x].m_Child[k], Lo, Hi);
+                        SetBox(N, k, Lo, Hi); N.m_Child[k] = Global(T.m_Nodes[x].m_Child[k]);
+                    }
+                    Order(N);
+                }
+                Box(T.m_Root, m_Lo[b], m_Hi[b]);
+                m_Roots[b] = Global(T.m_Root);
+            }
+            // The tree over the bodies: a leaf of it is one body's root, or a node over its few
+            m_Top.Build(int(Bodies.size()), [&](int i, v3& Lo, v3& Hi) { Lo = m_Lo[std::size_t(i)]; Hi = m_Hi[std::size_t(i)]; });
+            const int Top0 = int(Out.m_Nodes.size());
+            Out.m_Nodes.insert(Out.m_Nodes.end(), m_Top.m_Nodes.begin(), m_Top.m_Nodes.end());
+            const auto Code = [&](int c)
+            {
+                if (c >= 0) return c + Top0;
+                const auto& L = m_Top.m_Leaves[std::size_t(~c)];
+                if (L.m_Count == 1) return m_Roots[std::size_t(m_Top.m_Prims[std::size_t(L.m_First)])];
+                bvh::node N; Empty(N);
+                for (int j = 0; j < L.m_Count; ++j) { const auto b = std::size_t(m_Top.m_Prims[std::size_t(L.m_First + j)]); SetBox(N, j, m_Lo[b], m_Hi[b]); N.m_Child[j] = m_Roots[b]; }
+                Order(N);
+                Out.m_Nodes.push_back(N);
+                return int(Out.m_Nodes.size()) - 1;
+            };
+            for (std::size_t x = 0; x < m_Top.m_Nodes.size(); ++x)
+                for (int k = 0; k < 4; ++k)
+                    if (m_Top.m_Nodes[x].m_B[0][k] <= m_Top.m_Nodes[x].m_B[1][k]) { const int c = Code(m_Top.m_Nodes[x].m_Child[k]); Out.m_Nodes[std::size_t(Top0) + x].m_Child[k] = c; }
+            Out.m_Root = Code(m_Top.m_Root);
+        }
+    };
+
     // 4 triangles of a BVH leaf in rows (Embree's Triangle4v): one SIMD Moller-Trumbore for the leaf. Unused lanes are degenerate.
     struct alignas(16) tri4
     {
@@ -2405,12 +2505,13 @@ namespace xlionrender::gi
         }
 
         // A character's piece (xlionrender_gi_characters.h): in the rays' trees only, seen by the rays Kind says. The surfels' links and light know nothing of it
-        int AddPiece(const surfel_mesh& Mesh, const xmath::fmat4& L2W, const v3& Albedo, int Kind) noexcept
+        // First: the character's first piece (-1: this one); its pieces are added one after another
+        int AddPiece(const surfel_mesh& Mesh, const xmath::fmat4& L2W, const v3& Albedo, int Kind, int First) noexcept
         {
             ++m_GPUGen;
             m_Instances.push_back({ &Mesh });
             auto& I = m_Instances.back();
-            I.m_Albedo = Albedo; I.m_Piece = std::uint8_t(Kind); I.m_Role = role::FULL;
+            I.m_Albedo = Albedo; I.m_Piece = std::uint8_t(Kind); I.m_PieceFirst = First < 0 ? int(m_Instances.size()) - 1 : First; I.m_Role = role::FULL;
             Place(I, L2W);
             Resize(I);
             I.m_bDirty = false;
@@ -4917,6 +5018,7 @@ namespace xlionrender::gi
             bool                    m_bPicked   = false;
             bool                    m_bAlive    = true;
             std::uint8_t            m_Piece     = 0;            // a character's piece (AddPiece): 1 the path traced view's rays see it, 2 the voxel rays too; 0: not a piece
+            int                     m_PieceFirst = -1;          // and the first piece of its character
             bool                    m_bHidden   = false;        // (a piece kept for the next character: in no ray's way)
             float                   m_MeanScale = 1;            // the transform's mean axis scale (surfel radii are mesh space)
             v3                      m_MeanE{ 0, 0, 0 };                 // this update's mean light of its valid surfels: an unsupported query's value (Unsupported)
@@ -5156,7 +5258,24 @@ namespace xlionrender::gi
             {
                 m_PieceIds.clear();
                 for (int i = 0; i < int(m_Instances.size()); ++i) if (m_Instances[i].m_bAlive && m_Instances[i].m_Piece && !m_Instances[i].m_bHidden) m_PieceIds.push_back(i);
-                m_PieceTlas.Build(int(m_PieceIds.size()), [&](int t, v3& Lo, v3& Hi) { Lo = m_Instances[m_PieceIds[t]].m_Lo; Hi = m_Instances[m_PieceIds[t]].m_Hi; });
+                const auto Bounds = [&](int t, v3& Lo, v3& Hi) { Lo = m_Instances[m_PieceIds[t]].m_Lo; Hi = m_Instances[m_PieceIds[t]].m_Hi; };
+                static const bool s_bCrowd = [] { const char* p = xlionrender::Env("XLION_GI_CROWD_TREE"); return !p || p[0] != '0'; }();      // (0: one tree built anew over every piece; measurement)
+                const auto T0 = std::chrono::steady_clock::now();
+                if (s_bCrowd)
+                {
+                    m_PieceBodies.clear();
+                    for (int t = 0; t < int(m_PieceIds.size()); ++t)
+                    {
+                        const int First = m_Instances[std::size_t(m_PieceIds[t])].m_PieceFirst;
+                        if (t == 0 || First != m_Instances[std::size_t(m_PieceIds[t - 1])].m_PieceFirst) m_PieceBodies.push_back({ m_Instances[std::size_t(First)].m_pMesh, t, 0 });
+                        ++m_PieceBodies.back().m_Count;
+                    }
+                    m_PieceCrowd.Build(m_PieceTlas, m_PieceBodies, Bounds);
+                }
+                else m_PieceTlas.Build(int(m_PieceIds.size()), Bounds);
+                static double s_Ms = 0; static int s_n = 0;      // (measurement)
+                s_Ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count();
+                if (++s_n == 120) { std::printf("GIPIECETREE %zu pieces, %zu nodes, %.3f ms a build (%s)\n", m_PieceIds.size(), m_PieceTlas.m_Nodes.size(), s_Ms / s_n, s_bCrowd ? "a tree a body" : "one tree"); std::fflush(stdout); s_Ms = 0; s_n = 0; }
                 m_bPiecesDirty = false;
             }
             if (!m_bTlasDirty) return;
@@ -5707,6 +5826,8 @@ namespace xlionrender::gi
         mutable bvh                             m_Tlas;
         mutable bvh                             m_PieceTlas;        // the characters' pieces: a tree of their own (PackPiecesTlas)
         mutable std::vector<int>                m_PieceIds;
+        mutable std::vector<crowd_bvh::body>    m_PieceBodies;
+        mutable crowd_bvh                       m_PieceCrowd;
         mutable bool                            m_bPiecesDirty = false;
         mutable std::vector<int>                m_TlasIds;          // TLAS primitive -> instance (the alive ones)
         bvh                                     m_LightBvh;         // over the point lights' spheres

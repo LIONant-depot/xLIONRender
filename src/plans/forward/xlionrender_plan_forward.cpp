@@ -389,7 +389,7 @@ namespace xlionrender
                 {
                     const auto& M = D.m_GIPieceL2W[k];
                     // ponytail: one grey for every character; its materials' mean colour when the light is worth keeping
-                    if( bNew ) C.m_Ids.push_back(W.AddPiece(Ps[k].m_Mesh, M, xmath::fvec3{ 0.5f, 0.5f, 0.5f }, Kind));
+                    if( bNew ) C.m_Ids.push_back(W.AddPiece(Ps[k].m_Mesh, M, xmath::fvec3{ 0.5f, 0.5f, 0.5f }, Kind, C.m_Ids.empty() ? -1 : C.m_Ids.front()));
                     else if( C.m_bHidden || std::memcmp(&C.m_Last[k], &M, sizeof(M)) != 0 ) W.MovePiece(C.m_Ids[k], M, false);
                     // (moved: a corner of its box by 2 mm; a breath starts nothing over)
                     if( !bNew && !C.m_bHidden ) { const auto& B = Ps[k].m_Mesh; if( (C.m_Seen[k] * B.m_Lo - M * B.m_Lo).Length() > 0.002f || (C.m_Seen[k] * B.m_Hi - M * B.m_Hi).Length() > 0.002f ) { bMoved = true; C.m_Seen[k] = M; } }
