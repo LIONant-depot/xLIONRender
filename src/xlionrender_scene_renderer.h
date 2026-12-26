@@ -809,6 +809,7 @@ namespace xlionrender
             const anim_poser& Src = m_pUpdated && m_pUpdated->Posed(Entity) ? *m_pUpdated : static_cast<const anim_poser&>(*this);      // (K0c: whoever posed it holds its state)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
             std::fprintf(&F, "]");
+            if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && (TI->second.m_GroundDid[0] != 0 || TI->second.m_GroundDid[1] != 0)) std::fprintf(&F, ",\"gr\":[%.4f,%.4f,%.4f]", TI->second.m_GroundDid[0], TI->second.m_GroundDid[1], TI->second.m_GroundDid[2]);      // (GROUND: the hips' way, what a short leg asked, what it got)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && TI->second.m_FeetGo > 0) std::fprintf(&F, ",\"about\":[%.2f,%.2f,%.2f]", TI->second.m_Pivot, TI->second.m_FeetAsk, TI->second.m_FeetGo);      // (an animal comes about: round a point so far ahead of its hips, its feet so fast)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && !TI->second.m_Near.empty())
             {

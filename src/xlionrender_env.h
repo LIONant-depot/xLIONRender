@@ -47,6 +47,7 @@ namespace xlionrender
     // Asked to go another way an animal brakes and turns about where it is, round its middle (diag, XLION_ANIM_COMEABOUT=0: round its hips at its walk's pace, in an arc, as before 2026-12-26)
     inline bool ComesAbout() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_COMEABOUT"); return !(e && *e == '0'); }(); return s_On; }
     // An animal is solid as long as it looks (diag, XLION_ANIM_LONGBODY=0: only its upright capsule at the hips, as before 2026-12-26)
+    inline bool SoftLack() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTLACK"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = the hips come down for a short leg at once, as before 2026-12-27)
     inline bool LongBodies() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGBODY"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }

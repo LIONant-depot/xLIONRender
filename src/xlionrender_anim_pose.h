@@ -158,7 +158,7 @@ namespace xlionrender
         bool RestWhileDown(std::uint64_t Entity) noexcept
         {
             const auto It = m_Yield.find(Entity); if (It == m_Yield.end() || It->second.m_Down.empty()) return false; auto& Tr = m_Tracks[Entity];
-            Tr.m_Look = {}; Tr.m_bAheadBody = false; Tr.m_AimSt = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; Tr.m_Stab = {}; Tr.m_bStabPrev = false; Tr.m_Arms = {}; Tr.m_Spring = {}; Tr.m_Trail.m_Points.clear(); Tr.m_GroundHips = {}; Tr.m_Right = {};
+            Tr.m_Look = {}; Tr.m_bAheadBody = false; Tr.m_AimSt = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; Tr.m_Stab = {}; Tr.m_bStabPrev = false; Tr.m_Arms = {}; Tr.m_Spring = {}; Tr.m_Trail.m_Points.clear(); Tr.m_GroundHips = {}; Tr.m_GroundLack = {}; Tr.m_Right = {};
             Tr.m_FlinchAge = 1e9f; if (m_pSpringAnim) Tr.m_FlinchSerial = m_pSpringAnim->m_FlinchSerial;      // (the blow that felled him is not flinched at once he is up)
             return true;
         }
@@ -414,8 +414,8 @@ namespace xlionrender
                             }
                     break;
                 case fixup::GROUND:
-                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f; xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); }
-                            else if (Entity) m_Tracks[Entity].m_GroundHips = {};
+                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_pLack = Entity && xlionrender::SoftLack() ? &m_Tracks[Entity].m_GroundLack : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f; const auto Gr = xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); if (Entity) m_Tracks[Entity].m_GroundDid = { Gr.m_Hips, Gr.m_LackAsk, Gr.m_Lack }; }
+                            else if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundHips = {}; Tk.m_GroundLack = {}; Tk.m_GroundDid = {}; }
                     break;
                 case fixup::FOOT_LOCK:
                             if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
@@ -1235,6 +1235,8 @@ namespace xlionrender
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::ground_hips                 m_GroundHips;   // (GROUND: how far the hips went after the ground)
             xanimation::landing_give                m_Give; xanimation::righting m_Right; std::chrono::steady_clock::time_point m_RightT{}; xanimation::landing_blow m_Fell; float m_GiveT = 0, m_Gather = 0;      // (a landing's blow in the legs; how the hips came down, model units; Gather: how far it is down on its legs before a leap, of their length: who sends it says it, each frame)
+            xanimation::ground_hips                 m_GroundLack;   // (GROUND, on all fours: how far they came down for a standing leg that is too short)
+            std::array<float, 3>                    m_GroundDid{};  // (GROUND, for a recording: the hips' way, what the short leg asked, what it got; model units)
             std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false; xmath::fvec3 m_HipClip{ 0, 0, 0 }, m_HipClipWas{ 0, 0, 0 }, m_HipWas{ 0, 0, 0 }, m_HipOff{ 0, 0, 0 };     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)
             struct fade_layer { int m_Clip = -1; float m_Time = 0, m_Rate = 1, m_Age = 1e9f, m_T = 0.3f, m_Out = 0, m_From = 0; bool m_bMirror = false; int m_SpaceB = -1; float m_SpaceW = 0, m_SpaceOff = 0; bool m_bAir = false; };      // (Out: seconds since its clip ran out under the fade, 0 while it plays; From: where the clip over it was then. bAir: a clip of the air; the others stay on the floor they ran on while a jump leaves it)
             std::array<float, 8>                    m_FadeHeld{}, m_FadeHeldOld{}; std::size_t m_nFadeHeld = 0;      // (per leg: how much higher the cross-fade has the sole than the new clip has it, and than the one before it)
