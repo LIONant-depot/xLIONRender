@@ -625,7 +625,8 @@ namespace xlionrender
             if (Entity && S.m_Warp.m_Level > 0 && xlionrender::LongBodies())
             {
                 thread_local xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), m_AnimPose, Wl); auto& Tr = m_Tracks[Entity]; const int Hd = S.m_Mouth.valid() ? S.m_Mouth.m_Head : -1; const float Sc = pL2W ? std::max(1e-6f, pL2W->ExtractScale().m_X) : 1.0f;
-                Tr.m_nSolid = xanimation::LongBody(S.m_Warp, Wl.m_P, Hd, Hd >= 0 ? Wl.m_P[std::size_t(Hd)] + Wl.m_R[std::size_t(Hd)] * S.m_Mouth.m_Mouth : xmath::fvec3(0, 0, 0), 0.4f / Sc, Tr.m_Solid);
+                Tr.m_Size = S.m_Warp.m_Base.m_Y * Sc;      // (what was measured on people and on a horse is that long; an animal with its hips lower than 1 m has its share of it)
+                Tr.m_nSolid = xanimation::LongBody(S.m_Warp, Wl.m_P, Hd, Hd >= 0 ? Wl.m_P[std::size_t(Hd)] + Wl.m_R[std::size_t(Hd)] * S.m_Mouth.m_Mouth : xmath::fvec3(0, 0, 0), 0.4f * std::min(1.0f, Tr.m_Size) / Sc, Tr.m_Solid);
             }
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
         }
@@ -1249,7 +1250,7 @@ namespace xlionrender
             float                                   m_WarpAngleV = 0, m_HeldT = 0, m_HeldYaw = 0;       // (the update's: how fast an animal's bend toward a new way changes; how long the world has held the body back, s, and which way, world. The component is full)
             xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
             std::vector<std::array<float, 11>> m_Near;      // (for a recording alone: what is solid round it, as seen from above: entity, kind, x, z, half x, half z, yaw, low, high, tilt; the kind: 0 stands, 1 loose, 2 its own capsule, 3 its own long parts)
-            std::array<xanimation::body_part, int(xanimation::long_part::COUNT)> m_Solid{}; int m_nSolid = 0; float m_SolidHead = 0; float m_WayRound = 0, m_WayAsk = 0, m_TurnHeld = 0, m_TurnSlow = 1, m_WithRate = 0;      // (m_TurnSlow: how much of its turning a wall leaves it; m_WithRate: rad/s, how fast the way asked turns, evened out; the way round it turns because the other has no room, +-1, and what was asked as it chose; how long a wall has held its turn)
+            std::array<xanimation::body_part, int(xanimation::long_part::COUNT)> m_Solid{}; int m_nSolid = 0; float m_SolidHead = 0; float m_WayRound = 0, m_WayAsk = 0, m_TurnHeld = 0, m_TurnSlow = 1, m_WithRate = 0, m_Size = 0;      // (m_TurnSlow: how much of its turning a wall leaves it; m_WithRate: rad/s, how fast the way asked turns, evened out; m_Size: how high its hips stand, m; the way round it turns because the other has no room, +-1, and what was asked as it chose; how long a wall has held its turn)
                  // (what of it is solid besides its capsule, as last drawn, model space; how much of its neck and head: none while its mouth uses a thing)
             // (an animal comes about, ComeAbout: how fast its hips go to the side because it turns round a point ahead of them, world, and that point, eased; how fast its feet have to go, asked and now, world. 0: as fast as it goes)
             xmath::fvec3                            m_Swing{ 0, 0, 0 }; float m_Pivot = 0, m_FeetAsk = 0, m_FeetGo = 0, m_LineWas = 0;

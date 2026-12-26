@@ -493,8 +493,8 @@ namespace xlionrender
         // Does anything stand where its neck and head would be, turned by Yaw round a point Pivot ahead of its hips? Less: how much thinner than they are, m
         bool HeadMeets(const anim_poser::anim_track& Tr, const xmath::fvec3& Capsule, const xmath::fquat& Q, const xmath::fvec3& Off, float Sc, float Yaw, float Pivot, float Less, std::uint64_t Self, std::uint64_t Own) noexcept
         {
-            const xmath::fquat T(0, std::sin(0.5f * Yaw), 0, std::cos(0.5f * Yaw)); const auto P = Off + Q * xmath::fvec3(0, 0, Pivot); xlioncore::locomotion::solid_part Long[4]; const int n = SolidParts(Tr, Q, Off, Sc, Long);
-            for (int i = int(xanimation::long_part::NECK); i < n; ++i) if (const auto& L = Long[i]; L.m_Radius > Less + 0.01f)
+            const float Fit = Tr.m_Size > 0 ? std::min(1.0f, Tr.m_Size) : 1.0f; Less *= Fit; const xmath::fquat T(0, std::sin(0.5f * Yaw), 0, std::cos(0.5f * Yaw)); const auto P = Off + Q * xmath::fvec3(0, 0, Pivot); xlioncore::locomotion::solid_part Long[4]; const int n = SolidParts(Tr, Q, Off, Sc, Long);
+            for (int i = int(xanimation::long_part::NECK); i < n; ++i) if (const auto& L = Long[i]; L.m_Radius > Less + 0.01f * Fit)
             {
                 std::uint64_t In[8]; const int k = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), Capsule, xlioncore::physics::query_shape::Capsule(P + T * (L.m_A - P), P + T * (L.m_B - P), L.m_Radius - Less), In, 8, true));
                 for (int j = 0; j < k; ++j) if (In[j] != Self && In[j] != Own) return true;
@@ -516,7 +516,8 @@ namespace xlionrender
         {
             xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0;
             auto Go = A.m_RootOff; Go.m_Y = 0; if (Go.LengthSq() < 1e-6f) return;
-            const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Sc, 0), xmath::fvec3(0, 1.4f * Sc, 0), 0.28f * Sc);     // (from 0.47 m up: what is lower he steps on)
+            const float Tall = pTr && pTr->m_Size > 0 ? std::min(Sc, pTr->m_Size) : Sc;      // (a small animal's own upright part, not a person's: it goes under what a person walks into)
+            const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Tall, 0), xmath::fvec3(0, 1.4f * Tall, 0), 0.28f * Tall);     // (from 0.47 m up: what is lower he steps on)
             xmath::fvec3 At(0, 0, 0);
             for (int k = 0; k < 3 && Go.LengthSq() > 1e-8f; ++k)
             {
@@ -1039,24 +1040,26 @@ namespace xlionrender
             if (U.m_bButton && pIn) { const xmath::fvec3 S(pIn->m_MoveWorld[0], 0, pIn->m_MoveWorld[1]), D(H.m_At.m_At.m_X - Body.m_X, 0, H.m_At.m_At.m_Z - Body.m_Z); U.m_Away = S.Length() > 0.4f && S.Dot(D) < 0.3f * S.Length() * D.Length() ? U.m_Away + Dt : 0.0f; if (U.m_Away > 0.15f) { Stop("lets go: the player walks away", X.m_Way); return; } }
             xmath::fvec3 V(0, 0, 0), Face(std::sin(U.m_bStep ? X.m_Yaw : U.m_Yaw), 0, std::cos(U.m_bStep ? X.m_Yaw : U.m_Yaw)); float Left = 0;
             // (it stands when it is there, or as near as it comes with something in the way: walking on against a wall, it stepped on the spot. Off again when the handle has gone 10 cm further)
-            if (U.m_Rest >= 0 && X.m_Way > U.m_Rest + 0.1f * Sc) { U.m_Rest = -1; U.m_Near = X.m_Way; U.m_Still = 0; }
+            // (how near is near, and what is a last step: measured on people, and on animals as high. A small one has its share: a fox of 39 cm at the hips began to bow 8 cm before its place, a quarter of its neck and head, and went down until its shoulder was 9 cm over the ground)
+            const float Sz = [&] { const auto It = m_Poser.m_Tracks.find(Ent.m_Value); return It != m_Poser.m_Tracks.end() && It->second.m_Size > 0 ? std::min(Sc, It->second.m_Size) : Sc; }();
+            if (U.m_Rest >= 0 && X.m_Way > U.m_Rest + 0.1f * Sz) { U.m_Rest = -1; U.m_Near = X.m_Way; U.m_Still = 0; }
             float Long = X.m_Way; bool bWay = false;       // (how far it has to walk)
-            if (U.m_bStep && U.m_Rest < 0 && X.m_Way > 0.03f * Sc)
+            if (U.m_bStep && U.m_Rest < 0 && X.m_Way > 0.03f * Sz)
             {
                 const float Walk = pLoco->m_ClipWalk > 0 ? pLoco->m_ClipWalk : 1.2f * Sc; float Most = Walk; auto Go = By;
                 // (round what stands in the way: asked again ten times a second from where it is, at a corner each time, so that nothing is kept but the point it goes to, which says the side it took. A fox shoved a bucket 2.4 m
                 // before it to a ball behind it, and put its head 12 cm into a post)
-                if (static const bool s_Straight = [] { const char* e = xlionrender::Env("XLION_ANIM_WAYROUND"); return e && *e == '0'; }(); !s_Straight && X.m_Way > 0.15f * Sc)
+                if (static const bool s_Straight = [] { const char* e = xlionrender::Env("XLION_ANIM_WAYROUND"); return e && *e == '0'; }(); !s_Straight && X.m_Way > 0.15f * Sz)
                 {
                     const auto Off2 = [&] { return std::hypot(U.m_WayAt.m_X - Body.m_X, U.m_WayAt.m_Z - Body.m_Z); };
-                    if ((U.m_WayT -= Dt) <= 0 || (U.m_bRound && Off2() < 0.15f * Sc))
+                    if ((U.m_WayT -= Dt) <= 0 || (U.m_bRound && Off2() < 0.15f * Sz))
                     {
                         std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const bool bWas = U.m_bRound; U.m_WayT = 0.1f;
                         const auto W = WayTo({ pBody, Ent.m_Value, Own, U.m_bPut ? 0 : H.m_Thing, pC ? pC->m_Thing : 0, Body, Yaw, Sc, Walk }, X.m_At, bWas ? &U.m_WayTo : nullptr); const auto& P = W.m_Points;
-                        if (P.empty() && X.m_Way > 0.6f * Sc) { Stop("there is no way to it", X.m_Way); return; }
+                        if (P.empty() && X.m_Way > 0.6f * Sz) { Stop("there is no way to it", X.m_Way); return; }
                         if (U.m_bRound = P.size() > 2; U.m_bRound)
                         {
-                            std::size_t i = 1; while (i + 1 < P.size() && xanimation::details::FlatDist(P[0], P[i]) < 0.02f * Sc) ++i; U.m_WayTo = P[i]; if (!bWas) U.m_WayAt = P[i]; U.m_WayPace = W.m_Speed; U.m_WayLeft = 0; for (++i; i < P.size(); ++i) U.m_WayLeft += xanimation::details::FlatDist(P[i - 1], P[i]);
+                            std::size_t i = 1; while (i + 1 < P.size() && xanimation::details::FlatDist(P[0], P[i]) < 0.02f * Sz) ++i; U.m_WayTo = P[i]; if (!bWas) U.m_WayAt = P[i]; U.m_WayPace = W.m_Speed; U.m_WayLeft = 0; for (++i; i < P.size(); ++i) U.m_WayLeft += xanimation::details::FlatDist(P[i - 1], P[i]);
                         }
                         if (U.m_bRound != bWas) { U.m_Near = 1e9f; U.m_Still = 0; if (U.m_bRound) Say("goes round what stands in the way", Off2() + U.m_WayLeft); }
                     }
@@ -1068,40 +1071,41 @@ namespace xlionrender
                 // (an upright body whose clips do not go the way that is left, facing as it will stand: it walks there as it can, and turns round on the place. An animal that had turned its back for a branch swung its hips
                 // from one side to the other, 160 degrees in 0.3 s, over the last steps backwards. The last 15 cm it goes on as it faces: the way there is no direction any more)
                 const auto Mt = m_Match.find(pPkg); const bool bRound = pBody->m_Warp.m_Level <= 0 && Mt != m_Match.end() && !Mt->second.m_Map.m_Gaits.empty() && !Mt->second.m_Map.GoesTo(std::remainder(std::atan2(By.m_X, By.m_Z) - X.m_Yaw, 6.2831853f));
-                if (bWay) Face = Go * (1.0f / std::max(1e-4f, Go.Length())); else if (X.m_Way > (bRound ? 0.15f : 0.9f) * Sc) Face = By * (1.0f / X.m_Way); else if (bRound) Face = Fw;
+                if (bWay) Face = Go * (1.0f / std::max(1e-4f, Go.Length())); else if (X.m_Way > (bRound ? 0.15f : 0.9f) * Sz) Face = By * (1.0f / X.m_Way); else if (bRound) Face = Fw;
                 // (the way there it walks as a player's stick makes it walk: no Face asked is "face where you go". Asked to face what it walked to, it was locked on to it, and a fox that had to turn round walked sideways
                 // meanwhile, its legs across its body for 8 of 16 s, a front foot 20 cm in one picture)
-                static const bool s_Faces = [] { const char* e = xlionrender::Env("XLION_ANIM_USEFACE"); return e && *e == '1'; }(); if (!s_Faces && (bWay || X.m_Way > 0.9f * Sc))
+                static const bool s_Faces = [] { const char* e = xlionrender::Env("XLION_ANIM_USEFACE"); return e && *e == '1'; }(); if (!s_Faces && (bWay || X.m_Way > 0.9f * Sz))
                 {
                     Face = xmath::fvec3(0, 0, 0); const float Ahead = std::fabs(std::remainder(std::atan2(Go.m_X, Go.m_Z) - Yaw, 6.2831853f)), To = Go.Length(), Len = xlionrender::TurnsByLength() ? pBody->m_Warp.carries() * Sc : 0.0f;
                     // (an animal goes where it faces, round a circle. What lies inside that circle it would walk round for ever: it turns to it on the spot first)
-                    const auto Cm = xlionrender::ComesAbout() && Mt != m_Match.end() ? xanimation::ComeAbout(Len, v, v, Ahead, Walk, Mt->second.m_Map.gait(1) * Sc) : xanimation::coming_about{ .m_Speed = v, .m_Rate = xanimation::TurnsAt(Len, std::max(Walk, v), v) };
+                    const auto Cm = xlionrender::ComesAbout() && Mt != m_Match.end() ? xanimation::ComeAbout(Len, v, v, Ahead, Walk, xlionrender::TurnFeet(Walk, Mt->second.m_Map.gait(1) * Sc)) : xanimation::coming_about{ .m_Speed = v, .m_Rate = xanimation::TurnsAt(Len, std::max(Walk, v), v) };
                     const float Round = Len > 0 && v > 0 ? 2.0f * Cm.m_Speed / std::max(0.1f, Cm.m_Rate) * std::sin(std::min(Ahead, 1.5708f)) : 0.0f;
                     if (U.m_bTurnFirst = Ahead > 0.35f && To < (U.m_bTurnFirst ? 1.5f : 1.0f) * Round; U.m_bTurnFirst) { V = xmath::fvec3(0, 0, 0); Face = Go * (1.0f / std::max(1e-4f, To)); }
                     // (and while it comes round to its way it gets on, though not nearer)
                     if (Ahead > 0.3f && Ahead < U.m_Ahead - 0.02f) { U.m_Ahead = Ahead; U.m_Near = Long; U.m_Still = 0; } else if (Ahead > U.m_Ahead + 0.3f) U.m_Ahead = Ahead;
                 }
             }
-            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = !bWay && X.m_Way <= 0.9f * Sc && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
-            if (Long < U.m_Near - 0.01f * Sc) { U.m_Near = Long; U.m_Still = 0; } else U.m_Still += Dt;
+            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = !bWay && X.m_Way <= 0.9f * Sz && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
+            if (Long < U.m_Near - 0.01f * Sz) { U.m_Near = Long; U.m_Still = 0; } else U.m_Still += Dt;
             if (Off < U.m_Off - 0.02f) { U.m_Off = Off; if (U.m_Rest >= 0) U.m_Still = 0; } else if (U.m_Rest < 0) U.m_Off = 1e9f;       // (it stands there and turns: nothing is in its way)
-            const bool bThere = !U.m_bStep || (X.m_Way < 0.08f * Sc && Off < 0.35f); const float Need = xanimation::ReachTime(0.6f * LimbOf(*pBody, U.m_Hand), LimbOf(*pBody, U.m_Hand), xanimation::reach_params{}.m_Pace) * std::sqrt(Sc);
+            // (a mouth is at the front of a long body: what is left to turn, its front has still to go to the side. A fox began to bow 20 degrees off, and its chest swung 19 cm over front feet that stood already)
+            const bool bMouth = !bTail && pBody->m_Mouth.valid(), bThere = !U.m_bStep || (X.m_Way < 0.08f * Sz && Off < (bMouth ? 0.12f : 0.35f)); const float Need = xanimation::ReachTime(0.6f * LimbOf(*pBody, U.m_Hand), LimbOf(*pBody, U.m_Hand), xanimation::reach_params{}.m_Pace) * std::sqrt(Sc);
             const bool bStuck = U.m_Still > 0.8f && !bThere;        // (something is in the way: from here, if the body can make up for it)
-            if (U.m_Rest < 0 && (bStuck || X.m_Way < 0.03f * Sc)) U.m_Rest = X.m_Way;
+            if (U.m_Rest < 0 && (bStuck || X.m_Way < 0.03f * Sz)) U.m_Rest = X.m_Way;
             auto& Tr = m_Poser.m_Tracks[Ent.m_Value];
             if (bHang)
             {   // (there, and turned to it: it leaps)
-                if (bStuck && X.m_Way > 0.15f * Sc) { Stop("cannot get there", X.m_Way); return; } if (!((U.m_Rest >= 0 || X.m_Way < 0.04f * Sc) && Off < 0.15f)) return;
+                if (bStuck && X.m_Way > 0.15f * Sz) { Stop("cannot get there", X.m_Way); return; } if (!((U.m_Rest >= 0 || X.m_Way < 0.04f * Sz) && Off < 0.15f)) return;
                 Say("leaps to it", X.m_Way); U.m_Phase = use_now::ON; U.m_T = 0; Reaches[Ent.m_Value] = { U.m_Of, H.m_At }; Reaches[Ent.m_Value].m_bHang = true; Reaches[Ent.m_Value].m_Time = Hang.m_Plan.m_Time + 0.3f * std::sqrt(Sc); m_Hangs[Ent.m_Value] = Hang; return;
             }
-            if (U.m_Phase == use_now::WALK && (bThere || bStuck || (Left < 0.5f * Need && Off < 0.6f)))
+            if (U.m_Phase == use_now::WALK && (bThere || bStuck || (Left < 0.5f * Need && Off < (bMouth ? 0.12f : 0.6f))))
             {   // (the hand goes while the last steps are walked: people do not wait for the feet)
-                if (bStuck && X.m_Way > 0.6f * Sc) { Stop("cannot get there", X.m_Way); return; }
+                if (bStuck && X.m_Way > 0.6f * Sz) { Stop("cannot get there", X.m_Way); return; }
                 U.m_Phase = use_now::REACH; if (U.m_bPut) { Holds[Ent.m_Value] = { pC->m_Of ^ (1ull << 62), H.m_At }; pC->m_bLand = true; } else { if (!bTail) Tr.m_ReachBusy = ~(1u << U.m_Hand); Reaches[Ent.m_Value] = { U.m_Of, H.m_At }; } Say("reaches", X.m_Way); U.m_Still = 0;
             }
             else if (U.m_Phase == use_now::REACH)
             {
-                const auto& O = bTail ? Tr.m_TailOut : U.m_bPut ? Tr.m_HoldOut : Tr.m_ReachOut; const bool bOn = O.m_Phase == xanimation::reach_phase::ON && O.m_Miss < 0.02f * Sc;
+                const auto& O = bTail ? Tr.m_TailOut : U.m_bPut ? Tr.m_HoldOut : Tr.m_ReachOut; const bool bOn = O.m_Phase == xanimation::reach_phase::ON && O.m_Miss < 0.02f * Sz;
                 if (bOn && U.m_bPut)
                 {   // (it stands: the hand opens and goes)
                     Say("has put it down", X.m_Way); Handles(Ent, pC->m_Thing, 1.0); pC->m_P = pC->m_DestP; pC->m_Q = pC->m_DestQ; LetGo(*pC, true); Holds.erase(Ent.m_Value); Carried.erase(Ent.m_Value); if (U.m_bLook) A.m_LookAtWeight = 0; U = {}; return;
@@ -1603,7 +1607,7 @@ namespace xlionrender
                 // (coming about: it brakes and turns round its middle, so its hips - the capsule's place - go aside meanwhile. That is no speed of the body's: it is given to the capsule and to the steps, and taken out of what
                 // the capsule went before anything reads it)
                 const auto It = m_Match.find(pPkg); const auto* pMap = pTr && It != m_Match.end() && xlionrender::ComesAbout() ? &It->second.m_Map : nullptr;
-                const auto Cm = pMap ? xanimation::ComeAbout(Long, bStands ? 0.0f : Sa > 0.05f ? Sa : Sv, Sv, Left, pMap->gait(0) * Sc, pMap->gait(bStands ? 0 : 1) * Sc) : xanimation::coming_about{ .m_Speed = xanimation::SpeedInTurn(Long, Sa, Left) };
+                const auto Cm = pMap ? xanimation::ComeAbout(Long, bStands ? 0.0f : Sa > 0.05f ? Sa : Sv, Sv, Left, pMap->gait(0) * Sc, xlionrender::TurnFeet(pMap->gait(0), pMap->gait(bStands ? 0 : 1)) * Sc) : xanimation::coming_about{ .m_Speed = xanimation::SpeedInTurn(Long, Sa, Left) };
                 if (pMap)
                 {
                     const float w = pTr->m_TurnWas; pTr->m_Pivot += (Cm.m_Pivot - pTr->m_Pivot) * (1 - std::exp(-Dt / 0.05f)); 
@@ -2363,10 +2367,11 @@ namespace xlionrender
             {
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_AirPart == animation::air_part::LAND ? xanimation::GroundTime(A.m_AirClip, Before) : Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
-                Wp = xanimation::WarpFor(CV, Move, bAside ? xanimation::warp_limits{ .m_MaxAngle = 3.14159265f } : xanimation::warp_limits{}, SideOf(A));
+                xanimation::warp_limits Lim; if (bAside) Lim.m_MaxAngle = 3.14159265f; if (pBody && pBody->m_Warp.m_Level > 0 && xlionrender::ShortSteps()) { Lim.m_MinStride = 0.15f; Lim.m_Share = 0.6f; }
+                Wp = xanimation::WarpFor(CV, Move, Lim, SideOf(A));
                 // (an animal that turns: its clip and its pace by how fast its feet go, its stride by how fast its body does. What each foot goes aside, StepsInTurn)
                 if (const auto Ft = m_Poser.m_Tracks.find(Ent.m_Value); Ft != m_Poser.m_Tracks.end() && !A.m_bOneShot) if (const float Go = std::hypot(Move.m_X, Move.m_Z), Fg = Ft->second.m_FeetGo; Go > 1e-3f && Fg > 1.001f * Go)
-                { const float k = Go / Fg; Wp = xanimation::WarpFor(CV, Move * (1 / k), bAside ? xanimation::warp_limits{ .m_MaxAngle = 3.14159265f } : xanimation::warp_limits{}, SideOf(A)); Wp.m_Stride *= k; Wp.m_Slide = Wp.m_Slide * k; }
+                { const float k = Go / Fg; Wp = xanimation::WarpFor(CV, Move * (1 / k), Lim, SideOf(A)); Wp.m_Stride *= k; Wp.m_Slide = Wp.m_Slide * k; }
                 // (an action has its own time, a leap falls no faster because the body still slides: a jump on the spot asked as a run ended played at twice its
                 // speed, up at 11 m/s. A roll may still give a little)
                 // (an action on the spot, asked while he still slides: its legs do not step the way he goes. A jump's were turned 84 degrees)
@@ -2643,7 +2648,7 @@ namespace xlionrender
                 }
                 // (held back at once and let go softly: touching in one picture and not in the next, it shook)
                 if (pRoom) Slow = pRoom->m_TurnSlow = Slow < pRoom->m_TurnSlow ? Slow : pRoom->m_TurnSlow + (Slow - pRoom->m_TurnSlow) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.15f));
-                if (Long > 0) { const auto It = m_Match.find(pPkg); const float Walk = It != m_Match.end() ? It->second.m_Map.gait(0) * pT->m_Scale.m_X : 0.0f; const float Is = A.m_FacePlan.m_Intent.Length() * (pLoco ? std::max(0.0f, pLoco->m_ActionSpeed) : 1.0f); const bool bStill = !A.m_FacePlan.m_bFaceIsTravel && Is < 0.05f; Max = (It != m_Match.end() && xlionrender::ComesAbout() && (A.m_FacePlan.m_bFaceIsTravel || bStill) ? xanimation::ComeAbout(Long, Is, A.m_LeadVel.Length(), Err, Walk, It->second.m_Map.gait(bStill ? 0 : 1) * pT->m_Scale.m_X).m_Rate : xanimation::TurnsAt(Long, std::max(Walk, Is), A.m_LeadVel.Length())) * pGame->m_Time.m_DeltaTime; }
+                if (Long > 0) { const auto It = m_Match.find(pPkg); const float Walk = It != m_Match.end() ? It->second.m_Map.gait(0) * pT->m_Scale.m_X : 0.0f; const float Is = A.m_FacePlan.m_Intent.Length() * (pLoco ? std::max(0.0f, pLoco->m_ActionSpeed) : 1.0f); const bool bStill = !A.m_FacePlan.m_bFaceIsTravel && Is < 0.05f; Max = (It != m_Match.end() && xlionrender::ComesAbout() && (A.m_FacePlan.m_bFaceIsTravel || bStill) ? xanimation::ComeAbout(Long, Is, A.m_LeadVel.Length(), Err, Walk, xlionrender::TurnFeet(Walk, It->second.m_Map.gait(bStill ? 0 : 1) * pT->m_Scale.m_X)).m_Rate : xanimation::TurnsAt(Long, std::max(Walk, Is), A.m_LeadVel.Length())) * pGame->m_Time.m_DeltaTime; }
                 Max *= Slow; float Wait = 1;      // (the share of its turn it may do while the head has to lead)
                 static const bool s_NoAheadTurn = [] { const char* e = xlionrender::Env("XLION_ANIM_LOOKAHEAD"); return e && *e == '0'; }();
                 if (A.m_bLookAhead && !(xlionrender::FeelOff() & xlioncore::game::feel_off_look_ahead) && !s_NoAheadTurn)
@@ -2664,7 +2669,7 @@ namespace xlionrender
                 const float To = std::atan2(A.m_Face.m_X, A.m_Face.m_Z), With = A.m_FaceToT > 0 ? std::remainder(To - A.m_FaceTo, 6.2831853f) : 0.0f; float w = std::fabs(With) < 0.1f ? With : 0.0f; A.m_FaceTo = To; A.m_FaceToT = 2;
                 // (a long body: evened out over 0.1 s. Its way is also where a wall pushes it, and how it is turned is how the wall pushes: turned with every push it swung to and fro from picture to picture, its feet 6 cm)
                 if (pRoom) { auto& Rt = pRoom->m_WithRate; const float Dt = pGame->m_Time.m_DeltaTime; Rt += (w / std::max(1e-5f, Dt) - Rt) * (1.0f - std::exp(-Dt / 0.1f)); w = Rt * Dt; }
-                const float Full = std::clamp(w + (Err - w) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.05f)), -Max, Max);
+                const float Full = std::clamp(w + (Err - w) * (1.0f - std::exp(-pGame->m_Time.m_DeltaTime / (Long > 0 && xlionrender::ComesAbout() ? xlionrender::TurnEaseOf(Long) : 0.05f))), -Max, Max);
                 // (its speed of turning carries over from the clip that turned him, and changes no faster than his turning clips set off: TurnOn. Not in a frame in which something else turns him. XLION_ANIM_TURNON=0, diag: from one speed to another at once)
                 static const bool s_bTurnOn = [] { const char* e = xlionrender::Env("XLION_ANIM_TURNON"); return !(e && *e == '0'); }();
                 const auto Tw = m_Poser.m_Tracks.find(Ent.m_Value); const auto Mm = m_Match.find(pPkg); const auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1);
