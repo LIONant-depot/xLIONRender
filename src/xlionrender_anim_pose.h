@@ -42,19 +42,26 @@ namespace xlionrender
 
     struct anim_poser
     {
+        // Several cores pose at once (animation_system::PoseMany): what belongs to a character or a resource is in the shared part, one for all; what is only paper to work on is each poser's own.
+        // While they work nobody adds to a shared map: Prepare made every entry before, and a character touches only its own
+        struct shared; std::unique_ptr<shared>          m_pOwn;
+        shared&                                         m_Sh;
+        anim_poser(void) : m_pOwn(std::make_unique<shared>()), m_Sh(*m_pOwn) {}
+        struct helper_of { anim_poser& m_Main; };
+        explicit anim_poser(helper_of H) : m_Sh(H.m_Main.m_Sh) {}
         std::vector<fixup>                              m_Stack;                        // KU3: the order the fix-ups run in (empty: builtin_stack_v)
         xanimation::pose                                m_AnimPose;                     // (scratch: the library's local pose of the character being added)
         xanimation::pose                                m_AnimScratch;                  // (scratch: the unmirrored sample of a mirrored clip)
         const xanimation::pose*                         m_pAnimUsed = nullptr;          // (the pose PoseWithLibrary posed: m_AnimPose or the rest)
-        std::unordered_map<const void*, xanimation::skeleton_data> m_AnimSkeleton;      // per skeleton resource: the library's copy of its hierarchy and rest pose
+        std::unordered_map<const void*, xanimation::skeleton_data>& m_AnimSkeleton = m_Sh.m_AnimSkeleton;      // per skeleton resource: the library's copy of its hierarchy and rest pose
         int                                             m_GameSteps = 0; float m_GameStepDt = 1.0f / 60.0f;      // the physics steps of this frame, and how long one is (0: this character's body is drawn smoothly between them): see xanimation_step_clock.h
         float                                           m_GameDt = -1;                  // >= 0: the per-entity state advances by this (the update's game time), not the wall clock
 
         // What an update posed: per entity, its bone worlds (model space) and local pose, stamped with the update that made them
         // ponytail: a map keyed by entity, swept of entities not posed for 256 updates; a slot in the component if levels churn entities
         struct posed { std::uint32_t m_Update = 0; std::vector<xmath::fmat4> m_Worlds; xanimation::pose m_Local; const xskeleton::skeleton* m_pSkel = nullptr; };
-        std::unordered_map<std::uint64_t, posed>        m_Posed;
-        std::uint32_t                                   m_Update = 0;
+        std::unordered_map<std::uint64_t, posed>       & m_Posed = m_Sh.m_Posed;
+        std::uint32_t&                                  m_Update = m_Sh.m_Update;
         // A body that yields (Ragdoll/Yield): the last animated poses (world rigid bone frames, what its body is driven to) and what its joints give
         // now (per bone, on its local rotation; empty: nothing, the pose is the animation's). The Ragdoll system makes and drops the entries
         struct yielding
@@ -76,7 +83,7 @@ namespace xlionrender
                 }
             }
         };
-        std::unordered_map<std::uint64_t, yielding>     m_Yield;
+        std::unordered_map<std::uint64_t, yielding>    & m_Yield = m_Sh.m_Yield;
         void ShowGive(std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, double Now, double Keep)
         {
             const auto It = m_Yield.find(Entity); if (It == m_Yield.end() || P.m_Worlds.empty()) return;
@@ -184,11 +191,10 @@ namespace xlionrender
             Tr.m_LegClipWas = Tr.m_LegClip; if (S.m_Warp.m_Hips >= 0) { Tr.m_HipWas = m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)]; Tr.m_HipClipWas = Tr.m_HipClip; }
         }
         struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; xanimation::pole_side m_Side; };
-        std::unordered_map<std::uint64_t, std::array<arm_keep, 4>> m_ArmKeep;      // (two arms, two legs)
         template<typename T_RAY> void KeepLimbsOut(const xskeleton::skeleton& Skel, std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, bool bOn, T_RAY&& Ray)
         {
-            auto It = m_ArmKeep.find(Entity); if (!bOn && It == m_ArmKeep.end()) return;
-            auto& S = m_AnimSkeleton[&Skel]; auto& Tr = m_Tracks[Entity]; const auto Par = S.view().m_Parent; const int Hips = S.m_Warp.m_Hips;
+            auto& Tr = m_Tracks[Entity]; if (!bOn && !Tr.m_bKeep) return;
+            auto& S = m_AnimSkeleton[&Skel]; const auto Par = S.view().m_Parent; const int Hips = S.m_Warp.m_Hips;
             if (Hips < 0 || P.m_Local.count() != S.view().count()) return;
             if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
             const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X), Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
@@ -221,8 +227,8 @@ namespace xlionrender
                         if (R.m_Bone == Arm.m_Hand) Want.m_Hand = Want.m_Hand * (1 - R.m_W); if (C.m_Bone == Arm.m_Hand) Want.m_Hand = Want.m_Hand * (bOwn ? C.m_W : 1 - C.m_W);
                     }
                 }
-                if (It == m_ArmKeep.end()) { if (Want.m_Hand.LengthSq() + Want.m_Elbow.LengthSq() <= 0) continue; It = m_ArmKeep.emplace(Entity, std::array<arm_keep, 4>{}).first; }
-                auto& K = It->second[std::size_t(h)];
+                if (!Tr.m_bKeep) { if (Want.m_Hand.LengthSq() + Want.m_Elbow.LengthSq() <= 0) continue; Tr.m_bKeep = true; Tr.m_Keep = {}; }
+                auto& K = Tr.m_Keep[std::size_t(h)];
                 const auto Ease = [&](xmath::fvec3& V, const xmath::fvec3& To) { auto D = To - V; const float L = D.Length(); if (To.LengthSq() >= V.LengthSq()) { if (L > 3 * Sc * Dt) D = D * (3 * Sc * Dt / L); } else D = D * (1 - std::exp(-Dt / 0.1f)); V = V + D; };
                 Ease(K.m_Hand, Want.m_Hand); Ease(K.m_Elbow, Want.m_Elbow);
                 if (K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() < 1e-6f && K.m_Side.Home()) { K = {}; continue; }
@@ -232,7 +238,7 @@ namespace xlionrender
                 P.m_Local.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); P.m_Local.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); P.m_Local.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
             if (bMoved) xanimation::ComputeBoneWorlds(S.view(), P.m_Local, P.m_Worlds);
-            if (!bLeft && It != m_ArmKeep.end()) m_ArmKeep.erase(It);
+            if (!bLeft) Tr.m_bKeep = false;
         }
         const posed* Posed(std::uint64_t Entity) const noexcept
         {
@@ -252,7 +258,7 @@ namespace xlionrender
             if (!A.m_bMatching || A.m_nSwitches || A.m_Clip != 0 || !A.m_ClipName.empty()) return A.m_Clip;
             auto& K = m_StandClip[&Pkg]; if (K.first != Pkg.m_pClips) K = { Pkg.m_pClips, xanimation::StandClip(SkeletonOf(Skel), Pkg) }; return std::max(0, K.second);
         }
-        std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>> m_StandClip;
+        std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>>& m_StandClip = m_Sh.m_StandClip;
 
         xanimation::skeleton_data& SkeletonOf(const xskeleton::skeleton& Skel) noexcept
         {
@@ -633,7 +639,7 @@ namespace xlionrender
 
         // AIM POSES (motion/xanimation_aim_space.h): the package's clips marked "Aim", measured once. The set makes the upper body, held in the
         // character's frame (the hips sway under it, the aim does not); the spine closes what is left to the target. Eased by the look-at's own state
-        std::unordered_map<const void*, xanimation::aim_space> m_AimSpaces;
+        std::unordered_map<const void*, xanimation::aim_space>& m_AimSpaces = m_Sh.m_AimSpaces;
         const xanimation::aim_space& AimSpaceOf(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg)
         {
             if (const auto It = m_AimSpaces.find(&Pkg); It != m_AimSpaces.end()) return It->second;
@@ -697,7 +703,7 @@ namespace xlionrender
         // m_Holds: the same for the hand that carries one; the place goes with the character (m_bOwn: it is in its own space) until the thing is put down. m_ThingP, Q: where the thing is (for the recording)
         // (m_bHang: a tail's, the body is to hang from it; m_Time: closed round it that long after it sets off, s; 0: as a hand)
         struct reach_ask { std::uint64_t m_For = 0; xanimation::reach_place m_At; bool m_bOwn = false; xmath::fvec3 m_ThingP{ 0, 0, 0 }; xmath::fquat m_ThingQ = xmath::fquat::fromIdentity(); bool m_bHang = false; float m_Time = 0; };
-        std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds, m_TailReaches, m_TailHolds;      // (a tail's are its own: it holds one thing while the mouth or a hand has another)
+        std::unordered_map<std::uint64_t, reach_ask>& m_Reaches = m_Sh.m_Reaches; std::unordered_map<std::uint64_t, reach_ask>& m_Holds = m_Sh.m_Holds; std::unordered_map<std::uint64_t, reach_ask>& m_TailReaches = m_Sh.m_TailReaches; std::unordered_map<std::uint64_t, reach_ask>& m_TailHolds = m_Sh.m_TailHolds;      // (a tail's are its own: it holds one thing while the mouth or a hand has another)
         static xanimation::reach_place InOwn(xanimation::reach_place G, const xmath::fmat4& L2W) noexcept      // (a place in the world as one in the character's own space)
         {
             const auto In = L2W.ExtractRotation().NormalizeSafeCopy().ConjugateCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X); G.m_At = In * (G.m_At - L2W.ExtractPosition()) * (1.0f / Sc); G.m_Out = In * G.m_Out; G.m_Bar = In * G.m_Bar; G.m_Grip /= Sc; if (G.m_Hand.Dot(G.m_Hand) > 0.5f) G.m_Hand = (In * G.m_Hand).NormalizeCopy(); return G;
@@ -1212,6 +1218,7 @@ namespace xlionrender
             int                                     m_OvClip = -1;
             xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
             std::string                             m_OvFrom;
+            std::array<arm_keep, 4>                 m_Keep{}; bool m_bKeep = false;      // (KeepLimbsOut: two arms, two legs, held out of a wall now)
             std::vector<float>                      m_OvMask;
             float                                   m_OvPeak = 0;
             bool                                    m_bOvAdd = false;
@@ -1283,7 +1290,20 @@ namespace xlionrender
             xanimation::stabilize_state             m_Stab;         // KN4: the eased head; the measure (the head's turn rate before and after, squared, summed)
             xmath::fquat                            m_StabPrevIn, m_StabPrevOut; bool m_bStabPrev = false; double m_StabIn = 0, m_StabOut = 0; int m_StabN = 0;
         };
-        std::unordered_map<std::uint64_t, anim_track>   m_Tracks;
+        std::unordered_map<std::uint64_t, anim_track>&  m_Tracks = m_Sh.m_Tracks;
+        struct shared
+        {
+            std::unordered_map<const void*, xanimation::skeleton_data> m_AnimSkeleton; std::unordered_map<const void*, xanimation::aim_space> m_AimSpaces;
+            std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>> m_StandClip;
+            std::unordered_map<std::uint64_t, posed> m_Posed; std::unordered_map<std::uint64_t, yielding> m_Yield; std::unordered_map<std::uint64_t, anim_track> m_Tracks;
+            std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds, m_TailReaches, m_TailHolds; std::uint32_t m_Update = 0;
+        };
+        // What posing this character would add to the shared part, added now (one thread)
+        void Prepare(const xskeleton::skeleton& Skel, const xanim_package::anim_package* pPkg, bool bClip, const animation& A, std::uint64_t Entity)
+        {
+            (void)m_Tracks[Entity]; (void)m_Posed[Entity]; auto& S = SkeletonOf(Skel); if (!pPkg || !bClip) return;
+            (void)ShownClip(Skel, *pPkg, A); (void)AimSpaceOf(Skel, S, *pPkg);
+        }
 
         // CROSS-FADE (2026-12-24): between movement clips the old one goes on playing underneath while the new one comes in, so both sides of the change
         // move as clips do. Easing out a frozen difference in 0.15 s (inertialization) is right for a near pose; the matcher's clips are 15-40 cm of

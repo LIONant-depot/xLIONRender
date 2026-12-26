@@ -159,10 +159,44 @@ namespace xlionrender
             std::printf("[AnimCost] %zu posed, %zu updates: choose %.3f / %.3f ms, pose %.3f / %.3f ms, frame %.3f / %.3f ms (middle / 99 of 100)\n", m_Poser.m_Posed.size(), C.m_Choose.size(), At(C.m_Choose, .5f), At(C.m_Choose, .99f), At(C.m_Pose, .5f), At(C.m_Pose, .99f), At(C.m_Frame, .5f), At(C.m_Frame, .99f)); std::fflush(stdout);
             C.m_Choose.clear(); C.m_Pose.clear(); C.m_Frame.clear();
         }
+        // The characters of this update, each posed by one core from beginning to end: it reads the world and writes only what is its own, so the order does not matter (a recording is the same to
+        // the last digit). XLION_ANIM_WORKERS=n: how many cores at most (1: one after another), default 8
+        struct pose_job { const animation* m_pAnim; const xskeleton::skeleton* m_pSkel; const xanim_package::anim_package* m_pPkg; xmath::fmat4 m_L2W; std::uint64_t m_Entity, m_Parent; float m_Scale, m_StepDt; bool m_bClip; };
+        std::vector<pose_job> m_Jobs; std::vector<std::unique_ptr<anim_poser>> m_Helpers;
+        struct ground_job { animation* m_pA; const xanimation::skeleton_data* m_pSD; const xanim_package::anim_package* m_pPkg; decltype(xlioncore::WorldOf(std::declval<const xlioncore::transform&>(), static_cast<const xecs::component::parent*>(nullptr))) m_T;
+                            std::uint64_t m_Entity; xanimation::warp_params m_Wp; std::array<xanimation::ground_ease, 4>* m_pEased; float m_Time; int m_Clip; bool m_bMirror, m_bOff, m_bLands, m_bDone = false, m_bGone = false; };
+        std::vector<ground_job> m_GroundJobs;
+        static int PoseWorkers(void) noexcept { static const int n = [] { const char* e = xlionrender::Env("XLION_ANIM_WORKERS"); return e && *e ? std::clamp(std::atoi(e), 1, 64) : 8; }(); return n; }
+        template <class F> void PoseMany(F&& One) noexcept
+        {
+            const int n = int(m_Jobs.size()), nWork = std::min(PoseWorkers(), n / 2);      // (one or two are quicker alone)
+            // XLION_ANIM_WORKERS_CHECK=1: everybody one after another first, then again from the same state by all cores: the bones must be the same to the last bit. Said once a second
+            static const bool bCheck = [] { const char* e = xlionrender::Env("XLION_ANIM_WORKERS_CHECK"); return e && *e == '1'; }(); std::unordered_map<std::uint64_t, anim_poser::posed> Alone;
+            if (bCheck)
+            {
+                auto& Sh = m_Poser.m_Sh; const auto Tr = Sh.m_Tracks; const auto Yi = Sh.m_Yield; const auto Po = Sh.m_Posed; const auto Re = Sh.m_Reaches, Ho = Sh.m_Holds, Te = Sh.m_TailReaches, Th = Sh.m_TailHolds;
+                for (const auto& J : m_Jobs) One(m_Poser, J);
+                Alone = Sh.m_Posed; Sh.m_Tracks = Tr; Sh.m_Yield = Yi; Sh.m_Posed = Po; Sh.m_Reaches = Re; Sh.m_Holds = Ho; Sh.m_TailReaches = Te; Sh.m_TailHolds = Th;
+            }
+            if (nWork <= 1) for (const auto& J : m_Jobs) One(m_Poser, J);
+            else
+            {
+                while (int(m_Helpers.size()) < nWork - 1) m_Helpers.push_back(std::make_unique<anim_poser>(anim_poser::helper_of{ m_Poser }));
+                for (auto& H : m_Helpers) { H->m_GameDt = m_Poser.m_GameDt; H->m_GameSteps = m_Poser.m_GameSteps; }
+                std::atomic<int> Next{ 0 }; gi::ParallelFor(nWork, [&](int w) noexcept { auto& Po = w ? *m_Helpers[std::size_t(w - 1)] : m_Poser; for (int i; (i = Next++) < n;) One(Po, m_Jobs[std::size_t(i)]); });
+            }
+            if (bCheck)
+            {
+                static int nAll = 0, nOther = 0, nTimes = 0; for (const auto& J : m_Jobs) { const auto &a = Alone[J.m_Entity].m_Worlds, &b = m_Poser.m_Posed[J.m_Entity].m_Worlds; ++nAll; nOther += a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) != 0; }
+                if (++nTimes % 60 == 0) { std::printf("[AnimCheck] %d poses worked out twice, by %d cores: %d came out otherwise%c", nAll, nWork, nOther, 10); std::fflush(stdout); }
+            }
+            m_Jobs.clear();
+        }
         void OnPreUpdate(void) noexcept { m_Searches = 0; if (CostOn()) { auto& C = m_Cost; const auto Now = cost::clock::now(); if (C.m_Pre != cost::clock::time_point{}) C.m_Frame.push_back(cost::Ms(C.m_Pre, Now)); C.m_Pre = Now; } }
         void OnPostUpdate(void) noexcept
         {
             struct said { animation_system& S; cost::clock::time_point T = cost::clock::now(); ~said() { if (CostOn()) S.SayCost(S.m_Cost, T); } } Said{ *this };
+            GroundMany();
             if (scene_renderer::AnimMode() != scene_renderer::anim_mode::NEW) return;
             const auto* pGame = xlioncore::game::From(getGameMgr());
             if (pGame == nullptr) return;
@@ -211,19 +245,24 @@ namespace xlionrender
                 const bool bClip = pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getBoneNameHashes().size() == pSkel->getBones().size();
                 m_Poser.m_GameStepDt = StepDtOf(pParent, pRender);
                 m_Poser.Feel(Ent.m_Value, pFeel);
+                m_Poser.Prepare(*pSkel, pPkg, bClip, A, Ent.m_Value);
                 if (bLead) { auto& Ld = m_LeadDrawn[Ent.m_Value]; m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, Ld.second); Ld.first = m_Poser.m_Update; return; }     // (kept apart: the renderer draws her bodies)
-                auto& P = m_Poser.m_Posed[Ent.m_Value];
-                m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, P.m_Worlds);
-                P.m_Local = *m_Poser.m_pAnimUsed; P.m_Update = m_Poser.m_Update; P.m_pSkel = pSkel;
-                if (A.m_bFollowParent && A.m_bFootIK && pParent)
+                m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, pParent ? pParent->m_Value.m_Value : 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip });
+            });
+            PoseMany([&](anim_poser& Po, const pose_job& J) noexcept
+            {
+                const animation& A = *J.m_pAnim; const auto& L2W = J.m_L2W; auto& P = Po.m_Posed[J.m_Entity]; Po.m_GameStepDt = J.m_StepDt;
+                Po.PoseEntity(*J.m_pSkel, J.m_pPkg, J.m_bClip, &A, L2W, J.m_Entity, P.m_Worlds);
+                P.m_Local = *Po.m_pAnimUsed; P.m_Update = Po.m_Update; P.m_pSkel = J.m_pSkel;
+                if (A.m_bFollowParent && A.m_bFootIK && J.m_Parent)
                 {   // (only next to something that does not move: a sphere round the chest, above what is stepped on)
-                    std::uint64_t Near[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), L2W.ExtractPosition() + xmath::fvec3(0, 1.3f * T.m_Scale.m_X, 0), xlioncore::physics::query_shape::Sphere(0.85f * T.m_Scale.m_X), Near, 8, true));
-                    const auto Fixed = [&](std::uint64_t E) { return E != Ent.m_Value && E != pParent->m_Value.m_Value && (!hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }) || Shut(E)); };
+                    std::uint64_t Near[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), L2W.ExtractPosition() + xmath::fvec3(0, 1.3f * J.m_Scale, 0), xlioncore::physics::query_shape::Sphere(0.85f * J.m_Scale), Near, 8, true));
+                    const auto Fixed = [&](std::uint64_t E) { return E != J.m_Entity && E != J.m_Parent && (!hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }) || Shut(E)); };
                     bool bNear = false; for (int i = 0; i < n; ++i) bNear = bNear || Fixed(Near[i]);
-                    m_Poser.KeepLimbsOut(*pSkel, Ent.m_Value, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& At, xmath::fvec3& N)
+                    Po.KeepLimbsOut(*J.m_pSkel, J.m_Entity, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& At, xmath::fvec3& N)
                         { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); At = H.m_Point; N = H.m_Normal; return H.m_bHit && Fixed(H.m_Entity); });
                 }
-                m_Poser.ShowGive(Ent.m_Value, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
+                Po.ShowGive(J.m_Entity, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
             });
             m_Poser.SweepPosed();
             CarryThings(Interpolate, std::max(0.0f, pGame->m_Time.m_DeltaTime));
@@ -1016,13 +1055,17 @@ namespace xlionrender
                     const auto Room = [&](const xanimation::reach_stand& Y, float& Back)
                     {
                         const auto D = H.m_At.m_At - Y.m_At; const float Least = U.m_bPut ? std::max(0.0f, Front * Sc + std::max(pC->m_Half.m_X, pC->m_Half.m_Z) - std::hypot(D.m_X, D.m_Z)) : bComing ? 0.0f : U.m_BackThing;
-                        for (float s = Least; s <= Least + 0.6f * Sc; s += 0.05f * Sc)
+                        // (an animal's head as it carries it wants room too: a fox stood where its bowed neck reached a button on a post, and as the neck straightened its nose went 5 cm into the post and the whole body was
+                        //  pushed back 8 cm. No farther than its neck reaches well: where there is no such place, the nearest one with room for its trunk)
+                        const auto Tk = m_Poser.m_Tracks.find(Ent.m_Value); const bool bNose = !bHand && !bTail && !bHang && Tk != m_Poser.m_Tracks.end() && Tk->second.m_nSolid == int(xanimation::long_part::COUNT); float Near = -1;
+                        for (float s = Least; s <= Least + 0.6f * Sc && (Near < 0 || s <= Near + 0.3f * pBody->m_Mouth.m_Length * Sc); s += 0.05f * Sc)
                         {
                             const auto Trunk = bHand ? Man : xlioncore::physics::query_shape::Box(xmath::fvec3(0.17f * Hip, 0.35f * Hip, 0.5f * Long), Spun(Y.m_Yaw)); const auto Mid = bHand ? xmath::fvec3(0, 0, Off * s) : xmath::fvec3(0, 0.7f * Hip, 0.5f * Long + Off * s);
                             std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), Y.m_At + Spun(Y.m_Yaw) * Mid, Trunk, In, 8, true)); bool bRoom = true; for (int i = 0; i < n; ++i) bRoom = bRoom && !Stands(In[i], Ent.m_Value, Own) && (!Its || In[i] != Its);
-                            if (bRoom) { Back = s; return true; }
+                            if (bRoom && Near < 0) Near = s;
+                            if (bRoom && !(bNose && HeadMeets(Tk->second, Y.m_At + Spun(Y.m_Yaw) * xmath::fvec3(0, 0, Off * s), Spun(Y.m_Yaw), xmath::fvec3(0, 0, 0), Sc, 0, 0, 0, Ent.m_Value, Own))) { Back = s; return true; }
                         }
-                        Back = Least; return false;
+                        Back = Near >= 0 ? Near : Least; return Near >= 0;
                     };
                     U.m_BackAt = H.m_At.m_At;
                     if (bHang)
@@ -3178,26 +3221,66 @@ namespace xlionrender
             auto& SD = m_Skeletons[pSkel]; if (SD.m_Parent.size() != pSkel->getBones().size()) SD = xanimation::MakeSkeleton(*pSkel);
             const auto& Rig = SD.m_Warp;
             if (!Rig.valid() || Rig.m_Legs.size() > A.m_Ground.size()) { A.m_nGround = 0; return; }
-            thread_local xanimation::pose P, Scratch;
             const float t = A.m_bLoop ? A.m_Time - Length * std::floor(A.m_Time / Length) : std::clamp(A.m_Time, 0.0f, Length);
-            if (!xanimation::SampleClip(SD, Pkg, A.m_Clip, t, A.m_bMirror, P, Scratch)) { A.m_nGround = 0; return; }
             xanimation::warp_params Wp; Wp.m_Stride = A.m_WarpStride; Wp.m_Angle = A.m_WarpAngle; Wp.m_Dir = A.m_WarpDir; Wp.m_Whole = A.m_bOneShot && !A.m_bTip ? 1.0f : 0.0f; Wp.m_Back = A.m_WarpBack; Wp.m_Lead = A.m_WarpLead; Wp.m_Aside = A.m_WarpAside; Wp.m_bFollow = xlionrender::BackFollows();
-            xanimation::WarpPose(SD.view(), Rig, P, Wp);
+            m_GroundJobs.push_back({ &A, &SD, &Pkg, T, Ent.m_Value, Wp, &m_GroundEase[Ent.m_Value], t, A.m_Clip, A.m_bMirror, bOff, !bOff && m_FromAir.contains(Ent.m_Value) });
+        }
+        // What GroundFeet asked for this update, by all cores together before the poses (each job writes only its own character: the same to the last digit whoever does it)
+        void GroundMany(void) noexcept
+        {
+            const int n = int(m_GroundJobs.size()), nWork = std::min(PoseWorkers(), n / 2);
+            const auto All = [&] { if (nWork <= 1) for (auto& J : m_GroundJobs) GroundOne(J); else { std::atomic<int> Next{ 0 }; gi::ParallelFor(nWork, [&](int) noexcept { for (int i; (i = Next++) < n;) GroundOne(m_GroundJobs[std::size_t(i)]); }); } };
+            if (static const bool bCheck = [] { const char* e = xlionrender::Env("XLION_ANIM_WORKERS_CHECK"); return e && *e == '1'; }(); bCheck)
+            {   // (one after another first, then again from the same state by all cores, as the poses)
+                using feet = std::pair<std::array<animation_ground, 4>, std::uint8_t>; std::vector<feet> Was, Alone; std::vector<std::array<xanimation::ground_ease, 4>> Ease;
+                for (auto& J : m_GroundJobs) { Was.push_back({ J.m_pA->m_Ground, J.m_pA->m_nGround }); Ease.push_back(*J.m_pEased); }
+                for (auto& J : m_GroundJobs) { GroundOne(J); Alone.push_back({ J.m_pA->m_Ground, J.m_pA->m_nGround }); }
+                for (std::size_t i = 0; i < Was.size(); ++i) { auto& J = m_GroundJobs[i]; J.m_pA->m_Ground = Was[i].first; J.m_pA->m_nGround = Was[i].second; *J.m_pEased = Ease[i]; J.m_bDone = J.m_bGone = false; }
+                All(); static int nAll = 0, nOther = 0, nTimes = 0; nAll += n;
+                for (std::size_t i = 0; i < Alone.size(); ++i)
+                {
+                    const auto& A = *m_GroundJobs[i].m_pA; bool bSame = A.m_nGround == Alone[i].second;
+                    for (std::size_t k = 0; bSame && k < A.m_nGround; ++k) { const auto &a = A.m_Ground[k], &b = Alone[i].first[k]; bSame = a.m_bHit == b.m_bHit && a.m_Height == b.m_Height && a.m_Normal.m_X == b.m_Normal.m_X && a.m_Normal.m_Y == b.m_Normal.m_Y && a.m_Normal.m_Z == b.m_Normal.m_Z; }
+                    nOther += !bSame;
+                }
+                if (++nTimes % 60 == 0) { std::printf("[AnimCheck] %d grounds worked out twice, by %d cores: %d came out otherwise%c", nAll, nWork, nOther, 10); std::fflush(stdout); }
+            }
+            else All();
+            static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+            for (const auto& J : m_GroundJobs)
+            {
+                if (J.m_bDone && J.m_bLands) m_FromAir.erase(J.m_Entity);
+                if (J.m_bGone) { m_GroundEase.erase(J.m_Entity); continue; }
+                if (static int s_n = 0; J.m_bDone && bLog && (s_n++ % 30) == 0)
+                {
+                    const auto& A = *J.m_pA; std::printf("[AnimGround] legs %u:", unsigned(A.m_nGround));
+                    for (std::size_t i = 0; i < A.m_nGround; ++i) std::printf(" %s %.3f (n %.2f %.2f %.2f)", A.m_Ground[i].m_bHit ? "hit" : "none", A.m_Ground[i].m_Height, A.m_Ground[i].m_Normal.m_X, A.m_Ground[i].m_Normal.m_Y, A.m_Ground[i].m_Normal.m_Z);
+                    std::printf("\n");
+                }
+            }
+            m_GroundJobs.clear();
+        }
+        void GroundOne(ground_job& J) noexcept
+        {
+            auto& A = *J.m_pA; const auto& SD = *J.m_pSD; const auto& Rig = SD.m_Warp; const auto& T = J.m_T; const bool bOff = J.m_bOff;
+            thread_local xanimation::pose P, Scratch;
+            if (!xanimation::SampleClip(SD, *J.m_pPkg, J.m_Clip, J.m_Time, J.m_bMirror, P, Scratch)) { A.m_nGround = 0; return; }
+            xanimation::WarpPose(SD.view(), Rig, P, J.m_Wp);
             std::array<xanimation::ground_contact, 4> Now; std::array<xmath::fvec3, 4> At{}, Hits{}, Ns{}; int iLeg = 0;
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), P, W);
             xanimation::CastFeet(SD.view(), Rig, P, T.m_Position, T.m_Rotation, T.m_Scale, 0.5f * W.m_P[Rig.m_Hips].m_Y * T.m_Scale.m_Y
                 , [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& Hit, xmath::fvec3& N)
                   { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); Hit = H.m_Point; N = H.m_Normal;
                     const auto k = std::size_t(iLeg++); At[k] = O; Hits[k] = Hit; Ns[k] = N;
-                    return !bOff && H.m_bHit && H.m_Entity != Ent.m_Value && !(H.m_Entity && hasComponents<xlioncore::physics::character_controller>(xecs::component::entity{ H.m_Entity })); }
+                    return !bOff && H.m_bHit && H.m_Entity != J.m_Entity && !(H.m_Entity && hasComponents<xlioncore::physics::character_controller>(xecs::component::entity{ H.m_Entity })); }
                 , std::span<xanimation::ground_contact>(Now.data(), Rig.m_Legs.size()));
             const auto* pGame = xlioncore::game::From(getGameMgr());
             const float Dt = pGame ? pGame->m_Time.m_DeltaTime : 0.0f; const auto Up = T.m_Rotation * xmath::fvec3(0, 1, 0), Yp = xmath::fvec3(0, 1, 0); const auto Back = T.m_Rotation.ConjugateCopy(); const float Sc = std::max(1e-6f, T.m_Scale.m_Y), Floor = T.m_Position.Dot(Up);
-            auto& Eased = m_GroundEase[Ent.m_Value]; float Stands = Floor;      // (Stands: the height the body stands at as it is drawn)
-            const bool bLands = !bOff && m_FromAir.erase(Ent.m_Value) > 0; if (!A.m_nGround || bLands)
+            auto& Eased = *J.m_pEased; float Stands = Floor;      // (Stands: the height the body stands at as it is drawn)
+            const bool bLands = J.m_bLands; J.m_bDone = true; if (!A.m_nGround || bLands)
             {   // (from his own floor: what is under his feet comes in softly. Just down from the air that is the floor under his middle, and he is drawn standing on it: where he was a picture ago is still some way
                 // over it, and the feet of a monkey that landed at 5 m/s went 7 cm up as they touched and came down for a quarter of a second)
-                if (bLands) if (const float h = 0.5f * W.m_P[Rig.m_Hips].m_Y * Sc; true) if (const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), T.m_Position + Up * h, Up * (-2 * h), true); H.m_bHit && H.m_Entity != Ent.m_Value) Stands = H.m_Point.Dot(Up);
+                if (bLands) if (const float h = 0.5f * W.m_P[Rig.m_Hips].m_Y * Sc; true) if (const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), T.m_Position + Up * h, Up * (-2 * h), true); H.m_bHit && H.m_Entity != J.m_Entity) Stands = H.m_Point.Dot(Up);
                 for (std::size_t i = 0; i < Rig.m_Legs.size(); ++i) if (A.m_nGround) { if (Eased[i].m_bOwn) Eased[i].m_Height = Stands; } else { Eased[i] = {}; (void)Eased[i].Step(At[i], Stands, Up, Up, 1, 0, true); }
             }
             float Most = 0;
@@ -3207,15 +3290,8 @@ namespace xlionrender
                 G.m_Height = (E.Step(At[i], bHit ? Hits[i].Dot(Up) : Stands, bHit ? Ns[i] : Up, Up, Sc, Dt, !bHit) - Stands) / Sc; G.m_Normal = (Back * E.m_Soft).NormalizeSafeCopy(); G.m_bHit = true;
                 Most = std::max(Most, std::fabs(G.m_Height) + (Yp - G.m_Normal).Length());
             }
-            if (bOff && Most < 1e-3f) { A.m_nGround = 0; m_GroundEase.erase(Ent.m_Value); return; }
+            if (bOff && Most < 1e-3f) { A.m_nGround = 0; J.m_bGone = true; return; }
             A.m_nGround = std::uint8_t(Rig.m_Legs.size());
-            static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
-            if (thread_local int n = 0; bLog && (n++ % 30) == 0)
-            {
-                std::printf("[AnimGround] legs %u:", unsigned(A.m_nGround));
-                for (std::size_t i = 0; i < A.m_nGround; ++i) std::printf(" %s %.3f (n %.2f %.2f %.2f)", A.m_Ground[i].m_bHit ? "hit" : "none", A.m_Ground[i].m_Height, A.m_Ground[i].m_Normal.m_X, A.m_Ground[i].m_Normal.m_Y, A.m_Ground[i].m_Normal.m_Z);
-                std::printf("\n");
-            }
         }
 
         // The clip's events (T5) crossed by this frame's time step (Before, after], once each (xanimation::Advance: a loop fires once per pass,
