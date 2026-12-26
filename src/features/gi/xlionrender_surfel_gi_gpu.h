@@ -1069,6 +1069,11 @@ namespace xlionrender::gi
             xgpu::buffer* B[] = { &m_Nodes, &m_Tri4, &m_Inst, &m_Tlas, &m_DataB, &m_RefSampleB, &m_ClipB[0], &m_ConnB, &m_MoverB };
             m_VoxAnchor = { Eye.m_X, Eye.m_Y, Eye.m_Z };
             struct { int m_nPixels, m_First, m_Count, m_Frame, m_TlasRoot, m_PrimOffset, m_Bounces, m_Epoch; } Push{ int(nPixels), bStill ? 0 : 1, PerFrame, int(Frame), m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, -1, Keep };
+            // (m_Frame's bit 24, with bit 31 (XLION_VOX_FREEZE) off: the lights changed in the last XLION_VOX_RESTART seconds - default 5, as VoxQuiet's; 0.5: as before.
+            // So long a face may start over when its short mean leaves its long one (xlionrender_gi_ref.glsl VoxStore): after a lamp goes off a face needs 100 to 300 samples to
+            // be sure, and got about 30 in the half second it had: a tenth of the lamp's bounce stayed on the walls, for good once the rays stopped)
+            static const float s_Restart = [] { const char* p = xlionrender::Env("XLION_VOX_RESTART"); return p ? float(std::atof(p)) : 5.0f; }();
+            Push.m_Frame = int((std::uint32_t(Frame) & 0xFFFFFFu) | (std::chrono::duration<float>(VoxNow - m_VoxLightsMoved).count() < s_Restart ? 0x01000000u : 0u));
             if (m_VoxCleared < nEntries)
             {
                 // (a piece a frame: 2^22 entries, at most the device's work groups along X - 64 entries a group: 2^22 was 65536 groups, one past llvmpipe's 65535)

@@ -3579,7 +3579,15 @@ namespace xlionrender
                         std::uint32_t LightsKey = 2166136261u;         // (the lights' version: a change starts the tracer over)
                         const auto KeyOf = [&](const void* p, std::size_t n) { const auto* b = static_cast<const std::uint8_t*>(p); for( std::size_t k = 0; k < n; ++k ) LightsKey = (LightsKey ^ b[k]) * 16777619u; };
                         { const float Sn[7] = { Scene.m_Sun.m_Direction[0], Scene.m_Sun.m_Direction[1], Scene.m_Sun.m_Direction[2], Scene.m_Sun.m_Color[0], Scene.m_Sun.m_Color[1], Scene.m_Sun.m_Color[2], Scene.m_Sun.m_Intensity }; KeyOf(Sn, sizeof(Sn)); }
-                        for( const auto& LL : Scene.m_LocalLights ) { const float Ls[5] = { LL.m_Position[0], LL.m_Position[1], LL.m_Position[2], LL.m_Intensity, LL.m_Radius }; KeyOf(Ls, sizeof(Ls)); }
+                        // (what the GI takes of a lamp, all of it - gi::lights above: its colour, and a spot's direction and cone. Before, a flashlight that only turned or a
+                        // lamp that only changed colour never told the store, nor the path traced view. A lamp out of the GI changes nothing in it: not in the key)
+                        for( const auto& LL : Scene.m_LocalLights ) if( LL.m_bGI )
+                        {
+                            const bool  bSpot  = LL.m_Type == local_light::type::SPOT;
+                            const float Ls[14] = { LL.m_Position[0], LL.m_Position[1], LL.m_Position[2], LL.m_Intensity, LL.m_Radius, LL.m_Color[0], LL.m_Color[1], LL.m_Color[2], bSpot ? 1.0f : 0.0f
+                                                 , bSpot ? LL.m_Direction[0] : 0.0f, bSpot ? LL.m_Direction[1] : 0.0f, bSpot ? LL.m_Direction[2] : 0.0f, bSpot ? LL.m_InnerAngle : 0.0f, bSpot ? LL.m_OuterAngle : 0.0f };
+                            KeyOf(Ls, sizeof(Ls));
+                        }
                         // (C55, 2026-11-14: the sky, the ambient, the sun's GI switch and the emissive scale too - a change of any of them left the store's old light
                         // in place, and a settled view kept it: Bistro graded with the sky turned off still showed the sky's bounce)
                         { const float Sk[16] = { Scene.m_Sky.m_Intensity, Scene.m_Sky.m_Zenith[0], Scene.m_Sky.m_Zenith[1], Scene.m_Sky.m_Zenith[2], Scene.m_Sky.m_Horizon[0], Scene.m_Sky.m_Horizon[1], Scene.m_Sky.m_Horizon[2]

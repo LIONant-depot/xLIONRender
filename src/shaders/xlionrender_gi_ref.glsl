@@ -184,6 +184,7 @@ const uint vox_frozen_v = 0x80000000u;
 bool  VoxFreezeOn(void) { return (uint(Push.m_Frame) & 0x80000000u) != 0u && (Push.m_First & 1) == 0; }      // (on, and the lights still)
 float VoxFreezeBudget(void) { return float((uint(Push.m_Frame) >> 24u) & 0x1Fu) * 64.0; }      // (bits 24-28, x 64; bit 29: parents count and keep the rays coming; bit 30: the early freeze of calm faces)
 bool  VoxFreezeParents(void) { return (uint(Push.m_Frame) & 0x20000000u) != 0u; }
+bool  VoxLightsLately(void) { return (Push.m_First & 1) != 0 || (uint(Push.m_Frame) & 0x81000000u) == 0x01000000u; }      // (the lights changed in the last seconds: gpu_trace::VoxStep, XLION_VOX_RESTART)
 uint  VoxFreezeWord(in const uint h) { return 4u * vox_freeze_base_v + h % vox_slots_v; }
 bool  g_VoxParentStore = false;      // (a coarser level's store from a finer face's ray: not counted - the plan's 'parent writes are not evidence')
 void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3 N, in const vec3 SampleIn)
@@ -275,7 +276,8 @@ void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3
         // (2026-11-13: only while the lights moved (m_First bit 0, 0.5 s after a change) - on a settled view a face whose samples come from two differently lit
         // surfaces in its cell (a panel's recess and frame) had its short mean swing, re-anchored again and again, and popped: the blotches at Tomas's view were
         // full-trust faces. Propagation after the lights stop moves the long mean instead)
-        if ((Push.m_First & 1) != 0 && abs(Lm - Lk) > vox_sigmas_v * Noise && abs(Lm - Lk) > 0.1 * Lk)
+        // (2026-12-26: for 5 s after a change, not .5: a face got too few samples in half a second to notice that a lamp was gone)
+        if (VoxLightsLately() && abs(Lm - Lk) > vox_sigmas_v * Noise && abs(Lm - Lk) > 0.1 * Lk)
         {
 #ifdef GI_VOX_ONLY
             if (ConnU[1] == vox_glide_mark_v) v *= max(0.5, 32.0 / v.w);                   // (XLION_VOX_GLIDE: its history halved, its mean kept - new samples move it faster, it glides: no jump to the short mean's noise)
