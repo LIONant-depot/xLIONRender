@@ -222,7 +222,14 @@ namespace xlionrender
                 {
                     if (bLeg) J.m_Y = std::max(J.m_Y, Pos.m_Y + 0.5f * Sc);
                     xmath::fvec3 O(Mid.m_X, J.m_Y, Mid.m_Z), D = J - O, At, N; const float L = D.Length(); if (L < 1e-3f) return xmath::fvec3(0, 0, 0);
-                    if (!Ray(O, D * ((L + Clear) / L), At, N)) return xmath::fvec3(0, 0, 0);
+                    // (a ball as thick as the room it keeps, to the limb itself: where it begins to touch nothing is asked yet, and round a corner the way out turns. A ray made longer by that room reached a post's face from one
+                    // picture to the next, and all of it was asked at once: a standing paw jumped 1.6 cm)
+                    if (float At01 = 0; xlionrender::RoundPush() && (!Ray(O, D, Clear, At, N, At01) || At01 > 0))
+                    {
+                        if (At01 <= 0) return xmath::fvec3(0, 0, 0); const float Deep = std::clamp((At - J).Dot(N) + Clear, 0.0f, 0.6f * Sc); N.m_Y = 0; const float Ln = N.Length(); if (Ln < 0.3f) return xmath::fvec3(0, 0, 0);
+                        const float s = std::min(1.0f, (Ln - 0.3f) / 0.3f); return N * (s * s * (3 - 2 * s) * std::min(Deep / Ln, 0.6f * Sc) / Ln);
+                    }
+                    float Far = 0; if (!Ray(O, D * ((L + Clear) / L), 0.0f, At, N, Far)) return xmath::fvec3(0, 0, 0);      // (the ball began inside something: the ray)
                     N.m_Y = 0; const float Ln = N.Length(); if (Ln < 0.3f) return xmath::fvec3(0, 0, 0); N = N * (1 / Ln);
                     return N * std::clamp((At - J).Dot(N) + Clear, 0.0f, 0.6f * Sc);
                 };

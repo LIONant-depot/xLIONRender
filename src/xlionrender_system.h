@@ -510,8 +510,8 @@ namespace xlionrender
                     std::uint64_t Near[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), L2W.ExtractPosition() + xmath::fvec3(0, 1.3f * J.m_Scale, 0), xlioncore::physics::query_shape::Sphere(0.85f * J.m_Scale), Near, 8, true));
                     const auto Fixed = [&](std::uint64_t E) { return E != J.m_Entity && E != J.m_Parent && (!hasComponents<xlioncore::physics::physics_dynamics>(xecs::component::entity{ E }) || Shut(E)); };
                     bool bNear = false; for (int i = 0; i < n; ++i) bNear = bNear || Fixed(Near[i]);
-                    Po.KeepLimbsOut(*J.m_pSkel, J.m_Entity, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, xmath::fvec3& At, xmath::fvec3& N)
-                        { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); At = H.m_Point; N = H.m_Normal; return H.m_bHit && Fixed(H.m_Entity); });
+                    Po.KeepLimbsOut(*J.m_pSkel, J.m_Entity, P, L2W, bNear && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE, [&](const xmath::fvec3& O, const xmath::fvec3& D, float Thick, xmath::fvec3& At, xmath::fvec3& N, float& Far)
+                        { const auto H = Thick > 0 ? xlioncore::physics::CastShapeClosest(getGameMgr(), O, xlioncore::physics::query_shape::Sphere(Thick), D, J.m_Parent, true) : xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); At = H.m_Point; N = H.m_Normal; Far = H.m_Fraction; return H.m_bHit && Fixed(H.m_Entity); });
                 }
                 Po.ShowGive(J.m_Entity, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
                 Po.ShowLoad(J.m_Entity, P, L2W);
