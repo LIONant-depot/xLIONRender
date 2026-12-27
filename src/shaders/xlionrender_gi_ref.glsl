@@ -310,11 +310,11 @@ void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3
 // number of rays). The pick's weight scaled up by the table over the few. As noisy as it needs; a face averages it
 vec3 VoxEmitters(in const vec3 P, in const vec3 N)
 {
-    const uint Tb = GD[14], nE = GD[15], Few = min(nE, 8u);
+    const uint Tb = GD[14], nE = GD[15], Few = (GD[11] & 256u) != 0u ? nE : min(nE, 8u);      // (XLION_VOX_GLOW_ALL=1, measurement: all of them looked at)
     float Q = 0.0; int Pick = -1;
     for (uint i = 0u; i < Few; ++i)
     {
-        const uint k = nE <= 8u ? i : uint(Rnd() * float(nE)) % nE, e = Tb + 12u * k;
+        const uint k = nE <= Few ? i : uint(Rnd() * float(nE)) % nE, e = Tb + 12u * k;
         const vec3 D = GV(e) - P;
         const float d2 = dot(D, D);
         if (d2 < 1e-10) continue;
@@ -463,6 +463,10 @@ vec3 VoxDirectKept(in const vec3 P, in const vec3 N, in const vec4 Hd)
     GIRefAccumU[e + 1u] = uvec4(floatBitsToUint(Tag), K2);
     return E;
 }
+// The emitters' light a ray's hit needs on top of the store's there (Rv): none when the store has it - a face's samples begin with its own emitters' light (VoxRay's Own), so adding it at the hit
+// counted it twice, in every bounce after the first (2026-12-27: a room lit by glowing surfaces alone 12 % too bright and rising). Lighting shades them (the samples don't have it), or nothing stored: sampled here
+bool VoxHitNeedsEmitters(in const vec3 Rv) { return EmitterDirectExternal() || (Rv.x <= 0.0 && Rv.y <= 0.0 && Rv.z <= 0.0) || (GD[11] & 128u) != 0u; }      // (XLION_VOX_GLOW_ONCE off: always, twice)
+
 // A cosine ray from a surface point: pi x what it sees (a sample of the point's indirect irradiance), and where it hit
 int g_Ablate = 0;
 bool g_SrcProbe = false;      // (C49 measurement, XLION_VOX_DRIFT on: this ray's sample split by source into ConnU[20..27] - a shadowed wall's first rays)
@@ -527,9 +531,9 @@ vec3 VoxRay(in const vec3 P, in const vec3 N, in const vec4 Hd, out vec3 Ph, out
     }
     SrcAdd(3, Albedo * In);      // (the hit's direct light: the sun and a lamp)
     if (g_Ablate == 3) return In * Albedo;
-    { const vec3 Rv = (Push.m_First & 2) != 0 ? vec3(0.0) : VoxRead(Ph, Nh, Hd.xyz, Hd.w); SrcAdd(4, Albedo * Rv); In += Rv; }      // (the store at the hit: the later bounces)
+    const vec3 Rv = (Push.m_First & 2) != 0 ? vec3(0.0) : VoxRead(Ph, Nh, Hd.xyz, Hd.w); SrcAdd(4, Albedo * Rv); In += Rv;      // (the store at the hit: the later bounces, and its own emitters' light)
     if (g_Ablate == 4) return In * Albedo;     // (m_First's bit 1, XLION_VOX_FIRST_ONLY: measurement: no bounce past the first, so nothing a sample reads is still converging)
-    if (GD[15] > 0u && g_Ablate != 6) { const vec3 Ev = VoxEmitters(Ph, Nh); SrcAdd(5, Albedo * Ev); In += Ev; Emission = vec3(0.0); }
+    if (GD[15] > 0u && g_Ablate != 6) { if (VoxHitNeedsEmitters(Rv)) { const vec3 Ev = VoxEmitters(Ph, Nh); SrcAdd(5, Albedo * Ev); In += Ev; } Emission = vec3(0.0); }
     SrcAdd(6, Emission * gi_pi_v);
     return Own + (Albedo * In * (1.0 / gi_pi_v) + Emission) * gi_pi_v;
 }
@@ -648,8 +652,9 @@ void VoxMain()
                     vec3 Albedo, Emission;
                     SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Albedo, Emission);
                     const vec3 Ph = ToWorld(HR, MPos(HM, HT.x) * B0 + MPos(HM, HT.y) * H.m_U + MPos(HM, HT.z) * H.m_V);
-                    vec3 In = VoxDirectKept(Ph, Nh, Hd) + VoxRead(Ph, Nh, Hd.xyz, Hd.w);      // (the voxel rays' own hit lighting: VoxRay)
-                    if (GD[15] > 0u) { In += VoxEmitters(Ph, Nh); Emission = vec3(0.0); }
+                    const vec3 Rv = VoxRead(Ph, Nh, Hd.xyz, Hd.w);
+                    vec3 In = VoxDirectKept(Ph, Nh, Hd) + Rv;      // (the voxel rays' own hit lighting: VoxRay)
+                    if (GD[15] > 0u) { if (VoxHitNeedsEmitters(Rv)) In += VoxEmitters(Ph, Nh); Emission = vec3(0.0); }
                     Lr = Albedo * In * (1.0 / gi_pi_v) + Emission;
                 }
             }
