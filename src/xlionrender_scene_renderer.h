@@ -899,6 +899,13 @@ namespace xlionrender
                 const auto& O = Ti->second.m_TailOut; const auto Ri = Src.m_TailReaches.find(Entity); const auto Hi = Src.m_TailHolds.find(Entity); const auto P = Hi == Src.m_TailHolds.end() ? xmath::fvec3(0, 0, 0) : Hi->second.m_ThingP; const auto Q = Hi == Src.m_TailHolds.end() ? xmath::fquat(0, 0, 0, 0) : Hi->second.m_ThingQ; const auto b = std::size_t(std::max(0, O.m_Bone));
                 std::fprintf(&F, ",\"tail\":[%d,%.3f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]", int(O.m_Phase), O.m_W, O.m_Miss * 1000, Hi != Src.m_TailHolds.end() || Ri == Src.m_TailReaches.end() || b >= m_PoseWorlds.size() ? -1.0f : (L2W * (m_PoseWorlds[b].ExtractPosition() + m_PoseWorlds[b].ExtractRotation().NormalizeSafeCopy() * O.m_Grasp) - Ri->second.m_At.m_At).Length() * 1000, P.m_X, P.m_Y, P.m_Z, Q.m_X, Q.m_Y, Q.m_Z, Q.m_W);
             }
+            // (a hand or a foot held out of a thing: which limb (two arms, two legs), how far the hand and the elbow are pushed now, and how far the hand's push is from what is asked, mm)
+            if (const auto Ti = Src.m_Tracks.find(Entity); Ti != Src.m_Tracks.end() && Ti->second.m_bKeep)
+            {
+                std::fprintf(&F, ",\"keep\":["); bool bFirst = true;
+                for (int h = 0; h < 4; ++h) if (const auto& K = Ti->second.m_Keep[std::size_t(h)]; K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() > 1e-8f) { std::fprintf(&F, "%s[%d,%.1f,%.1f,%.1f]", bFirst ? "" : ",", h, K.m_Hand.Length() * 1000, K.m_Elbow.Length() * 1000, K.m_Late * 1000); bFirst = false; }
+                std::fprintf(&F, "]");
+            }
             // (per wrist: the degrees the skin there is wrung by - the hand against the last bone before it - and those the forearm is turned about itself; the positions do not show a twist)
             if (auto SI = Src.m_AnimSkeleton.find(&Skel); SI != Src.m_AnimSkeleton.end() && !SI->second.m_Wrists.empty() && m_PoseWorlds.size() == SI->second.m_Parent.size())
             {

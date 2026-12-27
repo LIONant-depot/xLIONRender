@@ -200,10 +200,10 @@ namespace xlionrender
             Tr.m_LegWas.resize(n); for (std::size_t i = 0; i < n; ++i) Tr.m_LegWas[i] = Q[At(i)];
             Tr.m_LegClipWas = Tr.m_LegClip; if (S.m_Warp.m_Hips >= 0) { Tr.m_HipWas = m_AnimPose.m_Position[std::size_t(S.m_Warp.m_Hips)]; Tr.m_HipClipWas = Tr.m_HipClip; }
         }
-        struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; xanimation::pole_side m_Side; };
+        struct arm_keep { xmath::fvec3 m_Hand{ 0, 0, 0 }, m_Elbow{ 0, 0, 0 }; float m_Late = 0; xanimation::pole_side m_Side; };
         template<typename T_RAY> void KeepLimbsOut(const xskeleton::skeleton& Skel, std::uint64_t Entity, posed& P, const xmath::fmat4& L2W, bool bOn, T_RAY&& Ray)
         {
-            auto& Tr = m_Tracks[Entity]; if (!bOn && !Tr.m_bKeep) return;
+            auto& Tr = m_Tracks[Entity]; if (!bOn && !Tr.m_bKeep) { Tr.m_bLimbWas = false; return; }
             auto& S = m_AnimSkeleton[&Skel]; const auto Par = S.view().m_Parent; const int Hips = S.m_Warp.m_Hips;
             if (Hips < 0 || P.m_Local.count() != S.view().count()) return;
             if (Tr.m_pArmsSkel != &Skel) { Tr.m_pArmsSkel = &Skel; const auto Ro = Skel.getRoles(); Tr.m_ArmsRig = int(Ro.size()) == S.view().count() ? xanimation::FindReflexRig(S.view(), Ro) : xanimation::reflex_rig{}; xanimation::SetElbowBends(S.view(), Tr.m_ArmsRig, S.m_Rest); }
@@ -226,21 +226,22 @@ namespace xlionrender
                     N.m_Y = 0; const float Ln = N.Length(); if (Ln < 0.3f) return xmath::fvec3(0, 0, 0); N = N * (1 / Ln);
                     return N * std::clamp((At - J).Dot(N) + Clear, 0.0f, 0.6f * Sc);
                 };
-                arm_keep Want;
-                if (bOn)
+                arm_keep Want; float MovedHand = 3 * Sc * Dt, MovedElbow = MovedHand;
                 {
                     const auto E = ToW(W.m_P[b]), H = ToW(W.m_P[c]); const auto Tip = Toe >= 0 ? ToW(W.m_P[std::size_t(Toe)]) : H + (H - E) * (0.13f * Sc / std::max(1e-3f, (H - E).Length()));
+                    // (how far the clip and the body moved them since the last picture, before anything pushed them)
+                    auto& Was = Tr.m_LimbWas[std::size_t(h)]; if (PushPaced()) { MovedHand = Tr.m_bLimbWas ? std::max((H - Was[0]).Length(), (Tip - Was[1]).Length()) : 0; MovedElbow = Tr.m_bLimbWas ? (E - Was[2]).Length() : 0; } Was = { H, Tip, E };
+                    if (bOn) {
                     const auto P0 = Push(H, 0.06f * Sc), P1 = Push(Tip, 0.07f * Sc); Want.m_Hand = P0.LengthSq() > P1.LengthSq() ? P0 : P1; Want.m_Elbow = Push(E, 0.07f * Sc);
                     if (!bLeg)
                     {   // (a hand on its way to a place is not held off what that place is on: a cup stands on a table, and its fingers are lower than its edge. What it carries does keep off the walls, once it is off the table)
                         const auto Hi = m_Holds.find(Entity); const auto& R = Tr.m_ReachOut; const auto& C = Tr.m_HoldOut; const bool bOwn = Hi != m_Holds.end() && Hi->second.m_bOwn && C.m_Phase != xanimation::reach_phase::BACK;
                         if (R.m_Bone == Arm.m_Hand) Want.m_Hand = Want.m_Hand * (1 - R.m_W); if (C.m_Bone == Arm.m_Hand) Want.m_Hand = Want.m_Hand * (bOwn ? C.m_W : 1 - C.m_W);
-                    }
+                    } }
                 }
                 if (!Tr.m_bKeep) { if (Want.m_Hand.LengthSq() + Want.m_Elbow.LengthSq() <= 0) continue; Tr.m_bKeep = true; Tr.m_Keep = {}; }
                 auto& K = Tr.m_Keep[std::size_t(h)];
-                const auto Ease = [&](xmath::fvec3& V, const xmath::fvec3& To) { auto D = To - V; const float L = D.Length(); if (To.LengthSq() >= V.LengthSq()) { if (L > 3 * Sc * Dt) D = D * (3 * Sc * Dt / L); } else D = D * (1 - std::exp(-Dt / 0.1f)); V = V + D; };
-                Ease(K.m_Hand, Want.m_Hand); Ease(K.m_Elbow, Want.m_Elbow);
+                K.m_Hand = xanimation::PushOn(K.m_Hand, Want.m_Hand, MovedHand, Dt, 0.4f * Sc, 3 * Sc); K.m_Elbow = xanimation::PushOn(K.m_Elbow, Want.m_Elbow, MovedElbow, Dt, 0.4f * Sc, 3 * Sc); K.m_Late = (Want.m_Hand - K.m_Hand).Length();
                 if (K.m_Hand.LengthSq() + K.m_Elbow.LengthSq() < 1e-6f && K.m_Side.Home()) { K = {}; continue; }
                 bLeft = bMoved = true; const auto ToM = [&](const xmath::fvec3& v) { return Rot.ConjugateCopy() * v * (1 / Sc); };
                 const auto R = xanimation::SolveTwoBonePole(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + ToM(K.m_Hand), W.m_P[b] + ToM(K.m_Elbow), &K.m_Side, Dt);
@@ -248,7 +249,7 @@ namespace xlionrender
                 P.m_Local.m_Rotation[a] = (Wp.ConjugateCopy() * R.m_A).NormalizeSafeCopy(); P.m_Local.m_Rotation[b] = (R.m_A.ConjugateCopy() * R.m_B).NormalizeSafeCopy(); P.m_Local.m_Rotation[c] = (R.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
             if (bMoved) xanimation::ComputeBoneWorlds(S.view(), P.m_Local, P.m_Worlds);
-            if (!bLeft) Tr.m_bKeep = false;
+            if (!bLeft) Tr.m_bKeep = false; Tr.m_bLimbWas = true;
         }
         const posed* Posed(std::uint64_t Entity) const noexcept
         {
@@ -1234,7 +1235,7 @@ namespace xlionrender
             int                                     m_OvClip = -1;
             xanimation::overlay_state               m_OvOut; int m_OvOutClip = -1; std::vector<float> m_OvOutMask; bool m_bOvOutAdd = false;      // (a layer fading out under a new one)
             std::string                             m_OvFrom;
-            std::array<arm_keep, 4>                 m_Keep{}; bool m_bKeep = false;      // (KeepLimbsOut: two arms, two legs, held out of a wall now)
+            std::array<arm_keep, 4>                 m_Keep{}; std::array<std::array<xmath::fvec3, 3>, 4> m_LimbWas{}; bool m_bLimbWas = false, m_bKeep = false;      // (KeepLimbsOut: two arms, two legs, held out of a wall now)
             std::vector<float>                      m_OvMask;
             float                                   m_OvPeak = 0;
             bool                                    m_bOvAdd = false;
