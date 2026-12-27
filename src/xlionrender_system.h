@@ -423,6 +423,8 @@ namespace xlionrender
                 WithMover(Si->second.m_Mount, [&](xlioncore::locomotion& M) noexcept { const float Own = xanimation::MountSpeed(Asked, pLoco->m_ClipWalk, pLoco->m_ClipRun, M.m_ClipWalk, M.m_ClipRun); const auto V = pLoco->m_Move * (Asked > 0.05f ? (Own + std::max(0.0f, Fast - Own) * Urge) / Asked : 0.0f); M.m_Move = xmath::fvec3(V.m_X, 0, V.m_Z); });
                 R.m_bLeads = Asked > 0.05f; R.m_Ask = R.m_bLeads ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : xmath::fvec3(0, 0, 0);
             }
+            // (it stands in the stirrups yet: the mount stops, the rider sits down, then gets off. At once, it dropped into the seat in one picture, the elbows 14 cm)
+            if (Ask == "GetOff" && R.m_Stand.m_On > 0) { Halt(Si->second.m_Mount); R.m_bLeads = false; R.m_bOffNext = true; Ask.clear(); }
             if (Ask == "GetOff" && RiderClimbs())
             {   // (by the side it came from, if there is room to stand, or by the other one)
                 const float Sc = DrawnOf(Id).m_Scale.m_X; float Side = R.m_Side; auto To = Beside(Si->second, Side, Sc); if (!RoomAt(To, Sc, Id, Si->second.m_Mount)) { Side = -Side; To = Beside(Si->second, Side, Sc); if (!RoomAt(To, Sc, Id, Si->second.m_Mount)) { Say("there is no room to get off"); Ask.clear(); } }
