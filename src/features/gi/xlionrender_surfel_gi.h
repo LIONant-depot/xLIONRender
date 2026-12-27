@@ -1916,7 +1916,9 @@ namespace xlionrender::gi
                     for (int k = 0; k < 3; ++k) P[k] = m_Pos[m_Tris[std::size_t(Tri)][k]];
                     for (int a = 0; a < 3 && n; ++a) for (int s = 0; s < 2 && n; ++s)
                     {
-                        const float Pl = s ? Hi[a] : Lo[a];
+                        // (the planes a hair outside the box, as the tree's own Pad: a floor tilted by a few thousandths of a millimeter had a strip of it cut off by the
+                        // rounding of an earlier split's box, and 1 ray in 10,000 went through it - xLION_Docs/tools/tree_against_tinybvh.cpp, 2026-12-27)
+                        const float Pl = s ? Hi[a] + 1e-4f : Lo[a] - 1e-4f;
                         const auto In = [&](const v3& V) { return s ? V[a] <= Pl : V[a] >= Pl; };
                         m = 0;
                         for (int k = 0; k < n; ++k)

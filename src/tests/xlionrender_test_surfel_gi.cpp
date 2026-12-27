@@ -2926,6 +2926,32 @@ int main()
         }
     }
 
+    // 6r. No ray goes through a large, almost flat triangle: BuildRays splits it, and the pieces' boxes must hold all of it (a floor tilted by
+    //     hundredths of a millimeter lost a strip of it to rounding: 8 of 200,000 rays in Bistro, a strip of light on a wall in SmokeTests, 2026-12-27)
+    {
+        std::mt19937 Rng(7); std::uniform_real_distribution<float> U(0.0f, 1.0f);
+        surfel_mesh M; const auto Add = [&](const v3& A, const v3& B, const v3& C) { const int b = int(M.m_Pos.size()); M.m_Pos.push_back(A); M.m_Pos.push_back(B); M.m_Pos.push_back(C); M.m_Tris.push_back({ b, b + 1, b + 2 }); };
+        const int nBig = 40; std::vector<v3> Big;
+        for (int i = 0; i < nBig; ++i)      // (each on its own floor, 10 m or so wide, somewhere up to 50 m off)
+        {
+            const float X = 100.0f * U(Rng) - 50.0f, Z = 100.0f * U(Rng) - 50.0f, Y = -9.565346f + 0.5f * float(i), Turn = 6.2831853f * U(Rng);
+            for (int k = 0; k < 3; ++k) { const float a = Turn + 2.0943951f * (float(k) + 0.6f * U(Rng)), r = 3.0f + 4.0f * U(Rng); Big.push_back({ X + r * std::cos(a), Y + 2e-5f * (U(Rng) - 0.5f), Z + r * std::sin(a) }); }
+            Add(Big[std::size_t(3 * i)], Big[std::size_t(3 * i + 1)], Big[std::size_t(3 * i + 2)]);
+        }
+        for (int i = 0; i < 8000; ++i) { const v3 P{ 200.0f + 10.0f * U(Rng), 10.0f * U(Rng), 10.0f * U(Rng) }; Add(P, P + v3{ 0.05f, 0, 0 }, P + v3{ 0, 0.05f, 0.02f }); }      // (small ones far off: the splits all go to the large)
+        M.BuildRays();
+        int nLost = 0; const int nRays = 400000; v3 First{};
+        for (int i = 0; i < nRays; ++i)
+        {
+            const std::size_t t = 3 * std::size_t(i % nBig); const float u = 0.01f + 0.97f * U(Rng), v = 0.01f + (0.98f - u) * U(Rng);
+            const v3 P = Big[t] + (Big[t + 1] - Big[t]) * u + (Big[t + 2] - Big[t]) * v;
+            float T = 0.2f, Hu, Hv; int Tri = -1;
+            if (!M.Cast(P + v3{ 0, 0.1f, 0 }, { 0, -1, 0 }, T, Tri, Hu, Hv) && !nLost++) First = P;
+        }
+        std::printf("large flat triangles: %d of %d rays went through one (%zu nodes, first at %.4f %.4f %.4f)\n", nLost, nRays, M.m_Bvh.m_Nodes.size(), First.m_X, First.m_Y, First.m_Z);
+        CHECK(nLost == 0, "%d rays went through a large, almost flat triangle", nLost);
+    }
+
     if (g_nErrors) { std::printf("%d checks failed\n", g_nErrors); return 1; }      // (CHECK counts and goes on: every failure is printed)
     std::printf("PASS\n");
     return 0;
