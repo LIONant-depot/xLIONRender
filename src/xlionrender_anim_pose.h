@@ -369,7 +369,7 @@ namespace xlionrender
             const bool bDown = RestWhileDown(Entity);
             // (it sits on another's back: that has its hips and legs; what steps, finds the ground or holds feet has nothing to do, and remembers nothing for when it stands again)
             const auto Si = m_Sh.m_Sits.find(Entity); const bool bSits = !bDown && Si != m_Sh.m_Sits.end() && Si->second.m_pBack && Si->second.m_pRig;
-            if (bSits) { const auto& X = Si->second; xanimation::ride_params Pm; Pm.m_Rise = X.m_Rise; Pm.m_Lean = X.m_Lean; (void)xanimation::SitOn(S.view(), *X.m_pRig, m_AnimPose, X.m_Seat, X.m_Tilt, *X.m_pBack, X.m_Scale, 1, Pm); auto& Tr = m_Tracks[Entity]; Tr.m_GroundHips = {}; Tr.m_GroundLack = {}; Tr.m_GroundDid = {}; Tr.m_Lock = {}; Tr.m_LegWas.clear(); Tr.m_LegClipWas.clear(); Tr.m_LegFade = 0; Tr.m_Give = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; }
+            if (bSits) { const auto& X = Si->second; xanimation::ride_params Pm; Pm.m_Rise = X.m_Rise; Pm.m_Lean = X.m_Lean; Pm.m_bCalm = X.m_bCalm; Pm.m_Calm = X.m_Calm; (void)xanimation::SitOn(S.view(), *X.m_pRig, m_AnimPose, X.m_Seat, X.m_Tilt, *X.m_pBack, X.m_Scale, 1, Pm); auto& Tr = m_Tracks[Entity]; Tr.m_GroundHips = {}; Tr.m_GroundLack = {}; Tr.m_GroundDid = {}; Tr.m_Lock = {}; Tr.m_LegWas.clear(); Tr.m_LegClipWas.clear(); Tr.m_LegFade = 0; Tr.m_Give = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; }
             for (const fixup F : m_Stack.empty() ? std::span<const fixup>(builtin_stack_v) : std::span<const fixup>(m_Stack))
             {
                 if (bDown && (F == fixup::LEAN || F == fixup::AIM || F == fixup::STABILIZE || F == fixup::TRAIL || F == fixup::SPRINGS)) continue;

@@ -228,7 +228,7 @@ namespace xlionrender
         // RIDING: a character sits on another one's back (a Seat). Asked by Locomotion.Action "Ride" (the nearest seat), "Ride Name" and "GetOff", by a player, a script or the console alike. Those who carry are posed first,
         // then each rider is put where the seat is in that very picture and is posed there: never a picture late. Its capsule is guided along and touches nothing. (Stage 1: up and down are at once)
         struct seat_seen { std::string m_Name; std::uint64_t m_Mount = 0; const xanimation::back_shape* m_pBack = nullptr; xmath::fvec3 m_Offset{ 0, 0, 0 }; float m_Turn = 0; std::uint64_t m_By = 0; };
-        struct ride_now { std::uint64_t m_Seat = 0; enum : std::uint8_t { SITS, OFF } m_Phase = SITS; float m_T = 0, m_Dt = 0, m_Way = 0; xanimation::mount_beat m_Beat; xanimation::rider_lean m_Lean; xanimation::mount_urge m_Urge; bool m_bSet = false, m_bSeen = true, m_bLeads = false; xmath::fvec3 m_From{ 0, 0, 0 }, m_Now{ 0, 0, 0 }, m_Was{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_Down{ 0, 0, 0 }, m_Ask{ 0, 0, 0 }; };      // (m_Way: the way it faced a picture ago, rad; m_Ask: where the stick points, 0 0 0: nowhere)
+        struct ride_now { std::uint64_t m_Seat = 0; enum : std::uint8_t { SITS, OFF } m_Phase = SITS; float m_T = 0, m_Dt = 0, m_Way = 0; xanimation::mount_beat m_Beat; xanimation::rider_lean m_Lean; xanimation::calm_tilt m_Calm; xanimation::mount_urge m_Urge; bool m_bSet = false, m_bSeen = true, m_bLeads = false; xmath::fvec3 m_From{ 0, 0, 0 }, m_Now{ 0, 0, 0 }, m_Was{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_Down{ 0, 0, 0 }, m_Ask{ 0, 0, 0 }; };      // (m_Way: the way it faced a picture ago, rad; m_Ask: where the stick points, 0 0 0: nowhere)
         std::unordered_map<std::uint64_t, seat_seen> m_Seats; std::unordered_map<std::uint64_t, ride_now> m_Rides; std::unordered_map<std::uint64_t, std::string> m_RideAsk;
         std::unordered_map<std::uint64_t, xmath::fmat4> m_MountAt; std::vector<pose_job> m_RiderJobs;      // (where those who carry are drawn; those who ride, this picture)
         ride_measures m_Measures;
@@ -281,6 +281,7 @@ namespace xlionrender
                     }
                     R.m_Way = Way;
                 }
+                if (RiderCalm()) { At.m_Sits.m_Calm = R.m_Calm.Tick(At.m_Sits.m_Tilt * xmath::fvec3(0, 1, 0), R.m_Dt); At.m_Sits.m_bCalm = true; }
                 m_Poser.m_Sh.m_Sits[J.m_Entity] = At.m_Sits; J.m_L2W.setupSRT(xmath::fvec3(Sr, Sr, Sr), Q, Root); R.m_Now = Root; R.m_bSet = true;
                 // (everybody else who asks where it is drawn finds it there: its Transform's turn, and how far it is off its capsule)
                 const auto Up = J.m_Parent ? DrawnOf(J.m_Parent).m_Rotation : xmath::fquat::fromIdentity(); (void)findEntity(xecs::component::entity{ J.m_Entity }, [&](xlioncore::transform& T, animation& A, const xecs::component::parent* pPar, xlioncore::render_transform* pR) noexcept

@@ -15,7 +15,7 @@
 namespace xlionrender
 {
     // Who sits on another's back: the seat, in the rider's own model space, for this picture (xanimation::SitOn)
-    struct sitting { xmath::fvec3 m_Seat{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); const xanimation::back_shape* m_pBack = nullptr; const xanimation::rider_rig* m_pRig = nullptr; float m_Scale = 1; float m_Rise = 0, m_Lean = 0; };      // (m_Rise: how far off the seat, of the leg; m_Lean: into the corner, rad to its left: xanimation::ride_params)
+    struct sitting { xmath::fvec3 m_Seat{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); const xanimation::back_shape* m_pBack = nullptr; const xanimation::rider_rig* m_pRig = nullptr; float m_Scale = 1; float m_Rise = 0, m_Lean = 0; bool m_bCalm = false; xmath::fquat m_Calm = xmath::fquat::fromIdentity(); };      // (m_Rise: how far off the seat, of the leg; m_Lean: into the corner, rad to its left: xanimation::ride_params)
 
     // The seat in the world: on the skin over its joint, as the mount is posed (Worlds: its bones, model space; L2W: where it is drawn)
     struct seat_place { xmath::fvec3 m_At{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); float m_Scale = 1; };
