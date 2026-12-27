@@ -15,7 +15,7 @@
 namespace xlionrender
 {
     // Who sits on another's back: the seat, in the rider's own model space, for this picture (xanimation::SitOn)
-    struct sitting { xmath::fvec3 m_Seat{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); const xanimation::back_shape* m_pBack = nullptr; const xanimation::rider_rig* m_pRig = nullptr; float m_Scale = 1; float m_Rise = 0, m_Lean = 0; bool m_bCalm = false; xmath::fquat m_Calm = xmath::fquat::fromIdentity(); };      // (m_Rise: how far off the seat, of the leg; m_Lean: into the corner, rad to its left: xanimation::ride_params)
+    struct sitting { xmath::fvec3 m_Seat{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); const xanimation::back_shape* m_pBack = nullptr; const xanimation::rider_rig* m_pRig = nullptr; float m_Scale = 1; float m_Rise = 0, m_Lean = 0; const xanimation::mount_way* m_pWay = nullptr; const xanimation::pose* m_pStood = nullptr; float m_WayT = 0; bool m_bCalm = false; xmath::fquat m_Calm = xmath::fquat::fromIdentity(); };      // (m_Rise: how far off the seat, of the leg; m_Lean: into the corner, rad to its left: xanimation::ride_params)
 
     // The seat in the world: on the skin over its joint, as the mount is posed (Worlds: its bones, model space; L2W: where it is drawn)
     struct seat_place { xmath::fvec3 m_At{ 0, 0, 0 }; xmath::fquat m_Tilt = xmath::fquat::fromIdentity(); float m_Scale = 1; };
@@ -30,6 +30,13 @@ namespace xlionrender
     {
         rider_place O; const auto F = P.m_Tilt * xmath::fvec3(0, 0, 1); const float h = 0.5f * (std::atan2(F.m_X, F.m_Z) - std::atan2(R.m_Forward.m_X, R.m_Forward.m_Z)); O.m_Q = xmath::fquat(0, std::sin(h), 0, std::cos(h));
         O.m_Root = P.m_At - xmath::fvec3(0, (R.m_High - R.m_Under) * Scale, 0); const auto Qi = O.m_Q.ConjugateCopy(); O.m_Sits = { Qi * (P.m_At - O.m_Root) * (1 / Scale), (Qi * P.m_Tilt).NormalizeCopy(), &B, &R, P.m_Scale / Scale }; return O;
+    }
+
+    // The same for one on its way up or down: at the moment t of Way. (Off: how far its root stood off that place as it began, world. Hips and feet do not see it; its capsule and the camera do)
+    inline rider_place RiderPlace(const seat_place& P, const xanimation::back_shape& B, const xanimation::rider_rig& R, float Scale, const xanimation::mount_way& Way, float t, const xmath::fvec3& Off = { 0, 0, 0 }) noexcept
+    {
+        rider_place O; const auto F = P.m_Tilt * xmath::fvec3(0, 0, 1); const float Y = std::atan2(F.m_X, F.m_Z); const auto N = Way.At(t); const auto About = [](float a) { return xmath::fquat(0, std::sin(0.5f * a), 0, std::cos(0.5f * a)); }; O.m_Q = About(Y + N.m_Turn - std::atan2(R.m_Forward.m_X, R.m_Forward.m_Z));
+        O.m_Root = P.m_At + About(Y) * N.m_Hips * Scale - xmath::fvec3(0, R.m_High * Scale, 0) + Off * (1 - xanimation::mount_way::Ease(t / Way.m_TEnd)); const auto Qi = O.m_Q.ConjugateCopy(); O.m_Sits = { Qi * (P.m_At - O.m_Root) * (1 / Scale), (Qi * P.m_Tilt).NormalizeCopy(), &B, &R, P.m_Scale / Scale }; O.m_Sits.m_pWay = &Way; O.m_Sits.m_WayT = t; return O;
     }
 
     // A skin's vertices as the skeleton stands at rest, model space: each goes with the bone that has the most of it
