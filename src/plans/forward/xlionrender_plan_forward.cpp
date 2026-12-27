@@ -79,6 +79,9 @@ namespace xlionrender
         constexpr std::uint32_t s_GIBodyBenchComp[] = {     // the bodies' soft shadow, timed (XLION_GI_BODY_BENCH)
             #include "xlionrender_gi_body_bench_comp.h"
         };
+        constexpr std::uint32_t s_GIVox16Comp[] = {         // the same in groups of 16 (XLION_VOX_LANES)
+            #include "xlionrender_gi_vox16_comp.h"
+        };
         constexpr std::uint32_t s_GIClipComp[] = {          // experiment X1: the clipmap (XLION_GI_CLIP)
             #include "xlionrender_gi_clip_comp.h"
         };
@@ -234,7 +237,7 @@ namespace xlionrender
                 ? std::span<const std::uint32_t>{ s_GISurfelPassComp }
                 : std::span<const std::uint32_t>{ s_GISurfelPassCompNoClustered };
             const int Chars = m_pGITrace->m_CharactersIn = gi::CharactersInLight()[0];
-            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : std::span<const std::uint32_t>{ s_GIVoxComp };
+            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : gi::gpu_trace::VoxLanes() == 16 ? std::span<const std::uint32_t>{ s_GIVox16Comp } : std::span<const std::uint32_t>{ s_GIVoxComp };
             if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp }) )
                 { m_pGITrace.reset(); m_bGITraceFailed = true; }
         }
@@ -3680,8 +3683,8 @@ namespace xlionrender
             static const double s_VoxSettle = [] { const char* p = xlionrender::Env("XLION_VOX_SETTLE"); return p ? std::atof(p) : (gi::gpu_trace::FreezeBudget(1) > 0 ? 0.0 : 1.0); }();      // (the per-face freeze on (XLION_VOX_FREEZE): no global stop - a face stops by itself)
             const float* pFw = reinterpret_cast<const float*>(&W2C);
             const xmath::fvec3 VoxFw = xmath::fvec3{ pFw[3], pFw[7], pFw[11] } / std::max(xmath::fvec3{ pFw[3], pFw[7], pFw[11] }.Length(), 1e-12f);
-            if( VoxFw.Dot(m_VoxFwd) < 0.999999f ) { m_VoxFwd = VoxFw; m_VoxTurned = std::chrono::steady_clock::now(); }
-            const bool bVoxSettled = s_VoxSettle > 0.0 && m_pGITrace && m_pGITrace->VoxQuiet() && std::chrono::duration<double>(std::chrono::steady_clock::now() - m_VoxTurned).count() > s_VoxSettle;
+            if( VoxFw.Dot(m_VoxFwd) < 0.999999f ) { m_VoxFwd = VoxFw; m_VoxTurned = gi::gpu_trace::VoxClock(); }
+            const bool bVoxSettled = s_VoxSettle > 0.0 && m_pGITrace && m_pGITrace->VoxQuiet() && std::chrono::duration<double>(gi::gpu_trace::VoxClock() - m_VoxTurned).count() > s_VoxSettle;
             const bool bVoxNoStatic = bVoxSettled || (s_VoxStop > 0.0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - s_VoxT0).count() > s_VoxStop) || (m_pGITrace && m_pGITrace->VoxQuiet() && m_Device.getFrameIndex() % 8 != 0);
             if( const auto& Vox = s_Vox; Vox[0] > 0.0f && !m_pGatherRefS && m_pGITrace && m_VoxPixels > 0 )      // (no static rays - settled, quiet's 7 frames in 8: VoxStep still runs - the movers' probes, and it notices the eye moving: skipped, a strafing eye never woke the rays)
                         {

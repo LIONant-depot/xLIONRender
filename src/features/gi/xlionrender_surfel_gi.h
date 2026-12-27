@@ -3628,7 +3628,8 @@ namespace xlionrender::gi
             static const bool          s_bGlowOnce = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_ONCE"); return p ? p[0] != '0' : false; }();
             static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u) | (xlionrender::Env("XLION_VOX_NO_CUT") ? 4096u : 0u)
                                                  | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
-            D[11] = s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
+            static const std::uint32_t s_MarkShare = xlionrender::Env("XLION_VOX_MARK_SHARE") ? 32768u : 0u;      // (xlionrender_gi_ref.glsl VoxMain: one work group in four marks what its candidates see)
+            D[11] = s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
             D[12] = std::bit_cast<std::uint32_t>(m_Setup.m_RayUncertainty);
             D[13] = m_Setup.m_bEmitterSampling ? 1u : 0u;
         }

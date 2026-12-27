@@ -783,6 +783,8 @@ void VoxMain()
 #ifdef GI_VOX_ONLY
     g_DriftProbe = ConnU[2] == vox_drift_mark_v && !bCoh && Rnd() < 0.0625;
 #endif
+    // (XLION_VOX_MARK_SHARE=1: one group in four marks, all its lanes: a mark holds 120 frames, and a lane that waits for its neighbour saves nothing)
+    const bool bMark = (GD[11] & 32768u) == 0u || (RHash(gl_WorkGroupID.x * 2654435761u + uint(Push.m_Frame) * 61u) & 3u) == 0u;
     for (int k = 0; k < (bCoh || g_DriftProbe ? 1 : VOX_PICKS); ++k)
     {
         const uint  px = bCoh ? (RHash(uint(Push.m_Frame)) + gl_GlobalInvocationID.x * 7u) % uint(Push.m_nPixels) : uint(Rnd() * float(Push.m_nPixels)) % uint(Push.m_nPixels);
@@ -798,6 +800,7 @@ void VoxMain()
         const bool bOwn = GIRefAccum[ek + 1u].x == VoxTagOf(hk);
         float n = bOwn ? GIRefAccum[ek].w : 0.0;
         const float nCount = n, nIncon = bOwn ? unpackHalf2x16(floatBitsToUint(GIRefAccum[VoxX2Of(ek)].y)).y : 1.0;
+        if (bMark)
         {   // (settle phase 1: the faces this seen point reads, marked seen this frame. 2026-11-13: every axis face its normal weighs (the gather reads all three by
             // N x N, not only the dominant one) at this level and the next coarser (the gather falls back to it) - before, the other axes' and the parent's faces
             // were 'unused' after 2 s, taken over by off-screen hit keys, and restarted from nothing: ~350 takeovers a second on a settled still view, the blotches)

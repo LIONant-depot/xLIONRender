@@ -17,6 +17,7 @@
 #include <cmath>
 #include "../../xlionrender_env.h"
 #include "xlionrender_surfel_gi.h"
+#include "xlionrender_gi_characters.h"
 #include <chrono>
 #include <span>
 #include <unordered_set>
@@ -951,11 +952,24 @@ namespace xlionrender::gi
         bool HasMovers(void) const noexcept { return !m_Movers.empty(); }
         static constexpr std::uint32_t      mover_ring_v = 4;      // (frames in flight + the one recorded: instance::ring_frames_v 3, one spare)
         void SetMovers(std::vector<mover>&& M, float Alpha, float ValidStep) noexcept { m_Movers = std::move(M); m_MoverAlpha = Alpha; m_MoverValidStep = ValidStep; }
+        // XLION_VOX_LANES=16 (without characters in the rays): the voxel rays in work groups of 16, not 4: faster from some 8,192 rays a frame on, slower at 2,048
+        // (32,768 rays with XLION_VOX_MARK_SHARE: 2.39 -> 1.71 ms, laptop RTX 3070, 2026-12-27; the flicker is the ray count's, not the groups')
+        static int VoxLanes(void) noexcept { static const int s = [] { const char* p = xlionrender::Env("XLION_VOX_LANES"); return p && CharactersInLight()[0] < 2 && std::atoi(p) == 16 ? 16 : 4; }(); return s; }
+        // The light's own clock: the wall's, or with XLION_FIXED_STEP=1 and XLION_MAX_FPS=<n> (a test's, xlioncore_test_clock.h) 1/n s a step of the voxels: with XLION_VOX_RAYS=<rays> a light test
+        // then gives the same on a busy PC. VoxStep moves it, once a frame (one view with GI). It starts at an hour: 0 means never
+        static std::chrono::steady_clock::time_point VoxClock(bool bStep = false) noexcept
+        {
+            static const double s_Step = [] { const char* pF = xlionrender::Env("XLION_FIXED_STEP"); const char* pM = xlionrender::Env("XLION_MAX_FPS"); const double n = pM ? std::atof(pM) : 0.0; return pF && *pF == '1' && n > 0.0 ? 1.0 / n : 0.0; }();
+            static std::atomic<std::uint64_t> s_n{ 0 };
+            if (s_Step <= 0.0) return std::chrono::steady_clock::now();
+            if (bStep) ++s_n;
+            return std::chrono::steady_clock::time_point{ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(3600.0 + double(s_n.load()) * s_Step)) };
+        }
         bool VoxStep(xgpu::window& Window, std::size_t nPixels, std::uint64_t Frame, int PerFrame, int KeepMax, float Cell, const v3& Eye, const v3& Look, std::uint32_t LightsKey, const xgpu::texture& SceneHDR, int HalfW, bool bLit) noexcept
         {
             const std::array<const xgpu::texture*, 1> VoxTex{ &SceneHDR };
             // The lights still for a while: no face can have changed, the noise can't start one over: the light settles and the flicker dies out, with fewer rays too (ponytail: moving objects aren't in the key)
-            const auto VoxNow = std::chrono::steady_clock::now();
+            const auto VoxNow = VoxClock(true);
             if (LightsKey != m_VoxLightsKey) { m_VoxLightsKey = LightsKey; m_VoxLightsMoved = VoxNow; m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; }
             const bool bStill = std::chrono::duration<float>(VoxNow - m_VoxLightsMoved).count() > 0.5f;      // (seconds: a game can't promise its frame rate)
             // VoxQuiet: fewer rays only when nothing asks for them: the eye still too (a moving eye's new cells fill from them: a quarter of them drew a bubble around it, Tomas). A nudge asks for nothing (Tomas: it dropped the frame):
@@ -967,10 +981,15 @@ namespace xlionrender::gi
             {
                 const float Ll = std::sqrt(Look.Dot(Look)), La = std::sqrt(m_VoxLookAt[0] * m_VoxLookAt[0] + m_VoxLookAt[1] * m_VoxLookAt[1] + m_VoxLookAt[2] * m_VoxLookAt[2]);
                 const float Cs = Ll > 0.0f && La > 0.0f ? (Look.m_X * m_VoxLookAt[0] + Look.m_Y * m_VoxLookAt[1] + Look.m_Z * m_VoxLookAt[2]) / (Ll * La) : 0.0f;
-                if (Cs < 0.9986f) { m_VoxEyeMoved = std::chrono::steady_clock::now(); m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; m_VoxLookAt = { Look.m_X, Look.m_Y, Look.m_Z }; }
+                if (Cs < 0.9986f) { m_VoxEyeMoved = VoxNow; m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; m_VoxLookAt = { Look.m_X, Look.m_Y, Look.m_Z }; }
             }
-            if (dv.Dot(dv) > Cell * Cell * 0.0625f) { m_VoxEyeMoved = std::chrono::steady_clock::now(); m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; m_VoxTravel += std::sqrt(dv.Dot(dv)); m_VoxEyeAt = { Eye.m_X, Eye.m_Y, Eye.m_Z }; }
-            const int Keep = KeepMax;
+            if (dv.Dot(dv) > Cell * Cell * 0.0625f) { m_VoxEyeMoved = VoxNow; m_VoxRaysSince = 0.0; m_DriftCalmSince = {}; m_VoxTravel += std::sqrt(dv.Dot(dv)); m_VoxEyeAt = { Eye.m_X, Eye.m_Y, Eye.m_Z }; }
+            // XLION_VOX_KEEP_TIME=1: while the lights move a face's window is a time, not a number of samples: KeepMax up to 16,384 rays a frame, with more rays as many more. With a fixed number
+            // more rays made a face forget sooner, as noisy as before: a moving lamp flickered .49 % at 16,384 rays, .93 % at 65,536; four times the window there: .45 %, and it follows the lamp
+            // as fast. Only while they move: with the lights still the longer window let a room's bounces fill in later (its glow on, after 15 s 27 % missing, not 17) - 2026-12-28
+            // (2 s after the last move, not .5: a lamp that moves in steps lost it between two of them)
+            static const bool s_bKeepTime = xlionrender::Env("XLION_VOX_KEEP_TIME") != nullptr;
+            const int Keep = s_bKeepTime && std::chrono::duration<float>(VoxNow - m_VoxLightsMoved).count() < 2.0f ? std::clamp(int(std::int64_t(KeepMax) * PerFrame / 16384), KeepMax, std::max(KeepMax, 0xFFFF)) : KeepMax;
             if (!m_bVox || m_Data.empty() || m_Scene.m_bEmpty || nPixels == 0) return false;
             const std::size_t nEntries = std::size_t(vox_marks_base_v) + vox_marks_size_v;      // (the faces, then the movers' probes: vox_probe_base_v, then their rays' scratch, then the freeze words)
             if (!FitScreen(nPixels) || (!m_ClipB[0].m_Private && !FitLocal(m_ClipB[0], 16, nEntries, "GI: voxel store"))) return false;
@@ -1143,9 +1162,9 @@ namespace xlionrender::gi
             if (s_Seen > 0)
             {
                 Push.m_First |= 128;
-                if (bLit) { auto Fd = Push; Fd.m_Bounces = -7; Fd.m_Count = s_Seen; Fd.m_Epoch = HalfW; Window.Dispatch(m_VoxC, B, VoxTex, &Fd, sizeof(Fd), (s_Seen + 3) / 4); }
+                if (bLit) { auto Fd = Push; Fd.m_Bounces = -7; Fd.m_Count = s_Seen; Fd.m_Epoch = HalfW; Window.Dispatch(m_VoxC, B, VoxTex, &Fd, sizeof(Fd), (s_Seen + VoxLanes() - 1) / VoxLanes()); }
             }
-            if (PerFrame > 0) Window.Dispatch(m_VoxC, B, VoxTex, &Push, sizeof(Push), (PerFrame + 3) / 4);      // (0: settled - the movers' probes below only)
+            if (PerFrame > 0) Window.Dispatch(m_VoxC, B, VoxTex, &Push, sizeof(Push), (PerFrame + VoxLanes() - 1) / VoxLanes());      // (0: settled - the movers' probes below only)
             m_VoxRaysSince += double(PerFrame);
             if (!m_Movers.empty())
             {   // Milestone A: the movers' probes (milestone_a_impl_2026-11-13.md), inside the rays' timed slice: the ray budget pays for them
@@ -1168,12 +1187,12 @@ namespace xlionrender::gi
                 }))
                 {
                     auto Pr = Push; Pr.m_Bounces = -8; Pr.m_First = int(Base); Pr.m_Count = int(m_Movers.size() * 12 * probe_rays_v); { static const bool s_bUnlit = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '4'; }(); static const bool s_bNoCast = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '5'; }(); Pr.m_Epoch = int(probe_rays_v) | (s_bUnlit ? 0x10000 : 0) | (s_bNoCast ? 0x20000 : 0); }      // (XLION_MOVER_PROBES=4, C52 narrowing: the probes' hits unlit)
-                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + 3) / 4);      // (a lane a ray)
+                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a ray)
                     Pr.m_Bounces = -9; Pr.m_Count = int(m_Movers.size() * 12);
-                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + 3) / 4);      // (a lane a probe: the sum, the mean)
+                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a probe: the sum, the mean)
                 }
             }
-            if (s_Relight > 0) { auto Rl = Push; Rl.m_First = (Push.m_First & ~32) | 64; Rl.m_Count = s_Relight; Window.Dispatch(m_VoxC, B, VoxTex, &Rl, sizeof(Rl), (s_Relight + 3) / 4); }
+            if (s_Relight > 0) { auto Rl = Push; Rl.m_First = (Push.m_First & ~32) | 64; Rl.m_Count = s_Relight; Window.Dispatch(m_VoxC, B, VoxTex, &Rl, sizeof(Rl), (s_Relight + VoxLanes() - 1) / VoxLanes()); }
             return true;
         }
         // (VoxQuiet - rays one frame in 8 - only once enough rays went out since the last change: it had begun 1 to 5 s after one, and a still view took
@@ -1184,12 +1203,12 @@ namespace xlionrender::gi
         // Measured: probe drift stays ~+.003 (INCON 0) to +.0045 (INCON 2) on Police at 40 s - at the band: it flaps, not a default yet; off: the old rule, 50 M rays)
         static bool          DriftStop(void) noexcept { return DriftStopBand() > 0.0; }
         static double        DriftStopBand(void) noexcept { static const double s_B = [] { const char* p = xlionrender::Env("XLION_VOX_DRIFT_STOP"); return p ? std::atof(p) : 0.0; }(); return s_B; }
-        bool                 DriftCalm(void) const noexcept { return m_DriftCalmSince != std::chrono::steady_clock::time_point{} && std::chrono::duration<float>(std::chrono::steady_clock::now() - m_DriftCalmSince).count() > 3.0f; }
+        bool                 DriftCalm(void) const noexcept { return m_DriftCalmSince != std::chrono::steady_clock::time_point{} && std::chrono::duration<float>(VoxClock() - m_DriftCalmSince).count() > 3.0f; }
         double               DriftR(void) const noexcept { return m_DriftR; }
         // (after a light change the rays run on for XLION_VOX_QUIET_LIGHTS seconds, default 30; 5: as before 2026-12-26. What a lamp that went off had left on the walls when they stopped stayed
         // for good: 4 to 6 % of its bounce; with the rays running 1 to 2 % after a minute)
         static inline const float s_QuietLights = [] { const char* p = xlionrender::Env("XLION_VOX_QUIET_LIGHTS"); return p ? float(std::atof(p)) : 30.0f; }();
-        bool                 VoxQuiet(void) const noexcept { static const bool s_bNoQuiet = xlionrender::Env("XLION_VOX_NO_QUIET") != nullptr; if (s_bNoQuiet || (DriftStop() ? !DriftCalm() : m_VoxRaysSince < s_QuietAfterRays)) return false; return std::chrono::duration<float>(std::chrono::steady_clock::now() - m_VoxLightsMoved).count() > s_QuietLights && std::chrono::duration<float>(std::chrono::steady_clock::now() - m_VoxEyeMoved).count() > (m_VoxTravel > 1.0f ? 5.0f : 1.0f); }      // (seconds: what a person waits; frames would change with the frame rate)
+        bool                 VoxQuiet(void) const noexcept { static const bool s_bNoQuiet = xlionrender::Env("XLION_VOX_NO_QUIET") != nullptr; if (s_bNoQuiet || (DriftStop() ? !DriftCalm() : m_VoxRaysSince < s_QuietAfterRays)) return false; return std::chrono::duration<float>(VoxClock() - m_VoxLightsMoved).count() > s_QuietLights && std::chrono::duration<float>(VoxClock() - m_VoxEyeMoved).count() > (m_VoxTravel > 1.0f ? 5.0f : 1.0f); }      // (seconds: what a person waits; frames would change with the frame rate)
         // XLION_GI_VOX=<level 0's cell> [<ms a frame> [<samples a face keeps>]]
         // The surfel GI off (XLION_GI_NO_SURFELS, not "0"; Tomas 2026-11-08: dropped - with the voxel GI nothing visible read it, ~0.7 ms and
         // ~300 MB): no surfel slices, links or shown light, and the meshes' read structures not packed (the BVH, the meshes, the materials and
