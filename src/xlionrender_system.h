@@ -5213,9 +5213,15 @@ namespace xlionrender
                         xmath::fmat4 L2W; if (pAnim && !Hidden(E.m_Value) && L2WOf(Lo, pPar, pR, L2W)) All.push_back({ E.m_Value, CharacterName(E, pPar), &C, pAnim, L2W, LooseBody(pRd), pPar ? pPar->m_Value.m_Value : 0 });
                     });
                     for (const auto& O : Sat) R.SeeSeat(O.m_Id, *O.m_pS, O.m_At, O.m_Mount, O.m_pSkin, O.m_Worlds, O.m_L2W, All, [&](const xmath::fvec3& P, float Sc, std::uint64_t Who, std::uint64_t WhoUp) noexcept
-                    {   // (as animation_system::RoomAt: only what does not move is in the way)
+                    {   // (as animation_system::RoomAt: only what does not move is in the way. While nothing plays there are no bodies: the colliders they will be made from. A mesh is only a box round all of it there: not asked)
+                        const auto Fixed = [&](std::uint64_t Id) { const auto E = xecs::component::entity{ Id }; return Id && Id != O.m_Mount && Id != Who && Id != WhoUp && !hasComponents<xlioncore::physics::physics_dynamics>(E) && !hasComponents<xlioncore::physics::character_controller>(E); };
+                        const float r = 0.3f * Sc; const xmath::fvec3 Lo = P + xmath::fvec3(-r, 0.4f * Sc, -r), Hi = P + xmath::fvec3(r, 1.6f * Sc, r); xlioncore::physics::seen_shape Sh[32]; const int nS = std::min(32, xlioncore::physics::ShapesAroundColliders(getGameMgr(), Lo, Hi, Sh, 32));
+                        for (int i = 0; i < nS; ++i) if (const auto& X = Sh[i]; !X.m_bLoose && !X.m_bMesh && X.m_Low < Hi.m_Y && X.m_High > Lo.m_Y && Fixed(X.m_Entity))
+                        {
+                            const xanimation::footprint F{ { X.m_At.m_X, X.m_At.m_Z }, X.m_HalfX, X.m_HalfZ, X.m_Yaw }; if (xanimation::details::PointToBox(F, xanimation::details::InBox(F, { P.m_X, P.m_Z })) < r) return false;
+                        }
                         std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), P, xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, 0.3f * Sc), In, 8, true));
-                        for (int i = 0; i < n; ++i) if (const auto E = xecs::component::entity{ In[i] }; In[i] && In[i] != O.m_Mount && In[i] != Who && In[i] != WhoUp && !hasComponents<xlioncore::physics::physics_dynamics>(E) && !hasComponents<xlioncore::physics::character_controller>(E)) return false; return true;
+                        for (int i = 0; i < n; ++i) if (Fixed(In[i])) return false; return true;
                     });
                     for (const auto& O : Seen) R.SeeHandle(O.m_Id, O.m_Thing, *O.m_pH, HandlePlace(*O.m_pH, O.m_T.m_Position, O.m_T.m_Rotation), O.m_T.m_Rotation, All, [&](const xmath::fvec3& P, float Up, float Down) noexcept
                     {   // (while it plays there are bodies to ask; else the colliders they will be made from)
