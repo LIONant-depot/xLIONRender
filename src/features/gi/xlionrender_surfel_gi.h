@@ -3621,9 +3621,11 @@ namespace xlionrender::gi
             D[8]  = std::bit_cast<std::uint32_t>(m_Setup.m_MinBlend);
             D[10] = std::uint32_t(std::max(m_Setup.m_RaysPerSurfel, 1));
             // (XLION_VOX_GLOW_ONCE=1: the glowing surfaces' light at a hit counted once, not twice; off until the darker rooms are looked at. XLION_VOX_GLOW_ALL=1, measurement: a ray looks at all of them, not 8. XLION_VOX_GLOW_DIRECT=1, measurement: their direct light alone.
+            // XLION_VOX_CUT_BACK=1: what the firefly cut takes comes back over some 512 samples, 2: over 256. XLION_VOX_NO_CUT=1, measurement: no cut.
             // xlionrender_gi_ref.glsl VoxHitNeedsEmitters, VoxEmitters)
             static const bool          s_bGlowOnce = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_ONCE"); return p ? p[0] != '0' : false; }();
-            static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u);
+            static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u) | (xlionrender::Env("XLION_VOX_NO_CUT") ? 4096u : 0u)
+                                                 | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
             D[11] = s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
             D[12] = std::bit_cast<std::uint32_t>(m_Setup.m_RayUncertainty);
             D[13] = m_Setup.m_bEmitterSampling ? 1u : 0u;

@@ -187,6 +187,17 @@ float VoxFreezeBudget(void) { return float((uint(Push.m_Frame) >> 24u) & 0x1Fu) 
 bool  VoxFreezeParents(void) { return (uint(Push.m_Frame) & 0x20000000u) != 0u; }
 bool  VoxLightsLately(void) { return (Push.m_First & 1) != 0 || (uint(Push.m_Frame) & 0x81000000u) == 0x01000000u; }      // (the lights changed in the last seconds: gpu_trace::VoxStep, XLION_VOX_RESTART)
 uint  VoxFreezeWord(in const uint h) { return 4u * vox_freeze_base_v + h % vox_slots_v; }
+// The cut light handed on (XLION_VOX_CUT_BACK, hit_glow_twice_design_2026-12-27.md): what the firefly cut takes from a face's sample waits in the face's freeze word (free while the freeze is off) and
+// goes into its next samples, a small share each. Shared exponent, 9 bits a colour, rounded down: a sample gets exactly what left the word, so no light is lost or made
+uint  VoxWaitPack(in const vec3 c)
+{
+    const float t = max(c.r, max(c.g, c.b));
+    if (t < 1e-5) return 0u;
+    const int  e = clamp(int(floor(log2(t))) + 17, 0, 31);
+    const uvec3 q = uvec3(clamp(floor(c * exp2(float(25 - e))), vec3(0.0), vec3(511.0)));
+    return q.r | q.g << 9u | q.b << 18u | uint(e) << 27u;
+}
+vec3  VoxWaitUnpack(in const uint w) { return vec3(w & 511u, w >> 9u & 511u, w >> 18u & 511u) * exp2(float(int(w >> 27u) - 25)); }
 bool  g_VoxParentStore = false;      // (a coarser level's store from a finer face's ray: not counted - the plan's 'parent writes are not evidence')
 void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3 N, in const vec3 SampleIn)
 {
@@ -252,10 +263,21 @@ void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3
     if (bFreeze && g_VoxStoreKind != 2u) VoxStoreDir(L, Org, g, N, Sample);      // (XLION_VOX_FREEZE: after the test - a frozen face's bins stay too)
     // (fireflies, kajiya's / WickedEngine's MultiscaleMeanEstimator: a sample past the face's short mean + 8 sigma + 0.1 is cut there - one bright ray (the sun,
     // a sky gap) jolted every face it landed on: the GI flickered everywhere while rays ran, Tomas 2026-11-12)
-    if (v.w >= 16.0)
+    const bool bBack = (GD[11] & 1024u) != 0u && (uint(Push.m_Frame) & 0x80000000u) == 0u;
+    if (v.w >= 16.0 && (GD[11] & 4096u) == 0u)      // (XLION_VOX_NO_CUT=1, measurement: no cut)
     {
         const float Lt = dot(m.rgb, vec3(0.2126, 0.7152, 0.0722)) + 8.0 * sqrt(max(m.w, 0.0)) + 0.1, Ls0 = dot(Sample, vec3(0.2126, 0.7152, 0.0722));
+        const vec3  Whole = Sample;
         if (Ls0 > Lt) Sample *= Lt / Ls0;
+        if (bBack && (Ls0 > Lt || GIRefAccumW[Fw] != 0u))
+        {
+            const vec3  Wait = VoxWaitUnpack(GIRefAccumW[Fw]), Share = Wait * ((GD[11] & 2048u) != 0u ? 1.0 / 256.0 : 1.0 / 512.0);
+            const float Lw = dot(Share, vec3(0.2126, 0.7152, 0.0722)), Room = max(Lt - min(Ls0, Lt), 0.0);      // (never past the cut itself)
+            const vec3  All = min(Wait + (Whole - Sample), vec3(32000.0));      // (what the word can hold)
+            const uint  Left = VoxWaitPack(All - Share * (Lw > Room ? Room / Lw : 1.0));
+            if (Ls0 <= Lt) Sample += max(All - VoxWaitUnpack(Left), vec3(0.0));      // (a cut sample has no room: what the packing rounds off is all it loses)
+            GIRefAccumW[Fw] = Left;
+        }
     }
     const float Ls = dot(Sample, vec3(0.2126, 0.7152, 0.0722));
     const int   ua = (a + 1) % 3, va = (a + 2) % 3;
@@ -285,6 +307,7 @@ void VoxStore(in const int L, in const ivec3 Org, in const vec3 g, in const vec3
             else
 #endif
             v = vec4(m.rgb * 32.0, 32.0);                                                  // (it changed: the short mean is all it knows)
+            if (bBack) GIRefAccumW[Fw] = 0u;      // (the light that waited was the old light)
         }
     }
     v += vec4(Sample, 1.0);
