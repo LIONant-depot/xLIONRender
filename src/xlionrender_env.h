@@ -56,6 +56,8 @@ namespace xlionrender
     inline bool RiderCalm() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDECALM"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = the trunk of who rides rocks with the mount's back)
     inline bool RiderLeans() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDELEAN"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = who rides does not lean into the corner)
     inline bool LongBodies() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGBODY"); return !(e && *e == '0'); }(); return s_On; }
+    // ... at a leg's own pace, not at once (diag, XLION_ANIM_PARTPACE=0: at once, as before)
+    inline bool PartPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTPACE"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }
     // What a wall takes from a body's speed is not asked again (diag, XLION_ANIM_WALLHOLD=0: along a wall the speed into it goes up to 0.8 m/s and back to nothing, five times a second, as before 2026-12-26)

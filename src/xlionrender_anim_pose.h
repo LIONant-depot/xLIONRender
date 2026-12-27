@@ -559,7 +559,7 @@ namespace xlionrender
                                 CarryLegs(S, Tr, Entity, bOff, Dt);
                                 GiveLegs(Skel, S, Tr, Blow, Dt);
                             }
-                            if (bClip && xlionrender::LegsPart()) xanimation::PartLegs(S.view(), S.m_Warp, m_AnimPose);        // (an animal's legs, once the feet are where they stay)
+                            if (bClip && xlionrender::LegsPart()) { std::span<float> Turned; float PartDt = 0; if (Entity && xlionrender::PartPaced()) { auto& Pt = m_Tracks[Entity]; Pt.m_Parted.resize(S.m_Warp.m_Legs.size()); Turned = Pt.m_Parted; PartDt = Pt.m_PoseDt < 0 ? 1.0f : Pt.m_PoseDt; } xanimation::PartLegs(S.view(), S.m_Warp, m_AnimPose, Turned, PartDt); }        // (an animal's legs, once the feet are where they stay)
                     break;
                 case fixup::LEAN:
                             if (m_pSpringAnim && pL2W && m_pSpringAnim->m_LeanAmount > 0) ApplyLeanTo(Skel, S, Entity, *m_pSpringAnim, *pL2W);
@@ -1281,6 +1281,7 @@ namespace xlionrender
             // (an animal comes about, ComeAbout: how fast its hips go to the side because it turns round a point ahead of them, world, and that point, eased; how fast its feet have to go, asked and now, world. 0: as fast as it goes)
             xmath::fvec3                            m_Swing{ 0, 0, 0 }; float m_Pivot = 0, m_FeetAsk = 0, m_FeetGo = 0, m_LineWas = 0;
             xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
+            std::vector<float>                      m_Parted;                     // (how far each knee is turned aside for the leg beside it, rad)
             float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)
             std::string                             m_SpringFrom;
             std::vector<int>                        m_SpringChain;
