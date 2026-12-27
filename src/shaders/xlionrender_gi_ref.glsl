@@ -487,6 +487,7 @@ vec3 VoxRay(in const vec3 P, in const vec3 N, in const vec4 Hd, out vec3 Ph, out
 #endif
     const vec3 D = CosineDir(N);
     g_VoxRayD = D;
+    if ((GD[11] & 512u) != 0u) return Own;      // (XLION_VOX_GLOW_DIRECT=1, measurement: the glowing surfaces' direct light alone; its ground truth: XLION_GI_REF=<paths>,100)
     const gi_hit H = GICast(P + N * 2e-3, D, 1e30);
     if (g_Ablate == 1) return vec3(0.0);
     g_VoxMissed = H.m_Inst < 0;

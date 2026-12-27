@@ -519,8 +519,9 @@ void main()
             if (!Q.bSupported || Q.Confidence < 0.25) g_GIRefl = vec4(0.0);
         }
         if (E.w < 0.5 && (Ref & 0x8000u) == 0u) E = vec4(SurfelGILocalMean(Pm, GFace, Offset, Ref & 0xFFu), 1.0);
-        if (push.AO != 0u) E.rgb *= GatherAO(P, W, H, Dist);
-        if (push.AO == 2u && E.w > 0.5) E.rgb += GatherSSGI(P, W, H);      // (the store's light kept for the free sectors, the screen's for the occluded ones)
+        const bool bTruth = GITable[push.TableBase + 20u] == 2u;      // (the path traced view: its rays already found every corner dark, no ambient occlusion on top)
+        if (push.AO != 0u && !bTruth) E.rgb *= GatherAO(P, W, H, Dist);
+        if (push.AO == 2u && !bTruth && E.w > 0.5) E.rgb += GatherSSGI(P, W, H);      // (the store's light kept for the free sectors, the screen's for the occluded ones)
         if (any(isnan(E.rgb)) || any(isinf(E.rgb))) E = vec4(0.0);     // (never a non-finite entry: the reprojection would carry it on)      // (a fresh read only: a reprojected one carries last frame's)
         if (GITable[push.TableBase + 29u] != 0u) g_GIRefl = vec4(0.0);
         const bool bE = E.w > 0.5, bR = g_GIRefl.w > 0.5;
