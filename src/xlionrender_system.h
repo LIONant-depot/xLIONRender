@@ -232,6 +232,17 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, seat_seen> m_Seats; std::unordered_map<std::uint64_t, ride_now> m_Rides; std::unordered_map<std::uint64_t, std::string> m_RideAsk;
         std::unordered_map<std::uint64_t, xmath::fmat4> m_MountAt; std::vector<pose_job> m_RiderJobs;      // (where those who carry are drawn; those who ride, this picture)
         ride_measures m_Measures;
+        std::unordered_map<std::uint64_t, std::uint64_t> m_ThrownOff;      // (who falls off a mount, and the body that carries that mount: the fall does not catch on it)
+        // Its falling body has the pose? Down, and not yet: this is the picture its fall begins from, and it is drawn where it was going. (Put back on its capsule there, a galloping horse went 6 cm in one picture and its rider 4 cm back,
+        // and the fall took its speed from that)
+        bool BodyHasIt(std::uint64_t E) noexcept { if (!FallsFromPose()) return true; const auto Yi = m_Poser.m_Sh.m_Yield.find(E); return Yi != m_Poser.m_Sh.m_Yield.end() && !Yi->second.m_Down.empty(); }
+        std::uint64_t CarrierOf(std::uint64_t Mount) noexcept { xecs::component::entity E{ Mount }; if (hasComponents<xecs::component::parent>(E)) (void)findEntity(E, [&](const xecs::component::parent& Up) noexcept { E = Up.m_Value; }); return E.m_Value; }
+        // Whose body one who begins to fall has under them (0: nobody's). The fall may begin before the ride knows of it
+        std::uint64_t ThrownOff(std::uint64_t Rider) noexcept
+        {
+            if (const auto Ti = m_ThrownOff.find(Rider); Ti != m_ThrownOff.end()) return Ti->second;
+            const auto Ri = m_Rides.find(Rider); if (!RiderThrown() || Ri == m_Rides.end()) return 0; const auto Si = m_Seats.find(Ri->second.m_Seat); return Si == m_Seats.end() ? 0 : m_ThrownOff[Rider] = CarrierOf(Si->second.m_Mount);
+        }
         struct comes_now { std::uint64_t m_Seat = 0; float m_Side = 1, m_T = 0, m_WayT = 0, m_Near = 1e9f, m_Still = 0; bool m_bOther = false, m_bRound = false; xmath::fvec3 m_To{ 0, 0, 0 }; xanimation::flat m_Corner{}; }; std::unordered_map<std::uint64_t, comes_now> m_Comes;      // (who is on its way to a mount)
         // Beside a seat, on the ground its mount stands on: where one gets on from that side (1: its left)
         xmath::fvec3 Beside(const seat_seen& S, float Side, float Scale, xmath::fvec3* pOut = nullptr) noexcept
@@ -401,7 +412,14 @@ namespace xlionrender
                 auto& R = m_Rides[Id]; R.m_Seat = Best; R.m_From = R.m_Now = R.m_Was = Capsule; (void)findEntity(xecs::component::entity{ Best }, [&](seat& S) noexcept { S.m_By = Id; }); pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); pLoco->m_DriveT = 0; Say("sits down on it"); return true;
             }
             auto& R = It->second; const auto End = [&](const char* Why) { Say(Why); Leaves(R.m_Seat, Id); pLoco->m_bGuide = false; m_Rides.erase(Id); return false; }; const auto Si = m_Seats.find(R.m_Seat);
-            if (A.m_bDown) return End("falls off"); if (Dt <= 0) return true; pLoco->m_bGuide = true; pLoco->m_DriveT = 0; R.m_T += Dt; R.m_Dt = Dt;
+            // (the mount goes down: who sits on it goes down too, as fast as the seat went. It stayed in the saddle, and ended half a metre under the floor)
+            if (RiderThrown() && Si != m_Seats.end())
+            {
+                xecs::component::entity Mount{ Si->second.m_Mount }; bool bDown = false; if (hasComponents<animation>(Mount)) (void)findEntity(Mount, [&](const animation& M) noexcept { bDown = M.m_bDown; });
+                if (bDown && !A.m_bDown) { if (!A.m_bCanFall) return End("lets go: its mount fell"); A.m_bDown = true; A.m_FallV = xmath::fvec3(0, 0, 0); Say("its mount falls"); }
+                if (A.m_bDown) { m_ThrownOff[Id] = CarrierOf(Si->second.m_Mount); if (R.m_bLeads) Halt(Si->second.m_Mount); }      // (nobody asks it to run any more: it galloped on, to the end of the level and over it)
+            }
+            if (A.m_bDown && BodyHasIt(Id)) return End("falls off"); if (Dt <= 0) return true; pLoco->m_bGuide = true; pLoco->m_DriveT = 0; R.m_T += Dt; R.m_Dt = Dt;
             if (R.m_Phase == ride_now::OFF) { if (R.m_T > 0.25f) return End("stands beside it"); R.m_Now = R.m_Down; pLoco->m_GuideAt = R.m_Down - R.m_From; pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); return true; }
             if (Si == m_Seats.end() || !Si->second.m_pBack) return End("the seat is gone");
             if (R.m_Phase != ride_now::SITS)
@@ -465,6 +483,11 @@ namespace xlionrender
             for (const auto& [Id, H] : m_Handles) if (H.m_Kind == handle_kind::HOLD && !m_Rested.contains(H.m_Thing) && Rests(H)) m_Rested.insert(H.m_Thing);
             // (a character that is gone, or no longer updated, holds nothing: the next one can have it)
             if (pGame->m_Time.m_DeltaTime > 0) for (auto It = m_Uses.begin(); It != m_Uses.end();) if (It->second.m_bSeen) { It->second.m_bSeen = false; ++It; } else { m_Poser.m_Reaches.erase(It->first); m_Poser.m_TailReaches.erase(It->first); m_Hangs.erase(It->first); It = m_Uses.erase(It); }
+            for (auto It = m_ThrownOff.begin(); It != m_ThrownOff.end();)      // (up again before they were clear of the mount they fell off, or gone)
+            {
+                bool bDown = false; if (Alive(It->first)) (void)findEntity(xecs::component::entity{ It->first }, [&](const animation& A) noexcept { bDown = A.m_bDown; }); if (bDown) { ++It; continue; }
+                xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_ThrownOff.erase(It);
+            }
             for (auto It = m_Handled.begin(); It != m_Handled.end();) if (Clock() < It->second.second) ++It; else { xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_Handled.erase(It); }
             for (auto* pAsks : { &m_Poser.m_Reaches, &m_Poser.m_TailReaches }) for (auto& [Id, R] : *pAsks) if (const auto It = m_Handles.find(R.m_For); It != m_Handles.end()) R.m_At = It->second.m_At;
             SeeSeats();
@@ -2507,7 +2530,7 @@ namespace xlionrender
                     if (!hasComponents<xecs::component::parent>(pParent->m_Value))
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
-                    const bool bWasDown = A.m_bDown;      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
+                    const bool bWasDown = A.m_bDown && BodyHasIt(Ent.m_Value);      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
                     const bool bRides = Ride(Ent, A, Pc, pLoco, Dt); if (!bRides) Use(Ent, A, Pc, Rp, pLoco, pBody, pT, Dt, &pGame->m_Input, pPkg); { const auto nWas = A.m_nSwitches; if (!bRides) { Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); } const bool bAirT = !bRides && Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
                     if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
                     else if (const auto Hi = m_Hangs.find(Ent.m_Value); Hi != m_Hangs.end() && Hi->second.m_Phase != hang_now::READY) { A.m_RootOff = Hi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it leaps: its body is where the leap has it, the capsule comes to it)
@@ -3741,8 +3764,10 @@ namespace xlionrender
                 if (R.m_pRuntime)      // (a part of him was yielding already: on from there)
                 {
                     const auto V = m_State[Ent.m_Value].m_pSD->view(); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 1, Target, W1); std::vector<xanimation::rigid> Wp(Target.size()); xlioncore::physics::PoseRagdoll(*R.m_pRuntime, V, 0, Target, Wp);
-                    float Moved = 0; for (std::size_t b = 0; b < Wp.size(); ++b) Moved = std::max(Moved, (W1[b].m_P - Wp[b].m_P).LengthSq());
-                    if (Moved > 1e-10f) W0 = std::move(Wp);      // (made this very frame it has not stepped yet, before is as now: a runner struck so fell on the spot. His animation knows how he moved)
+                    const auto h = std::size_t(std::max(0, m_State[Ent.m_Value].m_pSD->m_Warp.m_Hips)); const float Moved = (W1[h].m_P - Wp[h].m_P).LengthSq(), Gone = (Target[h].m_P - W0[h].m_P).LengthSq();      // (asked of the hips: the part that was struck swings from its first step on)
+                    // (made a moment ago it has not caught up with him: its before is as its now, or a hair off, and a runner struck so fell on the spot. Then his animation knows how he moved, and where he is: with its older place for now, one
+                    // picture of his way was missing, a fifth of his speed at 300 a second)
+                    if (Moved > 0.25f * Gone) W0 = std::move(Wp); else W1 = Target;
                     xlioncore::physics::DeactivateRagdoll(getGameMgr(), R.m_pRuntime); R.m_pRuntime = nullptr;
                 }
                 for (auto& W : W0) W.m_P = W.m_P - A.m_FallV * Fixed;
@@ -3752,6 +3777,9 @@ namespace xlionrender
                 std::printf("[Fall] entity 0x%llX: pushed %.1f m/s, he falls (hips up %.2f)\n", (unsigned long long)Ent.m_Value, A.m_FallV.Length(), A.m_HipsUp); std::fflush(stdout);
             }
             const auto& St = m_State[Ent.m_Value]; const auto& G = *St.m_pGraph; const auto& S = *St.m_pSD; const float Dt = Game.m_Time.m_DeltaTime; D.m_T += Dt;
+            // (thrown off a mount: its body and its capsule begin round the mount's, and pass it until it is up again. Caught on it, it lost half its speed in the first picture and pushed the mount aside. Let go of sooner, the capsule, drawn after
+            // the lying body, pushed a horse that was getting up, and the horse carried the body on: both slid 10 m along the floor at 8 m/s)
+            if (auto* pOf = findSystem<animation_system>()) if (const auto E = pOf->ThrownOff(Ent.m_Value); E) xlioncore::physics::IgnoreThing(getGameMgr(), Ent.m_Value, E, pParent ? pParent->m_Value.m_Value : Ent.m_Value, R.m_pRuntime);
             if (D.m_Seam.empty())      // (its first frame: the legs are let go straight. Held as they ran, a shin stood up in the air on a man lying down)
             {
                 xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), S.m_Rest, Wl); std::vector<std::uint8_t> In(Target.size(), 0); for (const auto& L : S.m_Warp.m_Legs) if (L.m_Thigh > 0) In[std::size_t(L.m_Thigh)] = 1;
