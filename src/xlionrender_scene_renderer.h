@@ -596,9 +596,9 @@ namespace xlionrender
         }
         // Who can ride a seat, and one of them on it (asked by the editor: seat::m_bSee), with what the game itself uses (xlionrender_ride.h). Worlds, L2W: its mount as it was just drawn; empty: it has none
         ride_measures m_RideMeasures;
-        void SeeSeat(std::uint64_t Id, const seat& X, const xmath::fvec3& Where, std::uint64_t Mount, const skinned_mesh* pMount, std::span<const xmath::fmat4> Worlds, const xmath::fmat4& L2W, const std::vector<onlooker>& All) noexcept
+        template<typename T_ROOM> void SeeSeat(std::uint64_t Id, const seat& X, const xmath::fvec3& Where, std::uint64_t Mount, const skinned_mesh* pMount, std::span<const xmath::fmat4> Worlds, const xmath::fmat4& L2W, const std::vector<onlooker>& All, T_ROOM&& RoomAt) noexcept
         {
-            using namespace xlioncore::resources; X.m_bSee = false; if (!X.m_pSeen) X.m_pSeen = std::make_shared<seat::seen>(); auto& Out = *X.m_pSeen; Out.m_P = Where; Out.m_bBack = false; Out.m_Joints.clear(); const auto Who = Out.m_iShown >= 0 && Out.m_iShown < int(Out.m_Riders.size()) ? Out.m_Riders[std::size_t(Out.m_iShown)].m_Who : 0; Out.m_Riders.clear(); Out.m_iShown = 0;
+            using namespace xlioncore::resources; X.m_bSee = false; if (!X.m_pSeen) X.m_pSeen = std::make_shared<seat::seen>(); auto& Out = *X.m_pSeen; Out.m_P = Where; Out.m_bBack = Out.m_bSides = false; Out.m_Joints.clear(); const auto Who = Out.m_iShown >= 0 && Out.m_iShown < int(Out.m_Riders.size()) ? Out.m_Riders[std::size_t(Out.m_iShown)].m_Who : 0; Out.m_Riders.clear(); Out.m_iShown = 0;
             const auto GeomOf = [](const skinned_mesh& S) { return S.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, S.m_Geom.m_Instance.m_Value)); };
             const auto SkelOf = [](const xgeom_skin::xgpu::geom& Ge) { return static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, Ge.getSkeletonRef().m_Instance.m_Value)); };
             auto* pG = pMount ? GeomOf(*pMount) : nullptr; auto* pSk = pG ? SkelOf(*pG) : nullptr; if (!pSk || Worlds.size() != pSk->getBones().size()) return; const auto* pB = m_RideMeasures.Back(Id, X, *pG, *pSk, SkeletonOf(*pSk)); if (!pB) return;
@@ -610,6 +610,14 @@ namespace xlionrender
             }
             if (!pShown || X.m_By) return;      // (somebody really sits there)
             auto& Ge = *GeomOf(*pShown->m_pSkin); const auto& Skel = *SkelOf(Ge); const auto& S = SkeletonOf(Skel); const float Sc = std::max(1e-6f, pShown->m_L2W.ExtractScale().m_X); const auto* pRig = m_RideMeasures.Rider(Ge, Skel, S); const auto At = RiderPlace(P, *pB, *pRig, Sc);
+            // (both places to get on, and the way up from each, as animation_system goes them)
+            Out.m_bSides = true; Out.m_Wide = 0.28f * pRig->m_High * Sc; const auto Mq = L2W.ExtractRotation().NormalizeSafeCopy(); const auto Mp = L2W.ExtractPosition(); const auto F = P.m_Tilt * xmath::fvec3(0, 0, 1); const float h = 0.5f * std::atan2(F.m_X, F.m_Z); const xmath::fquat Yaw(0, std::sin(h), 0, std::cos(h));
+            for (int i = 0; i < 2; ++i)
+            {
+                auto& Sd = Out.m_Sides[i]; const float Side = i ? -1.0f : 1.0f; Sd.m_At = BesideSeat(*pB, P.m_At, Mp, Mq, L2W.ExtractScale().m_X, Side, Sc); Sd.m_bRoom = RoomAt(Sd.m_At, Sc, pShown->m_Id, pShown->m_Own); Sd.m_Way.clear();
+                const auto In = Yaw.ConjugateCopy() * (Sd.m_At + xmath::fvec3(0, pRig->m_High * Sc, 0) - P.m_At) * (1 / Sc); auto W = xanimation::mount_way::From(*pB, P.m_Scale / Sc, *pRig, In.m_Y, 0, 0.14f * pRig->m_High, Side); W.m_Out = In.m_X * Side; W.m_Along = In.m_Z;
+                for (int k = 0; k <= 24; ++k) Sd.m_Way.push_back(P.m_At + Yaw * W.At(W.m_TEnd * float(k) / 24).m_Hips * Sc);
+            }
             const std::uint64_t Pg = pShown->m_pAnim->m_Package.empty() ? Ge.getAnimationRef().m_Instance.m_Value : pShown->m_pAnim->m_Package.m_Instance.m_Value; const auto* pPkg = Pg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pg)) : nullptr;
             xanimation::pose Pose; if (!pPkg || pPkg->getClips().empty() || int(pPkg->getBoneNameHashes().size()) != S.view().count() || !xanimation::SampleClip(S, *pPkg, std::max(0, xanimation::StandClip(S, *pPkg)), 0, false, Pose, m_AnimScratch)) Pose = S.m_Rest;
             (void)xanimation::SitOn(S.view(), *pRig, Pose, At.m_Sits.m_Seat, At.m_Sits.m_Tilt, *pB, At.m_Sits.m_Scale); m_PoseWorlds.resize(std::size_t(S.view().count())); xanimation::ComputeBoneWorlds(S.view(), Pose, m_PoseWorlds);

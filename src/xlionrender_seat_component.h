@@ -25,13 +25,19 @@ namespace xlionrender
 
         // (the editor: which characters of the level can ride it, and one of them on it. Asked by the Level view while it is selected (m_bSee, each frame), found by the renderer. Not saved. On the heap, as handle::m_pSeen)
         struct rider { std::uint64_t m_Who = 0; std::string m_Name; };
-        struct seen { xmath::fvec3 m_P{ 0, 0, 0 }; xmath::fquat m_Q = xmath::fquat::fromIdentity(); float m_Scale = 1; bool m_bBack = false; std::vector<rider> m_Riders; int m_iShown = 0; std::vector<xmath::fvec3> m_Joints; };      // (the seat in the world; who can; which one is drawn, and where its joints are)
+        struct side { xmath::fvec3 m_At{ 0, 0, 0 }; bool m_bRoom = false; std::vector<xmath::fvec3> m_Way; };      // (where one stands to get on, 0 its left, 1 its right; whether there is room; the way of the hips from there to the seat)
+        struct seen { xmath::fvec3 m_P{ 0, 0, 0 }; xmath::fquat m_Q = xmath::fquat::fromIdentity(); float m_Scale = 1; bool m_bBack = false; std::vector<rider> m_Riders; int m_iShown = 0; std::vector<xmath::fvec3> m_Joints; bool m_bSides = false; side m_Sides[2]; float m_Wide = 0.2f; };      // (the seat in the world; who can; which one is drawn, and where its joints are)
         mutable bool                    m_bSee = false;
         mutable std::shared_ptr<seen>   m_pSeen;
         std::string RidersText(void) const
         {
             m_bSee = true; if (!m_pSeen) return "(seen when it has been drawn)"; if (!m_pSeen->m_bBack) return "nobody: it needs a character whose back lies level, here or as its parent";
             std::string T; for (const auto& R : m_pSeen->m_Riders) T += (T.empty() ? "" : ", ") + R.m_Name; return T.empty() ? "nobody: no character of this level has two legs" : T;
+        }
+
+        std::string SidesText(void) const
+        {
+            m_bSee = true; if (!m_pSeen || !m_pSeen->m_bSides) return "(seen when somebody can ride it)"; const auto T = [&](int i) { return m_pSeen->m_Sides[i].m_bRoom ? "room to stand" : "something is in the way"; }; return std::string("left: ") + T(0) + ", right: " + T(1);
         }
 
         XPROPERTY_DEF
@@ -43,6 +49,7 @@ namespace xlionrender
         , obj_member<"Joint",  &seat::m_Joint, member_help<"The joint it goes with. Empty: the one of the back it is over">>
         , obj_member<"Rider",  &seat::m_By, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"Who sits there now (0: nobody)">>
         , obj_member<"Riders", +[](seat& O, bool bRead, std::string& V) { if (bRead) V = O.RidersText(); }, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"Which characters of this level can ride it. The Level view shows one of them on it; a click on the seat there shows the next">>
+        , obj_member<"Sides",  +[](seat& O, bool bRead, std::string& V) { if (bRead) V = O.SidesText(); }, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"Where they get on and off: whether there is room to stand on its left and on its right. The Level view shows both places, and the way up">>
         )
     };
 }

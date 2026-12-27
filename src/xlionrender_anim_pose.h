@@ -108,6 +108,14 @@ namespace xlionrender
             if (!Feet.empty()) { const auto Qi = Q.ConjugateCopy(); xanimation::HoldFeet(S.view(), S.m_Warp, P.m_Local, { (Qi * Y.m_Hips.m_P) * (1.0f / std::max(1e-6f, L2W.ExtractScale().m_X)), (Qi * Y.m_Hips.m_Q * Q).NormalizeSafeCopy() }, Feet, Y.m_Hold); }
             xanimation::ComputeBoneWorlds(S.view(), P.m_Local, P.m_Worlds);
         }
+        // Who carries somebody gives under them: the hips go down and to their side, each foot stays where it is
+        void ShowLoad(std::uint64_t Entity, posed& P, const xmath::fmat4& L2W)
+        {
+            const auto It = m_Sh.m_Loads.find(Entity); if (It == m_Sh.m_Loads.end() || P.m_Worlds.empty()) return; if (const auto Yi = m_Yield.find(Entity); Yi != m_Yield.end() && !Yi->second.m_Down.empty()) return;      // (it lies: its body is the physics')
+            const auto M = It->second.m_G.Shown(); const auto& S = m_AnimSkeleton[P.m_pSkel]; if (S.m_Warp.m_Hips < 0 || S.m_Warp.m_Legs.empty() || P.m_Local.count() != S.view().count()) return; const auto Q = L2W.ExtractRotation().NormalizeSafeCopy(), Qi = Q.ConjugateCopy();
+            std::vector<xanimation::moved> Feet; for (const auto& L : S.m_Warp.m_Legs) Feet.push_back({ P.m_Worlds[std::size_t(L.m_Foot)].ExtractPosition(), P.m_Worlds[std::size_t(L.m_Foot)].ExtractRotation().NormalizeSafeCopy() });
+            xanimation::HoldFeet(S.view(), S.m_Warp, P.m_Local, { (Qi * M.m_P) * (1.0f / std::max(1e-6f, L2W.ExtractScale().m_X)), (Qi * M.m_Q * Q).NormalizeSafeCopy() }, Feet); xanimation::ComputeBoneWorlds(S.view(), P.m_Local, P.m_Worlds);
+        }
         // LIMBS AND WALLS: an arm swings wider than the body's capsule and a running leg reaches ahead of it; next to a wall they went into it. From the middle of the body at each joint's
         // height (a leg: at 0.5 m at least, what is lower he steps on) a ray to the joint says whether something stands between: then the hand and the
         // elbow, the foot and the knee, go out along its normal, by the two-bone
@@ -370,7 +378,7 @@ namespace xlionrender
             // (it sits on another's back: that has its hips and legs; what steps, finds the ground or holds feet has nothing to do, and remembers nothing for when it stands again)
             const auto Si = m_Sh.m_Sits.find(Entity); const bool bSits = !bDown && Si != m_Sh.m_Sits.end() && Si->second.m_pBack && Si->second.m_pRig;
             if (bSits) { const auto& X = Si->second; xanimation::ride_params Pm; Pm.m_Rise = X.m_Rise; Pm.m_Lean = X.m_Lean; Pm.m_bCalm = X.m_bCalm; Pm.m_Calm = X.m_Calm; // (on its way up it begins with the pose it was drawn in: the clip's own was a foot 20 cm away, its last step was not over)
-                if (X.m_pWay && X.m_pStood && X.m_pStood->count() == m_AnimPose.count()) { const float k = xanimation::mount_way::Ease(X.m_WayT / X.m_pWay->m_TEnd); for (std::size_t b = 0; b < m_AnimPose.m_Rotation.size(); ++b) { m_AnimPose.m_Rotation[b] = X.m_pStood->m_Rotation[b].SlerpAccurate(m_AnimPose.m_Rotation[b], k).NormalizeCopy(); m_AnimPose.m_Position[b] = X.m_pStood->m_Position[b] + (m_AnimPose.m_Position[b] - X.m_pStood->m_Position[b]) * k; } }
+                if (X.m_pWay && X.m_pStood && X.m_pStood->count() == m_AnimPose.count()) { const float k = std::max(X.m_Left, xanimation::mount_way::Ease(X.m_WayT / X.m_pWay->m_TEnd)); for (std::size_t b = 0; b < m_AnimPose.m_Rotation.size(); ++b) { m_AnimPose.m_Rotation[b] = X.m_pStood->m_Rotation[b].SlerpAccurate(m_AnimPose.m_Rotation[b], k).NormalizeCopy(); m_AnimPose.m_Position[b] = X.m_pStood->m_Position[b] + (m_AnimPose.m_Position[b] - X.m_pStood->m_Position[b]) * k; } }
                 if (X.m_pWay) (void)xanimation::MountOn(S.view(), *X.m_pRig, m_AnimPose, *X.m_pWay, X.m_WayT, X.m_Seat, X.m_Tilt, *X.m_pBack, X.m_Scale, Pm); else (void)xanimation::SitOn(S.view(), *X.m_pRig, m_AnimPose, X.m_Seat, X.m_Tilt, *X.m_pBack, X.m_Scale, 1, Pm); auto& Tr = m_Tracks[Entity]; Tr.m_GroundHips = {}; Tr.m_GroundLack = {}; Tr.m_GroundDid = {}; Tr.m_Lock = {}; Tr.m_LegWas.clear(); Tr.m_LegClipWas.clear(); Tr.m_LegFade = 0; Tr.m_Give = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; }
             for (const fixup F : m_Stack.empty() ? std::span<const fixup>(builtin_stack_v) : std::span<const fixup>(m_Stack))
             {
@@ -1307,6 +1315,7 @@ namespace xlionrender
             std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>> m_StandClip;
             std::unordered_map<std::uint64_t, posed> m_Posed; std::unordered_map<std::uint64_t, yielding> m_Yield; std::unordered_map<std::uint64_t, anim_track> m_Tracks;
             std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds, m_TailReaches, m_TailHolds; std::uint32_t m_Update = 0;
+            struct load { xanimation::hips_give m_G; float m_Height = 0, m_Most = 0; bool m_bHeld = false; }; std::unordered_map<std::uint64_t, load> m_Loads;      // (whose back carries somebody, and how it gives under them)
             std::unordered_map<std::uint64_t, sitting> m_Sits;      // (who sits on another's back: animation_system::SeatRiders, between the poses of those who carry and those who ride)
         };
         // What posing this character would add to the shared part, added now (one thread)

@@ -228,7 +228,7 @@ namespace xlionrender
         // RIDING: a character sits on another one's back (a Seat). Asked by Locomotion.Action "Ride" (the nearest seat), "Ride Name" and "GetOff", by a player, a script or the console alike. Those who carry are posed first,
         // then each rider is put where the seat is in that very picture and is posed there: never a picture late. Its capsule is guided along and touches nothing. It walks to the mount's side, gets on by one way that leads its hips from the ground to the seat (xanimation::mount_way), and off by the same way back
         struct seat_seen { std::string m_Name; std::uint64_t m_Mount = 0; const xanimation::back_shape* m_pBack = nullptr; xmath::fvec3 m_Offset{ 0, 0, 0 }; float m_Turn = 0; std::uint64_t m_By = 0; };
-        struct ride_now { std::uint64_t m_Seat = 0; enum : std::uint8_t { UP, SITS, DOWN, OFF } m_Phase = SITS; xanimation::mount_way m_Path; xanimation::pose m_Stood; xmath::fvec3 m_RootFrom{ 0, 0, 0 }; float m_Side = 1; bool m_bPath = false; float m_T = 0, m_Dt = 0, m_Way = 0; xanimation::mount_beat m_Beat; xanimation::rider_lean m_Lean; xanimation::calm_tilt m_Calm; xanimation::mount_urge m_Urge; bool m_bSet = false, m_bSeen = true, m_bLeads = false; xmath::fvec3 m_From{ 0, 0, 0 }, m_Now{ 0, 0, 0 }, m_Was{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_Down{ 0, 0, 0 }, m_Ask{ 0, 0, 0 }; };      // (m_Way: the way it faced a picture ago, rad; m_Ask: where the stick points, 0 0 0: nowhere)
+        struct ride_now { std::uint64_t m_Seat = 0; enum : std::uint8_t { UP, SITS, DOWN, OFF } m_Phase = SITS; xanimation::mount_way m_Path, m_PathNow; xmath::fvec3 m_SeatAt{ 0, 0, 0 }; xanimation::mount_clock m_Clock; xanimation::pose m_Stood; xmath::fvec3 m_RootFrom{ 0, 0, 0 }; float m_Side = 1; bool m_bPath = false; float m_T = 0, m_Dt = 0, m_Way = 0; xanimation::mount_beat m_Beat; xanimation::rider_lean m_Lean; xanimation::calm_tilt m_Calm; xanimation::mount_urge m_Urge; bool m_bSet = false, m_bSeen = true, m_bLeads = false, m_bOffNext = false; xmath::fvec3 m_From{ 0, 0, 0 }, m_Now{ 0, 0, 0 }, m_Was{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_Down{ 0, 0, 0 }, m_Ask{ 0, 0, 0 }; };      // (m_Way: the way it faced a picture ago, rad; m_Ask: where the stick points, 0 0 0: nowhere)
         std::unordered_map<std::uint64_t, seat_seen> m_Seats; std::unordered_map<std::uint64_t, ride_now> m_Rides; std::unordered_map<std::uint64_t, std::string> m_RideAsk;
         std::unordered_map<std::uint64_t, xmath::fmat4> m_MountAt; std::vector<pose_job> m_RiderJobs;      // (where those who carry are drawn; those who ride, this picture)
         ride_measures m_Measures;
@@ -236,9 +236,9 @@ namespace xlionrender
         // Beside a seat, on the ground its mount stands on: where one gets on from that side (1: its left)
         xmath::fvec3 Beside(const seat_seen& S, float Side, float Scale, xmath::fvec3* pOut = nullptr) noexcept
         {
-            const auto W = DrawnOf(S.m_Mount); auto Left = W.m_Rotation * S.m_pBack->m_Forward; Left = xmath::fvec3(Left.m_Z, 0, -Left.m_X).NormalizeSafeCopy() * Side; if (pOut) *pOut = Left; xmath::fvec3 At = W.m_Position;
+            const auto W = DrawnOf(S.m_Mount); xmath::fvec3 At = W.m_Position;
             if (const auto Pi = m_Poser.m_Posed.find(S.m_Mount); Pi != m_Poser.m_Posed.end() && S.m_pBack->m_Bone < int(Pi->second.m_Worlds.size())) { xmath::fmat4 M; M.setupSRT(W.m_Scale, W.m_Rotation, W.m_Position); At = SeatPlace(*S.m_pBack, S.m_Offset, S.m_Turn, Pi->second.m_Worlds, M).m_At; }
-            At = At + Left * (S.m_pBack->WidestTo(1e3f) * W.m_Scale.m_X + 0.45f * Scale); At.m_Y = W.m_Position.m_Y; return At;
+            return BesideSeat(*S.m_pBack, At, W.m_Position, W.m_Rotation, W.m_Scale.m_X, Side, Scale, pOut);
         }
         // What moves the mount: its own Locomotion, or the one of the body it is drawn for. (findEntity takes for granted that an entity has what is asked for)
         template <class T_FN> void WithMover(std::uint64_t Mount, T_FN&& Fn) noexcept
@@ -298,9 +298,33 @@ namespace xlionrender
                 O.m_Mount = hasComponents<animation>(xecs::component::entity{ F.m_E }) ? F.m_E : Alive(F.m_Up) && hasComponents<animation>(xecs::component::entity{ F.m_Up }) ? F.m_Up : 0; if (!O.m_Mount) continue;
                 if (const auto K = SkinOf(O.m_Mount); K.m_pSkel && !K.m_pSkel->getBones().empty()) O.m_pBack = m_Measures.Back(F.m_E, F.m_S, *K.m_pGeom, *K.m_pSkel, m_Poser.SkeletonOf(*K.m_pSkel));
             }
+            StepLoads(m_Poser.m_GameDt);
             if (!m_Rides.empty()) for (auto It = m_Rides.begin(); It != m_Rides.end();) if (Alive(It->first)) { if (const auto Si = m_Seats.find(It->second.m_Seat); Si != m_Seats.end()) m_MountAt[Si->second.m_Mount]; ++It; } else { Leaves(It->second.m_Seat, It->first); It = m_Rides.erase(It); }
         }
         void Leaves(std::uint64_t Seat, std::uint64_t Who) noexcept { if (Alive(Seat)) (void)findEntity(xecs::component::entity{ Seat }, [&](seat& S) noexcept { if (S.m_By == Who) S.m_By = 0; }); }
+        // What a body weighs, by its ragdoll; 0: it has none
+        float WeighsOf(std::uint64_t E) noexcept
+        {
+            float M = 0; if (Alive(E) && hasComponents<ragdoll>(xecs::component::entity{ E })) (void)findEntity(xecs::component::entity{ E }, [&](const ragdoll& G) noexcept { if (!G.m_Ragdoll.empty()) if (const auto* p = static_cast<const xragdoll::ragdoll*>(xlioncore::resources::GetResource(ragdoll_type_guid_v.m_Value, G.m_Ragdoll.m_Instance.m_Value))) M = p->m_TotalMass; }); return M;
+        }
+        // A mount feels its rider: Path's load while they get on or off, their weight once they sit. Drawn from its next pose on
+        void Weighs(const ride_now& R, std::uint64_t Rider, std::uint64_t Mount, const seat_place& Sp, const xmath::fvec3& At, float High, const xmath::fmat4& L2W) noexcept
+        {
+            const auto Pi = m_Poser.m_Posed.find(Mount); if (Pi == m_Poser.m_Posed.end()) return; const auto& S = m_Poser.m_Sh.m_AnimSkeleton[Pi->second.m_pSkel]; const int H = S.m_Warp.m_Hips; if (H < 0 || H >= int(Pi->second.m_Worlds.size())) return;
+            auto& L = m_Poser.m_Sh.m_Loads[Mount]; if (L.m_Height <= 0) L.m_Height = xanimation::details::BoneAt(S.view(), S.m_Rest, H).m_Y * L2W.ExtractScale().m_X;
+            const float Own = WeighsOf(Mount), Mm = Own > 0 ? Own : xanimation::GuessMass(L.m_Height, int(S.m_Warp.m_Legs.size())), Rm = WeighsOf(Rider), Mr = Rm > 0 ? Rm : xanimation::GuessMass(High, 2);
+            xmath::fvec3 A(0, -9.81f, 0); if (R.m_Phase != ride_now::SITS) { const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float h = 0.5f * std::atan2(F.m_X, F.m_Z); A = xmath::fquat(0, std::sin(h), 0, std::cos(h)) * R.m_Path.Load(R.m_Phase == ride_now::UP ? R.m_Clock.m_T : R.m_Path.m_TEnd - R.m_T); }
+            L.m_G.Carry(At, A * Mr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm); L.m_bHeld = true;
+        }
+        // Once a frame, before anybody is posed
+        void StepLoads(float Dt) noexcept
+        {
+            for (auto It = m_Poser.m_Sh.m_Loads.begin(); It != m_Poser.m_Sh.m_Loads.end();)
+            {
+                auto& L = It->second; if (!L.m_bHeld) L.m_G.m_Xl = L.m_G.m_Rl = xmath::fvec3(0, 0, 0); if (Dt > 0) L.m_G.Step(Dt); const auto M = L.m_G.Shown(); L.m_Most = std::max(L.m_Most, M.m_P.Length());
+                if (!Alive(It->first) || (!L.m_bHeld && L.m_G.Still())) { std::printf("[AnimRide] entity 0x%llX: carries nobody any more, its hips went %.1f cm%c", (unsigned long long)It->first, 100 * L.m_Most, 10); std::fflush(stdout); It = m_Poser.m_Sh.m_Loads.erase(It); continue; } L.m_bHeld = false; ++It;
+            }
+        }
         // The riders, once those who carry them are posed: each where its seat is now
         void SeatRiders(float Interpolate) noexcept
         {
@@ -313,11 +337,12 @@ namespace xlionrender
                 {   // (the way is made once: up from where its hips are as it stands there, down to where it can stand)
                     const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float Yaw = std::atan2(F.m_X, F.m_Z), h = -0.5f * Yaw; const auto In = [&](const xmath::fvec3& V) { return xmath::fquat(0, std::sin(h), 0, std::cos(h)) * (V - Sp.m_At) * (1 / Sr); }; const auto Pi = m_Poser.m_Posed.find(J.m_Entity);
                     const bool bUp = R.m_Phase == ride_now::UP, bHas = bUp && Pi != m_Poser.m_Posed.end() && pRig->m_Hips < int(Pi->second.m_Worlds.size()); const auto Hips = In(bHas ? J.m_L2W * Pi->second.m_Worlds[std::size_t(pRig->m_Hips)].ExtractPosition() : (bUp ? J.m_L2W.ExtractPosition() : R.m_Down) + xmath::fvec3(0, pRig->m_High * Sr, 0));
-                    R.m_Path = xanimation::mount_way::From(B, Sp.m_Scale / Sr, *pRig, Hips.m_Y, 0, 0.14f * pRig->m_High, R.m_Side); R.m_Path.m_Out = Hips.m_X * R.m_Path.m_Side; R.m_Path.m_Along = Hips.m_Z; R.m_Path.m_bOwn = !bUp; R.m_bPath = true; R.m_Stood = bHas ? Pi->second.m_Local : xanimation::pose{};
+                    R.m_Path = xanimation::mount_way::From(B, Sp.m_Scale / Sr, *pRig, Hips.m_Y, 0, 0.14f * pRig->m_High, R.m_Side); R.m_Path.m_Out = Hips.m_X * R.m_Path.m_Side; R.m_Path.m_Along = Hips.m_Z; R.m_Path.m_Own = bUp ? 0.0f : 1.0f; R.m_bPath = true; R.m_SeatAt = Sp.m_At; R.m_Stood = bHas ? Pi->second.m_Local : xanimation::pose{};
                     if (bUp) { const auto Fw = J.m_L2W.ExtractRotation().NormalizeSafeCopy() * pRig->m_Forward; R.m_Path.m_Aside = std::remainder(std::atan2(Fw.m_X, Fw.m_Z) - Yaw + 1.57079633f * R.m_Path.m_Side, 6.2831853f); }
                     R.m_RootFrom = bUp ? J.m_L2W.ExtractPosition() - RiderPlace(Sp, B, *pRig, Sr, R.m_Path, 0).m_Root : xmath::fvec3(0, 0, 0);
                 }
-                auto At = bSits ? RiderPlace(Sp, B, *pRig, Sr) : RiderPlace(Sp, B, *pRig, Sr, R.m_Path, R.m_Phase == ride_now::UP ? R.m_T : R.m_Path.m_TEnd - R.m_T, R.m_RootFrom); if (R.m_Phase == ride_now::UP) At.m_Sits.m_pStood = &R.m_Stood; const auto& Q = At.m_Q; const auto& Root = At.m_Root;
+                if (!bSits) { const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float h = -0.5f * std::atan2(F.m_X, F.m_Z); const float Left = R.m_Phase == ride_now::UP ? R.m_Clock.Left() : 0.0f; R.m_PathNow = R.m_Path.Kept(xmath::fquat(0, std::sin(h), 0, std::cos(h)) * (R.m_SeatAt - Sp.m_At + R.m_RootFrom * Left) * (1 / Sr)); if (Left > 0) R.m_PathNow.m_Own = Left; }
+                auto At = bSits ? RiderPlace(Sp, B, *pRig, Sr) : RiderPlace(Sp, B, *pRig, Sr, R.m_PathNow, R.m_Phase == ride_now::UP ? R.m_Clock.m_T : R.m_Path.m_TEnd - R.m_T, R.m_RootFrom * (1 - (R.m_Phase == ride_now::UP ? R.m_Clock.Left() : 0.0f))); if (R.m_Phase == ride_now::UP) { At.m_Sits.m_pStood = &R.m_Stood; At.m_Sits.m_Left = R.m_Clock.Left(); } const auto& Q = At.m_Q; const auto& Root = At.m_Root;
                 // (in the mount's rhythm: it rises to a trot)
                 if (const float High = B.m_High * At.m_Sits.m_Scale * Sr; bSits && RiderRises() && B.m_Front[0] >= 0 && High > 0 && R.m_bSet && R.m_Dt > 0)
                 {
@@ -334,6 +359,7 @@ namespace xlionrender
                     R.m_Way = Way;
                 }
                 if (bSits && RiderCalm()) { At.m_Sits.m_Calm = R.m_Calm.Tick(At.m_Sits.m_Tilt * xmath::fvec3(0, 1, 0), R.m_Dt); At.m_Sits.m_bCalm = true; }
+                if (MountGives()) Weighs(R, J.m_Entity, St.m_Mount, Sp, Root + xmath::fvec3(0, pRig->m_High * Sr, 0), pRig->m_High * Sr, Mi->second);
                 m_Poser.m_Sh.m_Sits[J.m_Entity] = At.m_Sits; J.m_L2W.setupSRT(xmath::fvec3(Sr, Sr, Sr), Q, Root); R.m_Now = Root; R.m_bSet = true;
                 // (everybody else who asks where it is drawn finds it there: its Transform's turn, and how far it is off its capsule)
                 const auto Up = J.m_Parent ? DrawnOf(J.m_Parent).m_Rotation : xmath::fquat::fromIdentity(); (void)findEntity(xecs::component::entity{ J.m_Entity }, [&](xlioncore::transform& T, animation& A, const xecs::component::parent* pPar, xlioncore::render_transform* pR) noexcept
@@ -378,9 +404,15 @@ namespace xlionrender
             if (Si == m_Seats.end() || !Si->second.m_pBack) return End("the seat is gone");
             if (R.m_Phase != ride_now::SITS)
             {   // (on its way up or down: the mount stands)
+                if (R.m_Phase == ride_now::UP && R.m_bPath)
+                {   // (a blow on the mount, or the rider thinks better of it: back down, unless they are nearly up)
+                    const auto Yi = m_Poser.m_Sh.m_Yield.find(Si->second.m_Mount); const bool bHit = Yi != m_Poser.m_Sh.m_Yield.end() && (!Yi->second.m_Hold.empty() || !Yi->second.m_Down.empty()); if (!R.m_Clock.m_bBack && (bHit || Ask == "GetOff")) if (!R.m_Clock.Back(R.m_Path)) R.m_bOffNext |= Ask == "GetOff"; else Say(bHit ? "lets go of it: it was hit" : "gets down again");
+                    R.m_Clock.Tick(Dt, R.m_Path.m_TEnd); R.m_T = R.m_Clock.m_T; if (R.m_Clock.Gone()) { R.m_T = 0; R.m_Phase = ride_now::OFF; R.m_Down = R.m_Now; return true; }
+                }
                 Halt(Si->second.m_Mount); if (R.m_bPath && R.m_T >= R.m_Path.m_TEnd) { R.m_T = 0; if (R.m_Phase == ride_now::UP) { R.m_Phase = ride_now::SITS; Say("sits on it"); } else { R.m_Phase = ride_now::OFF; R.m_Down = R.m_Now; } }
                 if (R.m_bSet) { const auto V = (R.m_Now - R.m_Was) * (1 / Dt); R.m_V = R.m_V + (V - R.m_V) * (1 - std::exp(-Dt / 0.05f)); R.m_Was = R.m_Now; } pLoco->m_GuideAt = R.m_Now - R.m_From; pLoco->m_GuideVel = R.m_V; return true;
             }
+            if (R.m_bOffNext) { R.m_bOffNext = false; Ask = "GetOff"; }      // (asked when they were nearly up)
             // (the rider's stick is the mount's: its way, and its walk and run for the rider's. No stick: the mount stops once, and is its own again)
             if (const float Asked = std::hypot(pLoco->m_Move.m_X, pLoco->m_Move.m_Z); Asked > 0.05f || R.m_bLeads)
             {
@@ -478,6 +510,7 @@ namespace xlionrender
                         { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), O, D, true); At = H.m_Point; N = H.m_Normal; return H.m_bHit && Fixed(H.m_Entity); });
                 }
                 Po.ShowGive(J.m_Entity, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
+                Po.ShowLoad(J.m_Entity, P, L2W);
                 Fr.m_Apart = J.m_Dt; Fr.m_Wait = 0; Fr.m_Steps = 0; if (bBetween) { Fr.m_Cur = P.m_Worlds; DrawBetween(Fr, P.m_Worlds); } else Fr.m_Cur.clear();
             };
             PoseMany(PoseOne); if (!m_RiderJobs.empty()) { SeatRiders(Interpolate); m_Jobs.swap(m_RiderJobs); PoseMany(PoseOne); m_RiderJobs.clear(); }      // (who rides, after who carries)
@@ -5179,7 +5212,11 @@ namespace xlionrender
                     {
                         xmath::fmat4 L2W; if (pAnim && !Hidden(E.m_Value) && L2WOf(Lo, pPar, pR, L2W)) All.push_back({ E.m_Value, CharacterName(E, pPar), &C, pAnim, L2W, LooseBody(pRd), pPar ? pPar->m_Value.m_Value : 0 });
                     });
-                    for (const auto& O : Sat) R.SeeSeat(O.m_Id, *O.m_pS, O.m_At, O.m_Mount, O.m_pSkin, O.m_Worlds, O.m_L2W, All);
+                    for (const auto& O : Sat) R.SeeSeat(O.m_Id, *O.m_pS, O.m_At, O.m_Mount, O.m_pSkin, O.m_Worlds, O.m_L2W, All, [&](const xmath::fvec3& P, float Sc, std::uint64_t Who, std::uint64_t WhoUp) noexcept
+                    {   // (as animation_system::RoomAt: only what does not move is in the way)
+                        std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), P, xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, 0.3f * Sc), In, 8, true));
+                        for (int i = 0; i < n; ++i) if (const auto E = xecs::component::entity{ In[i] }; In[i] && In[i] != O.m_Mount && In[i] != Who && In[i] != WhoUp && !hasComponents<xlioncore::physics::physics_dynamics>(E) && !hasComponents<xlioncore::physics::character_controller>(E)) return false; return true;
+                    });
                     for (const auto& O : Seen) R.SeeHandle(O.m_Id, O.m_Thing, *O.m_pH, HandlePlace(*O.m_pH, O.m_T.m_Position, O.m_T.m_Rotation), O.m_T.m_Rotation, All, [&](const xmath::fvec3& P, float Up, float Down) noexcept
                     {   // (while it plays there are bodies to ask; else the colliders they will be made from)
                         const xmath::fvec3 From(P.m_X, P.m_Y + Up, P.m_Z), Way(0, -(Up + Down), 0); auto Hit = xlioncore::physics::CastRayColliders(getGameMgr(), From, Way); if (!Hit.m_bHit) Hit = xlioncore::physics::CastRayClosest(getGameMgr(), From, Way, true); return Hit.m_bHit ? Hit.m_Point.m_Y : P.m_Y;
