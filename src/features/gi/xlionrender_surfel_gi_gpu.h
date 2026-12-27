@@ -1186,7 +1186,8 @@ namespace xlionrender::gi
                     }
                 }))
                 {
-                    auto Pr = Push; Pr.m_Bounces = -8; Pr.m_First = int(Base); Pr.m_Count = int(m_Movers.size() * 12 * probe_rays_v); { static const bool s_bUnlit = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '4'; }(); static const bool s_bNoCast = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '5'; }(); Pr.m_Epoch = int(probe_rays_v) | (s_bUnlit ? 0x10000 : 0) | (s_bNoCast ? 0x20000 : 0); }      // (XLION_MOVER_PROBES=4, C52 narrowing: the probes' hits unlit)
+                    auto Pr = Push; Pr.m_Bounces = -8; Pr.m_First = int(Base); Pr.m_Count = int(m_Movers.size() * 12 * probe_rays_v); { static const bool s_bUnlit = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '4'; }(); static const bool s_bNoCast = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '5'; }(); Pr.m_Epoch = int(probe_rays_v) | (s_bUnlit ? 0x10000 : 0) | (s_bNoCast ? 0x20000 : 0); static const bool s_bPull = [] { const char* p = xlionrender::Env("XLION_MOVER_PULL"); return p && p[0] == '1'; }(); if (s_bPull) Pr.m_Epoch |= 0x40000; }      // (XLION_MOVER_PULL=1: a probe stays on its character's side of walls and floors)
+                         // (XLION_MOVER_PROBES=4, C52 narrowing: the probes' hits unlit)
                     Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a ray)
                     Pr.m_Bounces = -9; Pr.m_Count = int(m_Movers.size() * 12);
                     Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a probe: the sum, the mean)

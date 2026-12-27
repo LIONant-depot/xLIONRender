@@ -651,18 +651,25 @@ void VoxMain()
         const uint i = gl_GlobalInvocationID.x, q = Push.m_Bounces == -8 ? i / uint(K) : i, m = q / 12u, p = q % 12u, Base = uint(Push.m_First);
         const vec4 H0 = Mover[Base], A = Mover[Base + 1u + 2u * m], B = Mover[Base + 2u + 2u * m];
         if (float(m) >= H0.x || A.w <= 0.0) return;      // (a block nobody holds this frame)
+        // (XLION_MOVER_PULL: a corner of the lattice may be in a wall or under the floor, and in a dark hollow there it sees front faces only: valid and black, half a character with it.
+        // So each probe is pulled in along the line from the lattice's middle, the body, to what the line hits: how far of the way it is, plus one, is kept in its V.y)
+        const bool bPull = (Push.m_Epoch & 0x40000) != 0;
+        const vec3 Mid = A.xyz + vec3(0.5 * A.w, B.x, 0.5 * A.w), Out = A.xyz + vec3(float(p & 1u) * A.w, float((p >> 1u) % 3u) * B.x, float(p / 6u) * A.w) - Mid;
         const uint Scratch = vox_probe_base_v + 4u * 12u * vox_movers_v + 4u * (q * uint(K));
         if (Push.m_Bounces == -8)
         {
             const uint k = i % uint(K);
-            const vec3 Pp = A.xyz + vec3(float(p & 1u) * A.w, float((p >> 1u) % 3u) * B.x, float(p / 6u) * A.w);
-            const float u = (float(k) + Rnd()) / float(K), v = Rnd(), z = 1.0 - 2.0 * u, r = sqrt(max(0.0, 1.0 - z * z)), Phi = 6.2831853 * v;
-            const vec3 D = vec3(r * cos(Phi), z, r * sin(Phi));
+            const uint e = Scratch + 4u * k;
+            const bool bWay = bPull && k == 0u;      // (its first ray: the way out)
+            const float Kl = float(bPull ? K - 1 : K), kl = float(bPull && k > 0u ? k - 1u : k), Far = length(Out);      // (the rays for the light)
+            const vec3 Pp = bWay ? Mid : bPull ? Mid + Out * clamp(GIRefAccum[vox_probe_base_v + 4u * q + 3u].y - 1.0, 0.0, 1.0) : Mid + Out;
+            const float u = (kl + Rnd()) / Kl, v = Rnd(), z = 1.0 - 2.0 * u, r = sqrt(max(0.0, 1.0 - z * z)), Phi = 6.2831853 * v;
+            const vec3 D = bWay ? Out / Far : vec3(r * cos(Phi), z, r * sin(Phi));
             gi_hit H; H.m_Inst = -1;
-            if ((Push.m_Epoch & 0x20000) == 0) H = GICast(Pp, D, 1e30);      // (bit 17, C52 narrowing: no cast - the sky every ray)
+            if ((Push.m_Epoch & 0x20000) == 0) H = GICast(Pp, D, bWay ? Far : 1e30);      // (bit 17, C52 narrowing: no cast - the sky every ray)
             vec3 Lr = vec3(0.0);
             float Back = 0.0;
-            if (H.m_Inst < 0) Lr = SkyAt(D);
+            if (H.m_Inst < 0) Lr = bWay ? vec3(0.0) : SkyAt(D);
             else
             {
                 const uint HR = InstRec(H.m_Inst), HM = MeshOf(HR);
@@ -670,7 +677,7 @@ void VoxMain()
                 const float B0 = 1.0 - H.m_U - H.m_V;
                 const vec3 Nh = NormalToWorld(HR, MNrm(HM, HT.x) * B0 + MNrm(HM, HT.y) * H.m_U + MNrm(HM, HT.z) * H.m_V);
                 if (dot(Nh, D) > 0.0) Back = 1.0;      // (inside something: no light from there, and a vote against the probe)
-                else if ((Push.m_Epoch & 0x10000) != 0) Lr = vec3(0.0);
+                else if (bWay || (Push.m_Epoch & 0x10000) != 0) Lr = vec3(0.0);
                 else
                 {
                     vec3 Albedo, Emission;
@@ -683,9 +690,14 @@ void VoxMain()
                 }
             }
             if (any(isnan(Lr)) || any(greaterThan(Lr, vec3(1e5)))) Lr = vec3(0.0);
+            if (bWay)      // (less 10 cm; met from behind, the body's middle is itself in a thing - a big plant's pot: the corner as it is, by the back faces' rule)
+            {
+                GIRefAccum[e] = vec4(0.0); GIRefAccum[e + 1u] = vec4(0.0); GIRefAccum[e + 2u] = vec4(0.0);
+                GIRefAccum[e + 3u] = vec4(0.0, H.m_Inst < 0 || Back > 0.0 ? 1.0 : max(H.m_T - 0.1, 0.0) / Far, Back, 0.0);
+                return;
+            }
             vec4 R = vec4(0.0), G = vec4(0.0), Bl = vec4(0.0);
-            ShAddSample(R, G, Bl, Lr, D, float(K));
-            const uint e = Scratch + 4u * k;
+            ShAddSample(R, G, Bl, Lr, D, Kl);
             GIRefAccum[e] = R; GIRefAccum[e + 1u] = G; GIRefAccum[e + 2u] = Bl; GIRefAccum[e + 3u] = vec4(Back, 0.0, 0.0, 0.0);
             return;
         }
@@ -700,13 +712,14 @@ void VoxMain()
         // (2026-11-13: by the back-face share's own running mean (V.w), not this frame's 8 rays - 2 or 3 back hits of 8 by chance flipped a probe near the ground
         // invalid and back every few frames, its weight came and went in the trilinear read: the characters flickered on 18 % of their pixels)
         const float BackNow = nBack / float(K), Bf = bReset ? BackNow : mix(V.w, BackNow, a);
-        const float Valid = Bf > 0.25 ? 0.0 : (bReset ? 1.0 : min(V.x + H0.z, 1.0));
+        const float Valid = bPull && GIRefAccum[Scratch + 3u].z <= 0.0 ? 1.0 : Bf > 0.25 ? 0.0 : (bReset ? 1.0 : min(V.x + H0.z, 1.0));
         GIRefAccum[e]      = mix(GIRefAccum[e], R, a);
         GIRefAccum[e + 1u] = mix(GIRefAccum[e + 1u], G, a);
         GIRefAccum[e + 2u] = mix(GIRefAccum[e + 2u], Bl, a);
         // (z: seconds since it was last valid - the read's bounded history, v3.1 #1: an invalid probe's last estimate bridges at most 0.5 s; after a reset none)
         const float Since = Valid > 0.0 ? 0.0 : (bReset ? 1e3 : V.z + 0.5 * H0.z);
-        GIRefAccum[e + 3u] = vec4(Valid, min(V.y + 1.0, 65000.0), min(Since, 1e3), Bf);
+        const float Way = GIRefAccum[Scratch + 3u].y;      // (nearer at once, farther at its light's pace)
+        GIRefAccum[e + 3u] = vec4(Valid, bPull ? 1.0 + (bReset ? Way : min(Way, mix(V.y - 1.0, Way, a))) : min(V.y + 1.0, 65000.0), min(Since, 1e3), Bf);
         return;
     }
     g_VoxEye = Hd.xyz;
