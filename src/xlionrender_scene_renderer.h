@@ -594,6 +594,27 @@ namespace xlionrender
             const auto& Skin = *(*It)->m_pSkin; auto* pGe = GeomOf(Skin); m_PoseWorlds = U.m_Worlds; xmath::fmat4 L2W; L2W.setupSRT(xmath::fvec3(U.m_Scale), U.m_bHangs ? U.m_Turn : xanimation::details::AxisAngle(xmath::fvec3(0, 1, 0), U.m_Yaw), U.m_bHangs ? U.m_Body : U.m_At); const xmath::fvec3 C = U.Reaches() ? xmath::fvec3(0.42f, 0.78f, 0.50f) : xmath::fvec3(0.86f, 0.38f, 0.32f);
             DrawSkin(Skin, *pGe, *SkelOf(*pGe), L2W, Id ^ (0x5EEull << 52), Id, &C);
         }
+        // Who can ride a seat, and one of them on it (asked by the editor: seat::m_bSee), with what the game itself uses (xlionrender_ride.h). Worlds, L2W: its mount as it was just drawn; empty: it has none
+        ride_measures m_RideMeasures;
+        void SeeSeat(std::uint64_t Id, const seat& X, const xmath::fvec3& Where, std::uint64_t Mount, const skinned_mesh* pMount, std::span<const xmath::fmat4> Worlds, const xmath::fmat4& L2W, const std::vector<onlooker>& All) noexcept
+        {
+            using namespace xlioncore::resources; X.m_bSee = false; if (!X.m_pSeen) X.m_pSeen = std::make_shared<seat::seen>(); auto& Out = *X.m_pSeen; Out.m_P = Where; Out.m_bBack = false; Out.m_Joints.clear(); const auto Who = Out.m_iShown >= 0 && Out.m_iShown < int(Out.m_Riders.size()) ? Out.m_Riders[std::size_t(Out.m_iShown)].m_Who : 0; Out.m_Riders.clear(); Out.m_iShown = 0;
+            const auto GeomOf = [](const skinned_mesh& S) { return S.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, S.m_Geom.m_Instance.m_Value)); };
+            const auto SkelOf = [](const xgeom_skin::xgpu::geom& Ge) { return static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, Ge.getSkeletonRef().m_Instance.m_Value)); };
+            auto* pG = pMount ? GeomOf(*pMount) : nullptr; auto* pSk = pG ? SkelOf(*pG) : nullptr; if (!pSk || Worlds.size() != pSk->getBones().size()) return; const auto* pB = m_RideMeasures.Back(Id, X, *pG, *pSk, SkeletonOf(*pSk)); if (!pB) return;
+            const auto P = SeatPlace(*pB, X.m_Offset, X.m_Turn, Worlds, L2W); Out.m_bBack = true; Out.m_P = P.m_At; Out.m_Q = P.m_Tilt; Out.m_Scale = P.m_Scale;
+            const onlooker* pShown = nullptr; for (const auto& O : All)
+            {
+                if (O.m_Id == Mount) continue; auto* pR = GeomOf(*O.m_pSkin); auto* pRs = pR ? SkelOf(*pR) : nullptr; if (!pRs || pRs->getBones().empty() || !m_RideMeasures.Rider(*pR, *pRs, SkeletonOf(*pRs))) continue;
+                if (O.m_Id == Who) Out.m_iShown = int(Out.m_Riders.size()); if (!pShown || O.m_Id == Who) pShown = &O; Out.m_Riders.push_back({ O.m_Id, O.m_Name });
+            }
+            if (!pShown || X.m_By) return;      // (somebody really sits there)
+            auto& Ge = *GeomOf(*pShown->m_pSkin); const auto& Skel = *SkelOf(Ge); const auto& S = SkeletonOf(Skel); const float Sc = std::max(1e-6f, pShown->m_L2W.ExtractScale().m_X); const auto* pRig = m_RideMeasures.Rider(Ge, Skel, S); const auto At = RiderPlace(P, *pB, *pRig, Sc);
+            const std::uint64_t Pg = pShown->m_pAnim->m_Package.empty() ? Ge.getAnimationRef().m_Instance.m_Value : pShown->m_pAnim->m_Package.m_Instance.m_Value; const auto* pPkg = Pg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pg)) : nullptr;
+            xanimation::pose Pose; if (!pPkg || pPkg->getClips().empty() || int(pPkg->getBoneNameHashes().size()) != S.view().count() || !xanimation::SampleClip(S, *pPkg, std::max(0, xanimation::StandClip(S, *pPkg)), 0, false, Pose, m_AnimScratch)) Pose = S.m_Rest;
+            (void)xanimation::SitOn(S.view(), *pRig, Pose, At.m_Sits.m_Seat, At.m_Sits.m_Tilt, *pB, At.m_Sits.m_Scale); m_PoseWorlds.resize(std::size_t(S.view().count())); xanimation::ComputeBoneWorlds(S.view(), Pose, m_PoseWorlds);
+            xmath::fmat4 M; M.setupSRT(xmath::fvec3(Sc, Sc, Sc), At.m_Q, At.m_Root); for (const auto& W : m_PoseWorlds) Out.m_Joints.push_back(M * W.ExtractPosition()); const xmath::fvec3 C(0.42f, 0.78f, 0.50f); DrawSkin(*pShown->m_pSkin, Ge, Skel, M, Id ^ (0x5EA7ull << 48), Id, &C);
+        }
         struct stands_as { const void* m_pClips = nullptr; xanimation::pose m_Stand; xanimation::mouth_habit m_Habit; }; std::map<std::pair<const void*, const void*>, stands_as> m_StandsAs;
 
         void AddSkinnedMesh(const skinned_mesh& Skin, const animation* pAnim, const xmath::fmat4& L2W, std::uint64_t Entity, const xlioncore::physics::ragdoll* pRagdoll = nullptr, float Alpha = 1.0f) noexcept

@@ -6,6 +6,7 @@
 // one per world and poses every animated character once per update (its game time); the scene renderer is one too, for what the system
 // did not pose (no update ran, a preview). Moved verbatim from xlionrender_scene_renderer.h; only the clock is new (m_GameDt).
 #include "dependencies/xAnimation/source/xanimation.h"
+#include "dependencies/xLIONRender/src/xlionrender_ride.h"
 #include "dependencies/xAnimation/source/blend/xanimation_overlay.h"
 #include "dependencies/xAnimation/source/motion/xanimation_aim_space.h"
 #include "dependencies/xAnimation/source/motion/xanimation_springs.h"
@@ -366,9 +367,13 @@ namespace xlionrender
             // KU3 step 1 (areas/animation/plans/fixup_stack_as_data.md): the fix-ups run from an ordered stack - the built-in one is exactly the order
             // they always ran in (equivalence first); a recipe resource will give another order and several instances (step 2)
             const bool bDown = RestWhileDown(Entity);
+            // (it sits on another's back: that has its hips and legs; what steps, finds the ground or holds feet has nothing to do, and remembers nothing for when it stands again)
+            const auto Si = m_Sh.m_Sits.find(Entity); const bool bSits = !bDown && Si != m_Sh.m_Sits.end() && Si->second.m_pBack && Si->second.m_pRig;
+            if (bSits) { const auto& X = Si->second; (void)xanimation::SitOn(S.view(), *X.m_pRig, m_AnimPose, X.m_Seat, X.m_Tilt, *X.m_pBack, X.m_Scale); auto& Tr = m_Tracks[Entity]; Tr.m_GroundHips = {}; Tr.m_GroundLack = {}; Tr.m_GroundDid = {}; Tr.m_Lock = {}; Tr.m_LegWas.clear(); Tr.m_LegClipWas.clear(); Tr.m_LegFade = 0; Tr.m_Give = {}; Tr.m_Lean = {}; Tr.m_bLeanPos = false; }
             for (const fixup F : m_Stack.empty() ? std::span<const fixup>(builtin_stack_v) : std::span<const fixup>(m_Stack))
             {
                 if (bDown && (F == fixup::LEAN || F == fixup::AIM || F == fixup::STABILIZE || F == fixup::TRAIL || F == fixup::SPRINGS)) continue;
+                if (bSits && (F == fixup::WARP || F == fixup::GROUND || F == fixup::FOOT_LOCK || F == fixup::LEAN)) continue;
                 switch (F)
                 {
                 case fixup::OVERLAY:
@@ -1300,6 +1305,7 @@ namespace xlionrender
             std::unordered_map<const xanim_package::anim_package*, std::pair<const void*, int>> m_StandClip;
             std::unordered_map<std::uint64_t, posed> m_Posed; std::unordered_map<std::uint64_t, yielding> m_Yield; std::unordered_map<std::uint64_t, anim_track> m_Tracks;
             std::unordered_map<std::uint64_t, reach_ask> m_Reaches, m_Holds, m_TailReaches, m_TailHolds; std::uint32_t m_Update = 0;
+            std::unordered_map<std::uint64_t, sitting> m_Sits;      // (who sits on another's back: animation_system::SeatRiders, between the poses of those who carry and those who ride)
         };
         // What posing this character would add to the shared part, added now (one thread)
         void Prepare(const xskeleton::skeleton& Skel, const xanim_package::anim_package* pPkg, bool bClip, const animation& A, std::uint64_t Entity)

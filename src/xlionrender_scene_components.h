@@ -21,6 +21,7 @@
 #include "xlionrender_animation_component.h"   // the Animation component (its own header: a tool that reads it needs none of the others - their reflection reads the resources of the core it is compiled against)
 #include "dependencies/xLIONRender/src/xlionrender_expression_component.h"
 #include "dependencies/xLIONRender/src/xlionrender_handle_component.h"
+#include "dependencies/xLIONRender/src/xlionrender_seat_component.h"
 #include "plugins/xmaterial.plugin/source/xmaterial_xgpu_rsc_loader.h"
 #include "plugins/xmaterial_instance.plugin/source/xmaterial_instance_xgpu_rsc_loader.h"
 #include "plugins/xmaterial.plugin/source/xmaterial_runtime.h"
@@ -1011,6 +1012,7 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(ragdoll,     "Rendering", 62)
     XSCRIPT_REGISTER_COMPONENT(socket,      "Rendering", 63)
     XSCRIPT_REGISTER_COMPONENT(handle,      "Rendering", 64)
+    XSCRIPT_REGISTER_COMPONENT(seat,        "Rendering", 65)
     XSCRIPT_REGISTER_COMPONENT(expression,  "Rendering", 57)      // (above the Skinned Mesh and the long Animation: the mood is what is set most often)
     XSCRIPT_REGISTER_COMPONENT(reflection_probe_component, "Rendering", 60)
     XSCRIPT_REGISTER_COMPONENT(mesh_material, "Deprecated", 57)     // (old files: the editor moves it into the Mesh, UpgradeOldMaterials; not offered to add)

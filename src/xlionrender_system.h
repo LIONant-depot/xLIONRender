@@ -225,6 +225,80 @@ namespace xlionrender
             }
             m_Jobs.clear(); m_Poser.m_GameDt = GameDt; m_Poser.m_GameSteps = GameSteps;
         }
+        // RIDING: a character sits on another one's back (a Seat). Asked by Locomotion.Action "Ride" (the nearest seat), "Ride Name" and "GetOff", by a player, a script or the console alike. Those who carry are posed first,
+        // then each rider is put where the seat is in that very picture and is posed there: never a picture late. Its capsule is guided along and touches nothing. (Stage 1: up and down are at once)
+        struct seat_seen { std::string m_Name; std::uint64_t m_Mount = 0; const xanimation::back_shape* m_pBack = nullptr; xmath::fvec3 m_Offset{ 0, 0, 0 }; float m_Turn = 0; std::uint64_t m_By = 0; };
+        struct ride_now { std::uint64_t m_Seat = 0; enum : std::uint8_t { SITS, OFF } m_Phase = SITS; float m_T = 0; bool m_bSet = false, m_bSeen = true; xmath::fvec3 m_From{ 0, 0, 0 }, m_Now{ 0, 0, 0 }, m_Was{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_Down{ 0, 0, 0 }; };
+        std::unordered_map<std::uint64_t, seat_seen> m_Seats; std::unordered_map<std::uint64_t, ride_now> m_Rides; std::unordered_map<std::uint64_t, std::string> m_RideAsk;
+        std::unordered_map<std::uint64_t, xmath::fmat4> m_MountAt; std::vector<pose_job> m_RiderJobs;      // (where those who carry are drawn; those who ride, this picture)
+        ride_measures m_Measures;
+        struct skin_of { xgeom_skin::xgpu::geom* m_pGeom = nullptr; xskeleton::skeleton* m_pSkel = nullptr; };
+        skin_of SkinOf(std::uint64_t E) noexcept
+        {
+            using namespace xlioncore::resources; skin_of O; (void)findEntity(xecs::component::entity{ E }, [&](const skinned_mesh& Skin) noexcept
+            {
+                O.m_pGeom = Skin.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, Skin.m_Geom.m_Instance.m_Value)); if (O.m_pGeom) O.m_pSkel = static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, O.m_pGeom->getSkeletonRef().m_Instance.m_Value));
+            }); return O;
+        }
+        const xanimation::rider_rig* RiderRigOf(std::uint64_t E) noexcept
+        {
+            const auto K = SkinOf(E); return K.m_pSkel && !K.m_pSkel->getBones().empty() ? m_Measures.Rider(*K.m_pGeom, *K.m_pSkel, m_Poser.SkeletonOf(*K.m_pSkel)) : nullptr;
+        }
+        void SeeSeats(void) noexcept
+        {
+            m_Seats.clear(); m_MountAt.clear(); m_Poser.m_Sh.m_Sits.clear(); struct found { std::uint64_t m_E, m_Up; seat m_S; }; std::vector<found> All; xecs::query::instance Q; Q.m_Must.AddFromComponents<seat>();
+            Foreach(Search(Q), [&](const xecs::component::entity& Ent, const seat& S, const xecs::component::parent* pParent) noexcept { All.push_back({ Ent.m_Value, pParent ? pParent->m_Value.m_Value : 0, S }); });
+            for (const auto& F : All)
+            {
+                auto& O = m_Seats[F.m_E]; O.m_Name = F.m_S.m_Name; O.m_Offset = F.m_S.m_Offset; O.m_Turn = F.m_S.m_Turn; O.m_By = F.m_S.m_By;
+                O.m_Mount = hasComponents<animation>(xecs::component::entity{ F.m_E }) ? F.m_E : Alive(F.m_Up) && hasComponents<animation>(xecs::component::entity{ F.m_Up }) ? F.m_Up : 0; if (!O.m_Mount) continue;
+                if (const auto K = SkinOf(O.m_Mount); K.m_pSkel && !K.m_pSkel->getBones().empty()) O.m_pBack = m_Measures.Back(F.m_E, F.m_S, *K.m_pGeom, *K.m_pSkel, m_Poser.SkeletonOf(*K.m_pSkel));
+            }
+            if (!m_Rides.empty()) for (auto It = m_Rides.begin(); It != m_Rides.end();) if (Alive(It->first)) { if (const auto Si = m_Seats.find(It->second.m_Seat); Si != m_Seats.end()) m_MountAt[Si->second.m_Mount]; ++It; } else { Leaves(It->second.m_Seat, It->first); It = m_Rides.erase(It); }
+        }
+        void Leaves(std::uint64_t Seat, std::uint64_t Who) noexcept { if (Alive(Seat)) (void)findEntity(xecs::component::entity{ Seat }, [&](seat& S) noexcept { if (S.m_By == Who) S.m_By = 0; }); }
+        // The riders, once those who carry them are posed: each where its seat is now
+        void SeatRiders(float Interpolate) noexcept
+        {
+            for (auto& J : m_RiderJobs)
+            {
+                const auto Ri = m_Rides.find(J.m_Entity); if (Ri == m_Rides.end() || Ri->second.m_Phase != ride_now::SITS) continue; auto& R = Ri->second; const auto Si = m_Seats.find(R.m_Seat); if (Si == m_Seats.end() || !Si->second.m_pBack) continue;
+                const auto& St = Si->second; const auto Mi = m_MountAt.find(St.m_Mount); const auto* pM = m_Poser.Posed(St.m_Mount); const auto& B = *St.m_pBack; const auto* pRig = RiderRigOf(J.m_Entity); if (!pRig || !pM || Mi == m_MountAt.end() || B.m_Bone >= int(pM->m_Worlds.size())) continue;
+                const float Sr = std::max(1e-6f, J.m_Scale); const auto At = RiderPlace(SeatPlace(B, St.m_Offset, St.m_Turn, pM->m_Worlds, Mi->second), B, *pRig, Sr); const auto& Q = At.m_Q; const auto& Root = At.m_Root;
+                m_Poser.m_Sh.m_Sits[J.m_Entity] = At.m_Sits; J.m_L2W.setupSRT(xmath::fvec3(Sr, Sr, Sr), Q, Root); R.m_Now = Root; R.m_bSet = true;
+                // (everybody else who asks where it is drawn finds it there: its Transform's turn, and how far it is off its capsule)
+                const auto Up = J.m_Parent ? DrawnOf(J.m_Parent).m_Rotation : xmath::fquat::fromIdentity(); (void)findEntity(xecs::component::entity{ J.m_Entity }, [&](xlioncore::transform& T, animation& A, const xecs::component::parent* pPar, xlioncore::render_transform* pR) noexcept
+                    { T.m_Rotation = (Up.ConjugateCopy() * Q).NormalizeCopy(); if (pR) pR->m_PrevRotation = T.m_Rotation; A.m_RootOff = Root - xlioncore::WorldOf(T, pPar, pR, Interpolate).m_Position; A.m_bRootOff = true; });
+            }
+        }
+        // Once a frame, before what a character does by itself: true, it rides (and does nothing else)
+        bool Ride(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& Capsule, xlioncore::locomotion* pLoco, float Dt) noexcept
+        {
+            const auto Id = Ent.m_Value; const auto Say = [&](const char* What) { std::printf("[AnimRide] entity 0x%llX: %s%c", (unsigned long long)Id, What, 10); std::fflush(stdout); };
+            std::string Ask; if (const auto Ai = m_RideAsk.find(Id); Ai != m_RideAsk.end()) { Ask = std::move(Ai->second); m_RideAsk.erase(Ai); }
+            auto It = m_Rides.find(Id); if (It == m_Rides.end() && Ask.empty()) return false; if (!pLoco) return false;
+            if (It == m_Rides.end())
+            {
+                if (Ask == "GetOff") { Say("sits on nobody"); return false; } if (A.m_bDown || A.m_bTrav || A.m_bPair) { Say("cannot ride now: its body has something else to do"); return false; } if (!A.m_bFollowParent || A.m_RootLag <= 0) { Say("cannot ride: its Animation needs FollowParent and RootLag"); return false; } if (!RiderRigOf(Id)) return false;
+                const std::string Name = Ask.size() > 5 ? Ask.substr(5) : std::string{}; std::uint64_t Best = 0; float Near = Name.empty() ? 4.0f : 1e9f; bool bTaken = false;
+                for (const auto& [E, S] : m_Seats)
+                {
+                    if (!S.m_pBack || S.m_Mount == Id || (!Name.empty() && S.m_Name != Name)) continue; if (S.m_By || m_Rides.contains(S.m_Mount)) { bTaken = true; continue; }      // (nor on one who rides itself: who carries is posed before who is carried)
+                    if (const float d = (DrawnOf(S.m_Mount).m_Position - Capsule).Length(); d < Near) { Near = d; Best = E; }
+                }
+                if (!Best) { Say(bTaken ? "the seat is taken" : Name.empty() ? "there is no seat within 4 m" : "there is no seat of that name"); return false; }
+                auto& R = m_Rides[Id]; R.m_Seat = Best; R.m_From = R.m_Now = R.m_Was = Capsule; (void)findEntity(xecs::component::entity{ Best }, [&](seat& S) noexcept { S.m_By = Id; }); pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); pLoco->m_DriveT = 0; Say("sits down on it"); return true;
+            }
+            auto& R = It->second; const auto End = [&](const char* Why) { Say(Why); Leaves(R.m_Seat, Id); pLoco->m_bGuide = false; m_Rides.erase(Id); return false; }; const auto Si = m_Seats.find(R.m_Seat);
+            if (A.m_bDown) return End("falls off"); if (Dt <= 0) return true; pLoco->m_bGuide = true; pLoco->m_DriveT = 0; R.m_T += Dt;
+            if (R.m_Phase == ride_now::OFF) { if (R.m_T > 0.25f) return End("stands beside it"); R.m_Now = R.m_Down; pLoco->m_GuideAt = R.m_Down - R.m_From; pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); return true; }
+            if (Si == m_Seats.end() || !Si->second.m_pBack) return End("the seat is gone");
+            if (Ask == "GetOff")
+            {   // (to the animal's left, half its width and a step away from its middle, on the ground it stands on)
+                const auto W = DrawnOf(Si->second.m_Mount); const float Sm = W.m_Scale.m_X; auto Left = W.m_Rotation * xmath::fvec3(1, 0, 0); Left.m_Y = 0; R.m_Phase = ride_now::OFF; R.m_T = 0; R.m_Down = xmath::fvec3(R.m_Now.m_X, W.m_Position.m_Y, R.m_Now.m_Z) + Left.NormalizeSafeCopy() * (Si->second.m_pBack->WidestTo(1e3f) * Sm + 0.5f); return true;
+            }
+            if (!Ask.empty()) Say("rides already"); if (R.m_bSet) { const auto V = (R.m_Now - R.m_Was) * (1 / Dt); R.m_V = R.m_T > 3 * Dt ? R.m_V + (V - R.m_V) * (1 - std::exp(-Dt / 0.05f)) : xmath::fvec3(0, 0, 0); R.m_Was = R.m_Now; } pLoco->m_GuideAt = R.m_Now - R.m_From; pLoco->m_GuideVel = R.m_V; return true;
+        }
         void OnPreUpdate(void) noexcept { m_Searches = 0; if (CostOn()) { auto& C = m_Cost; const auto Now = cost::clock::now(); if (C.m_Pre != cost::clock::time_point{}) C.m_Frame.push_back(cost::Ms(C.m_Pre, Now)); C.m_Pre = Now; } }
         void OnPostUpdate(void) noexcept
         {
@@ -256,6 +330,7 @@ namespace xlionrender
             if (pGame->m_Time.m_DeltaTime > 0) for (auto It = m_Uses.begin(); It != m_Uses.end();) if (It->second.m_bSeen) { It->second.m_bSeen = false; ++It; } else { m_Poser.m_Reaches.erase(It->first); m_Poser.m_TailReaches.erase(It->first); m_Hangs.erase(It->first); It = m_Uses.erase(It); }
             for (auto It = m_Handled.begin(); It != m_Handled.end();) if (Clock() < It->second.second) ++It; else { xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_Handled.erase(It); }
             for (auto* pAsks : { &m_Poser.m_Reaches, &m_Poser.m_TailReaches }) for (auto& [Id, R] : *pAsks) if (const auto It = m_Handles.find(R.m_For); It != m_Handles.end()) R.m_At = It->second.m_At;
+            SeeSeats();
             xecs::query::instance Query;
             Query.m_Must.AddFromComponents<xlioncore::transform, skinned_mesh, animation>();
             Foreach(Search(Query), [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const skinned_mesh& Skin, const animation& A
@@ -272,21 +347,21 @@ namespace xlionrender
                 }
                 const auto T = xlioncore::WorldOf(Local, pParent, pRender, Interpolate);
                 if (!T.m_Scale.isFinite() || T.m_Scale.m_X == 0.0f || T.m_Scale.m_Y == 0.0f || T.m_Scale.m_Z == 0.0f) return;
-                xmath::fmat4 L2W; L2W.setupSRT(T.m_Scale, T.m_Rotation, T.m_Position + RootOffsetOf(A));
+                xmath::fmat4 L2W; L2W.setupSRT(T.m_Scale, T.m_Rotation, T.m_Position + RootOffsetOf(A)); if (!m_MountAt.empty()) if (const auto Mi = m_MountAt.find(Ent.m_Value); Mi != m_MountAt.end()) Mi->second = L2W;
                 const std::uint64_t Pkg = A.m_Package.empty() ? pGeom->getAnimationRef().m_Instance.m_Value : A.m_Package.m_Instance.m_Value;
                 auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
                 const bool bClip = pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getBoneNameHashes().size() == pSkel->getBones().size();
                 m_Poser.m_GameStepDt = StepDtOf(pParent, pRender);
                 auto& Fr = m_Far[Ent.m_Value]; const float Dt = m_Poser.m_GameDt; Fr.m_Wait += Dt; Fr.m_Steps += m_Poser.m_GameSteps; Fr.m_Pixels = PixelsAt(T.m_Position);
-                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
+                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
                 if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && Fr.m_Cur.size() == Pi->second.m_Worlds.size())
                 { ++m_nHeld; m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, 0, 0, true }); return; }
                 m_Poser.Feel(Ent.m_Value, pFeel);
                 m_Poser.Prepare(*pSkel, pPkg, bClip, A, Ent.m_Value);
                 if (bLead) { auto& Ld = m_LeadDrawn[Ent.m_Value]; m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, Ld.second); Ld.first = m_Poser.m_Update; return; }     // (kept apart: the renderer draws her bodies)
-                m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, pParent ? pParent->m_Value.m_Value : 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, Fr.m_Wait, Fr.m_Steps, false });
+                (m_Rides.contains(Ent.m_Value) ? m_RiderJobs : m_Jobs).push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, pParent ? pParent->m_Value.m_Value : 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, Fr.m_Wait, Fr.m_Steps, false });
             });
-            PoseMany([&](anim_poser& Po, const pose_job& J) noexcept
+            const auto PoseOne = [&](anim_poser& Po, const pose_job& J) noexcept
             {
                 const animation& A = *J.m_pAnim; const auto& L2W = J.m_L2W; auto& P = Po.m_Posed[J.m_Entity]; Po.m_GameStepDt = J.m_StepDt; auto& Fr = *J.m_pFar;
                 if (J.m_bHeld) { DrawBetween(Fr, P.m_Worlds); P.m_Update = Po.m_Update; return; }
@@ -303,7 +378,8 @@ namespace xlionrender
                 }
                 Po.ShowGive(J.m_Entity, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
                 Fr.m_Apart = J.m_Dt; Fr.m_Wait = 0; Fr.m_Steps = 0; if (bBetween) { Fr.m_Cur = P.m_Worlds; DrawBetween(Fr, P.m_Worlds); } else Fr.m_Cur.clear();
-            });
+            };
+            PoseMany(PoseOne); if (!m_RiderJobs.empty()) { SeatRiders(Interpolate); m_Jobs.swap(m_RiderJobs); PoseMany(PoseOne); m_RiderJobs.clear(); }      // (who rides, after who carries)
             m_Poser.SweepPosed(); if ((m_Poser.m_Update & 255) == 0) std::erase_if(m_Far, [&](const auto& F) { return !m_Poser.m_Posed.contains(F.first); });
             CarryThings(Interpolate, std::max(0.0f, pGame->m_Time.m_DeltaTime));
             // K3 sockets: each child with a Socket rides its parent character's bone, as posed just now (its Transform is relative to the parent:
@@ -2122,6 +2198,7 @@ namespace xlionrender
                         std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
                 }
                 if (pLoco->m_Action.empty()) { A.m_TravArm = 0; A.m_PairAsk.clear(); }
+                if (bPlayAct && (A.m_ActWaitName == "Ride" || A.m_ActWaitName.starts_with("Ride ") || A.m_ActWaitName == "GetOff")) { m_RideAsk[Ent.m_Value] = A.m_ActWaitName; bPlayAct = false; }
                 if (bPlayAct && (A.m_ActWaitName == "Use" || A.m_ActWaitName.starts_with("Use ") || A.m_ActWaitName == "Put" || A.m_ActWaitName.starts_with("Put ") || A.m_ActWaitName == "Drop" || A.m_ActWaitName == "UseTail" || A.m_ActWaitName.starts_with("UseTail ") || A.m_ActWaitName == "PutTail" || A.m_ActWaitName.starts_with("PutTail ") || A.m_ActWaitName == "DropTail" || (A.m_ActWaitName == "Traverse" && m_Carry.contains(Ent.m_Value)) || (A.m_ActWaitName == "Traverse" && pT && HandleFor(Ent.m_Value, {}, A.m_LastWorld, std::atan2((pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_X, (pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_Z), 1.5f * pT->m_Scale.m_X))))
                 { m_Uses[Ent.m_Value].m_Ask = A.m_ActWaitName == "Traverse" ? std::string("Act") : A.m_ActWaitName; bPlayAct = false; }       // (a handle: Use, below. The player's one Action button uses what is at hand, and climbs where there is nothing)
                 if (bPlayAct && A.m_ActWaitName == "Traverse") { A.m_TravArm = 1e9f; bPlayAct = false; }      // (not a clip: the world says which. Armed while it stays asked)
@@ -2284,9 +2361,10 @@ namespace xlionrender
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
                     const bool bWasDown = A.m_bDown;      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
-                    Use(Ent, A, Pc, Rp, pLoco, pBody, pT, Dt, &pGame->m_Input, pPkg); { const auto nWas = A.m_nSwitches; Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); const bool bAirT = Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
+                    const bool bRides = Ride(Ent, A, Pc, pLoco, Dt); if (!bRides) Use(Ent, A, Pc, Rp, pLoco, pBody, pT, Dt, &pGame->m_Input, pPkg); { const auto nWas = A.m_nSwitches; if (!bRides) { Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); } const bool bAirT = !bRides && Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
                     if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
                     else if (const auto Hi = m_Hangs.find(Ent.m_Value); Hi != m_Hangs.end() && Hi->second.m_Phase != hang_now::READY) { A.m_RootOff = Hi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it leaps: its body is where the leap has it, the capsule comes to it)
+                    else if (const auto Oi = m_Rides.find(Ent.m_Value); Oi != m_Rides.end()) { A.m_RootOff = Oi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it rides: its body is on the seat, the capsule comes along)
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
@@ -2328,7 +2406,7 @@ namespace xlionrender
                         if (const float L = A.m_RootOff.Length(), Cap = std::max(A.m_RootLagCap, A.m_TipCap); L > Cap) A.m_RootOff = A.m_RootOff * (Cap / L);
                         A.m_TipCap = A.m_bTipStart ? A.m_TipCap : std::min(A.m_TipCap, A.m_RootOff.Length());
                     }
-                    if (!A.m_bPair && !A.m_bTrav && !m_Hangs.contains(Ent.m_Value)) { const auto Was = A.m_RootOff; const auto Lt = m_Poser.m_Tracks.find(Ent.m_Value); const bool bLong = pLoco && pLoco->m_nSolid > 0 && Lt != m_Poser.m_Tracks.end(); xmath::fquat Rl = xmath::fquat::fromIdentity(); if (bLong) (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rl = PT.m_Rotation; });
+                    if (!A.m_bPair && !A.m_bTrav && !m_Hangs.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value)) { const auto Was = A.m_RootOff; const auto Lt = m_Poser.m_Tracks.find(Ent.m_Value); const bool bLong = pLoco && pLoco->m_nSolid > 0 && Lt != m_Poser.m_Tracks.end(); xmath::fquat Rl = xmath::fquat::fromIdentity(); if (bLong) (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rl = PT.m_Rotation; });
                         KeepOffWalls(A, Pc, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position); if (A.m_Fight != animation::fight::NONE) A.m_FightFrom = A.m_FightFrom + (A.m_RootOff - Was); }      // (a blow's path is moved with it)
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
@@ -2428,7 +2506,7 @@ namespace xlionrender
                 }
             }
             const xmath::fvec3 MoveAsked = A.m_Move;              // (MoveInWorld: turned into the entity's frame for this frame's work, given back after)
-            if (m_Hangs.contains(Ent.m_Value)) A.m_Move = A.m_MoveAhead = A.m_FacePlan.m_Intent = xmath::fvec3(0, 0, 0);      // (it leaps to a branch from a stand and hangs there: where that takes its body is no walk. A monkey sat down in the air)
+            if (m_Hangs.contains(Ent.m_Value) || m_Rides.contains(Ent.m_Value)) A.m_Move = A.m_MoveAhead = A.m_FacePlan.m_Intent = xmath::fvec3(0, 0, 0);      // (it leaps to a branch from a stand and hangs there: where that takes its body is no walk. A monkey sat down in the air)
             if (A.m_bMoveInWorld && pT) A.m_Move = pT->m_Rotation.ConjugateCopy() * A.m_Move;
             struct restore_move { animation& A; xmath::fvec3 M; ~restore_move() { A.m_Move = M; } } RestoreMove{ A, MoveAsked };
             if (A.m_bStartStand && pGame)
@@ -4973,6 +5051,14 @@ namespace xlionrender
                 LeaveOut(Query, View);
                 auto S = Search(Query);
                 const float Alpha = [&] { const auto* pG = xlioncore::game::From(getGameMgr()); return pG ? pG->m_Time.m_FixedInterpolate : 1.0f; }();
+                // (a Seat that is looked at in the editor: its mount's pose is kept as it is drawn)
+                struct sat { std::uint64_t m_Id; const seat* m_pS; xmath::fvec3 m_At; std::uint64_t m_Mount; const skinned_mesh* m_pSkin = nullptr; std::vector<xmath::fmat4> m_Worlds; xmath::fmat4 m_L2W; }; std::vector<sat> Sat;
+                if (View == view::SCENE)
+                {
+                    xecs::query::instance Qs; Qs.m_Must.AddFromComponents<xlioncore::transform, seat>(); auto Ss = Search(Qs);
+                    Foreach(Ss, [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const seat& X, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept
+                        { if (X.m_bSee) Sat.push_back({ Ent.m_Value, &X, xlioncore::WorldOf(Local, pParent, pRender, Interpolate).m_Position, pParent && !hasComponents<animation>(Ent) ? pParent->m_Value.m_Value : Ent.m_Value }); });
+                }
                 Foreach(S, [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const skinned_mesh& C, const animation* pAnim, const ragdoll* pRagdoll, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender, const expression* pFeel) noexcept
                 {
                     xmath::fmat4 L2W;
@@ -4981,15 +5067,17 @@ namespace xlionrender
                     if (!R.m_pUpdated || !R.m_pUpdated->Posed(Ent.m_Value)) R.Feel(Ent.m_Value, pFeel);      // (nothing plays: the editor's view poses it, and shows its mood while the slider is dragged)
                     R.AddSkinnedMesh(C, pAnim, L2W, Ent.m_Value, pRagdoll && pRagdoll->m_bActive ? pRagdoll->m_pRuntime : nullptr, Alpha);
                     if (pFeel && pFeel->m_bSee) R.SeeParts(C, *pFeel, L2W);
+                    for (auto& O : Sat) if (O.m_Mount == Ent.m_Value) { O.m_pSkin = &C; O.m_Worlds = R.m_PoseWorlds; O.m_L2W = L2W; }
                 });
                 if (View == view::SCENE)
                 {   // (a Handle that is looked at in the editor: who can use it, and one of them doing it)
                     struct looked { std::uint64_t m_Id; const handle* m_pH; xlioncore::world_pose m_T; std::uint64_t m_Thing; }; std::vector<looked> Seen; xecs::query::instance QH; QH.m_Must.AddFromComponents<xlioncore::transform, handle>(); auto Sh = Search(QH);
                     Foreach(Sh, [&](const xecs::component::entity& Ent, const xlioncore::transform& Local, const handle& H, const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept { if (H.m_bSee) Seen.push_back({ Ent.m_Value, &H, xlioncore::WorldOf(Local, pParent, pRender, Interpolate), xlionrender::ThingOf(*this, Ent, pParent) }); });
-                    std::vector<scene_renderer::onlooker> All; if (!Seen.empty()) Foreach(S, [&](const xecs::component::entity& E, const xlioncore::transform& Lo, const skinned_mesh& C, const animation* pAnim, const ragdoll* pRd, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept
+                    std::vector<scene_renderer::onlooker> All; if (!Seen.empty() || !Sat.empty()) Foreach(S, [&](const xecs::component::entity& E, const xlioncore::transform& Lo, const skinned_mesh& C, const animation* pAnim, const ragdoll* pRd, const xecs::component::parent* pPar, const xlioncore::render_transform* pR) noexcept
                     {
                         xmath::fmat4 L2W; if (pAnim && !Hidden(E.m_Value) && L2WOf(Lo, pPar, pR, L2W)) All.push_back({ E.m_Value, CharacterName(E, pPar), &C, pAnim, L2W, LooseBody(pRd), pPar ? pPar->m_Value.m_Value : 0 });
                     });
+                    for (const auto& O : Sat) R.SeeSeat(O.m_Id, *O.m_pS, O.m_At, O.m_Mount, O.m_pSkin, O.m_Worlds, O.m_L2W, All);
                     for (const auto& O : Seen) R.SeeHandle(O.m_Id, O.m_Thing, *O.m_pH, HandlePlace(*O.m_pH, O.m_T.m_Position, O.m_T.m_Rotation), O.m_T.m_Rotation, All, [&](const xmath::fvec3& P, float Up, float Down) noexcept
                     {   // (while it plays there are bodies to ask; else the colliders they will be made from)
                         const xmath::fvec3 From(P.m_X, P.m_Y + Up, P.m_Z), Way(0, -(Up + Down), 0); auto Hit = xlioncore::physics::CastRayColliders(getGameMgr(), From, Way); if (!Hit.m_bHit) Hit = xlioncore::physics::CastRayClosest(getGameMgr(), From, Way, true); return Hit.m_bHit ? Hit.m_Point.m_Y : P.m_Y;
