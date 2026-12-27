@@ -1060,11 +1060,18 @@ namespace xlionrender
         static xanimation::reach_place CarryAt(const xanimation::reach_rig& R, const carry_now& C, const handle_seen& H, const xmath::fquat& Hand, const xmath::fquat& In, float Sc) noexcept
         {
             const auto& A = R.m_Hands[std::size_t(C.m_Hand)]; const float L = A.m_Length, Wide = std::max(C.m_Half.m_X, C.m_Half.m_Z) / Sc; const auto Out = R.m_SideAxis * (A.m_Side == 0 ? 1.0f : A.m_Side); xanimation::reach_place G;
-            G.m_With = xanimation::reach_with::PALM; G.m_Grip = H.m_At.m_Grip / Sc; G.m_bHeld = true; G.m_Hand = Hand; const auto Mid = In * (C.m_P - H.m_At.m_At) * (1.0f / Sc); const float Under = (H.m_At.m_At.m_Y - (C.m_P.m_Y - C.m_Below)) / Sc;
+            G.m_With = xanimation::reach_with::PALM; G.m_Grip = H.m_At.m_Grip / Sc; G.m_bHeld = true; G.m_Hand = Hand; auto Mid = In * (C.m_P - H.m_At.m_At) * (1.0f / Sc); const float Under = (H.m_At.m_At.m_Y - (C.m_P.m_Y - C.m_Below)) / Sc;
             if (H.m_At.m_Out.m_Y > 0.7f && Under > 0.35f * L)
             {
                 const auto Go = Hand * A.m_Along; const float Yaw = std::remainder(std::atan2(Out.m_X, Out.m_Z) - std::atan2(Go.m_X, Go.m_Z), 6.2831853f); G.m_Hand = (Spun(Yaw) * Hand).NormalizeCopy();
                 G.m_At = A.m_Shoulder + Out * (0.1f * L + std::max(0.0f, std::min(Wide, 0.4f * L) - 0.08f * L)) + xmath::fvec3(0, -0.93f * L - 0.8f * A.m_Middle.Length(), 0.05f * L); return G;
+            }
+            // (taken behind the back or far to a side, it is turned about the upright until the hand points before the body, no further than the wrist needs. Kept as it was taken, 150 degrees round, the wrist was asked for
+            // the way opposite to the forearm: which side it gives to changed from one picture to the next, and the arm jumped 16 cm)
+            if (const auto Go = Hand * A.m_Along; Go.m_X * Go.m_X + Go.m_Z * Go.m_Z > 0.1f)
+            {
+                const auto Mid0 = xmath::fvec3(0, 0, 1) - Out * 0.27f; const float Off = std::remainder(std::atan2(Go.m_X, Go.m_Z) - std::atan2(Mid0.m_X, Mid0.m_Z), 6.2831853f), Yaw = std::clamp(Off, -0.95f, 0.95f) - Off;
+                if (Yaw != 0) { const auto T = Spun(Yaw); G.m_Hand = (T * Hand).NormalizeCopy(); Mid = T * Mid; }
             }
             G.m_At = A.m_Shoulder + xmath::fvec3(0, -0.42f * L, 0.62f * L) - Out * (0.15f * L); G.m_At.m_Z += std::clamp(A.m_Shoulder.m_Z + 0.3f * L + Wide - (G.m_At + Mid).m_Z, 0.0f, 0.3f * L); return G;
         }
@@ -1380,10 +1387,12 @@ namespace xlionrender
                 // (an upright body whose clips do not go the way that is left, facing as it will stand: it walks there as it can, and turns round on the place. An animal that had turned its back for a branch swung its hips
                 // from one side to the other, 160 degrees in 0.3 s, over the last steps backwards. The last 15 cm it goes on as it faces: the way there is no direction any more)
                 const auto Mt = m_Match.find(pPkg); const bool bRound = pBody->m_Warp.m_Level <= 0 && Mt != m_Match.end() && !Mt->second.m_Map.m_Gaits.empty() && !Mt->second.m_Map.GoesTo(std::remainder(std::atan2(By.m_X, By.m_Z) - X.m_Yaw, 6.2831853f));
-                if (bWay) Face = Go * (1.0f / std::max(1e-4f, Go.Length())); else if (X.m_Way > (bRound ? 0.15f : 0.9f) * Sz) Face = By * (1.0f / X.m_Way); else if (bRound) Face = Fw;
+                // (with the hand on its way to it the feet may still go round a corner, the body stays turned to it: a player 40 cm from a cup turned 150 degrees away to walk round the table's corner, and took it behind the back)
+                const bool bFaces = bWay && U.m_Phase != use_now::REACH;
+                if (bFaces) Face = Go * (1.0f / std::max(1e-4f, Go.Length())); else if (X.m_Way > (bRound ? 0.15f : 0.9f) * Sz) Face = By * (1.0f / X.m_Way); else if (bRound) Face = Fw;
                 // (the way there it walks as a player's stick makes it walk: no Face asked is "face where you go". Asked to face what it walked to, it was locked on to it, and a fox that had to turn round walked sideways
                 // meanwhile, its legs across its body for 8 of 16 s, a front foot 20 cm in one picture)
-                static const bool s_Faces = [] { const char* e = xlionrender::Env("XLION_ANIM_USEFACE"); return e && *e == '1'; }(); if (!s_Faces && (bWay || X.m_Way > 0.9f * Sz))
+                static const bool s_Faces = [] { const char* e = xlionrender::Env("XLION_ANIM_USEFACE"); return e && *e == '1'; }(); if (!s_Faces && (bFaces || X.m_Way > 0.9f * Sz))
                 {
                     Face = xmath::fvec3(0, 0, 0); const float Ahead = std::fabs(std::remainder(std::atan2(Go.m_X, Go.m_Z) - Yaw, 6.2831853f)), To = Go.Length(), Len = xlionrender::TurnsByLength() ? pBody->m_Warp.carries() * Sc : 0.0f;
                     // (an animal goes where it faces, round a circle. What lies inside that circle it would walk round for ever: it turns to it on the spot first)
@@ -1394,7 +1403,7 @@ namespace xlionrender
                     if (Ahead > 0.3f && Ahead < U.m_Ahead - 0.02f) { U.m_Ahead = Ahead; U.m_Near = Long; U.m_Still = 0; } else if (Ahead > U.m_Ahead + 0.3f) U.m_Ahead = Ahead;
                 }
             }
-            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = !bWay && X.m_Way <= 0.9f * Sz && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
+            pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = (!bWay || U.m_Phase == use_now::REACH) && X.m_Way <= 0.9f * Sz && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
             if (Long < U.m_Near - 0.01f * Sz) { U.m_Near = Long; U.m_Still = 0; } else U.m_Still += Dt;
             if (Off < U.m_Off - 0.02f) { U.m_Off = Off; if (U.m_Rest >= 0) U.m_Still = 0; } else if (U.m_Rest < 0) U.m_Off = 1e9f;       // (it stands there and turns: nothing is in its way)
             // (a mouth is at the front of a long body: what is left to turn, its front has still to go to the side. A fox began to bow 20 degrees off, and its chest swung 19 cm over front feet that stood already)
