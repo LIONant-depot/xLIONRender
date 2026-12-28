@@ -1287,7 +1287,8 @@ namespace xlionrender
             std::array<xanimation::body_part, int(xanimation::long_part::COUNT)> m_Solid{}; int m_nSolid = 0; float m_SolidHead = 0; float m_WayRound = 0, m_WayAsk = 0, m_TurnHeld = 0, m_TurnSlow = 1, m_WithRate = 0, m_Size = 0;      // (m_TurnSlow: how much of its turning a wall leaves it; m_WithRate: rad/s, how fast the way asked turns, evened out; m_Size: how high its hips stand, m; the way round it turns because the other has no room, +-1, and what was asked as it chose; how long a wall has held its turn)
                  // (what of it is solid besides its capsule, as last drawn, model space; how much of its neck and head: none while its mouth uses a thing)
             // (an animal comes about, ComeAbout: how fast its hips go to the side because it turns round a point ahead of them, world, and that point, eased; how fast its feet have to go, asked and now, world. 0: as fast as it goes)
-            xmath::fvec3                            m_Swing{ 0, 0, 0 }; float m_Pivot = 0, m_FeetAsk = 0, m_FeetGo = 0, m_LineWas = 0;
+            xmath::fvec3                            m_Swing{ 0, 0, 0 }; xmath::fvec3 m_BodyV{ 0, 0, 0 }; float m_BodyT = -1;      // (how fast the drawn body went by its clip, m/s, world, and when)
+            float m_Pivot = 0, m_FeetAsk = 0, m_FeetGo = 0, m_LineWas = 0;
             xanimation::tow_state                   m_Tow;          // an animal's tail towed by its hips
             std::vector<float>                      m_Parted;                     // (how far each knee is turned aside for the leg beside it, rad)
             float                                   m_TowTurn = 0, m_TowFar = 0;    // (how far warping turned the hips, and where along the body the tail starts)
