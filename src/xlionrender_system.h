@@ -2552,8 +2552,9 @@ namespace xlionrender
                     if (s_bTrace && pT && It != m_Poser.m_Tracks.end())
                     {   // (a recording says what is solid within three metres of it, higher than a paw: so a reader sees when it is drawn inside something)
                         auto& Ne = It->second.m_Near; Ne.clear(); const auto& C = W; const float Sc = pT->m_Scale.m_X;
+                        std::uint64_t Mount = 0, Carrier = 0; if (const auto Ri = m_Rides.find(Ent.m_Value); Ri != m_Rides.end() && Ri->second.m_Phase != ride_now::OFF) if (const auto Si = m_Seats.find(Ri->second.m_Seat); Si != m_Seats.end()) { Mount = Si->second.m_Mount; Carrier = CarrierOf(Mount); }
                         xlioncore::physics::seen_shape Sh[32]; const int n = std::min(32, xlioncore::physics::ShapesAround(getGameMgr(), C - xmath::fvec3(3, 1, 3) * Sc, C + xmath::fvec3(3, 2.5f, 3) * Sc, Sh, 32));
-                        for (int i = 0; i < n; ++i) { const auto& s = Sh[i]; const bool bMe = s.m_Entity == Ent.m_Value || s.m_Entity == pParent->m_Value.m_Value; if (s.m_bMesh || (!bMe && s.m_High < C.m_Y - 1.0f * Sc + 0.05f)) continue; Ne.push_back({ float(s.m_Entity & 0xffffff), bMe ? (s.m_bPart ? 3.0f : 2.0f) : s.m_bLoose ? 1.0f : 0.0f, s.m_At.m_X, s.m_At.m_Z, s.m_HalfX, s.m_HalfZ, s.m_Yaw, s.m_Low, s.m_High, s.m_Tilt, 0.0f }); }
+                        for (int i = 0; i < n; ++i) { const auto& s = Sh[i]; const bool bMe = s.m_Entity == Ent.m_Value || s.m_Entity == pParent->m_Value.m_Value; if (s.m_bMesh || (!bMe && s.m_High < C.m_Y - 1.0f * Sc + 0.05f)) continue; Ne.push_back({ float(s.m_Entity & 0xffffff), bMe ? (s.m_bPart ? 3.0f : 2.0f) : Mount && (s.m_Entity == Mount || s.m_Entity == Carrier) ? 4.0f : s.m_bLoose ? 1.0f : 0.0f, s.m_At.m_X, s.m_At.m_Z, s.m_HalfX, s.m_HalfZ, s.m_Yaw, s.m_Low, s.m_High, s.m_Tilt, 0.0f }); }
                     }
                     if (pT && It != m_Poser.m_Tracks.end() && It->second.m_nSolid > 0 && !A.m_bDown && !A.m_bTrav && !A.m_bPair && !pLoco->m_bGuide && !m_Hangs.contains(Ent.m_Value))
                     {
