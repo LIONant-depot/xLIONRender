@@ -4364,7 +4364,7 @@ namespace xlionrender
                         , { "Heat: the gather's clock a pixel", bHeat ? &View.m_HeatBuffer : &m_GIDummy }, { "GI: screen history", &View.m_GIScreenHistory } };
                     for( const auto& [N, p] : Bs ) R.m_Buffers.Add(N, p);
                     R.SetU32(R.Value("gi.table_base"), m_GatherTableBase); R.SetU32(R.Value("gi.divisor"), std::uint32_t(GIScreenDivisor()));
-                    R.SetU32(R.Value("gi.ao_mode"), bAO ? (s_bSSGI ? 2u : 1u) : 0u); R.SetU32(R.Value("gi.ao"), bAO ? 1u : 0u);
+                    R.SetU32(R.Value("gi.ao_mode"), bAO ? (s_bSSGI ? 2u : xlionrender::AOSpreads() ? 3u : 1u) : 0u); R.SetU32(R.Value("gi.ao"), bAO ? 1u : 0u);
                     R.SetU32(R.Value("gi.clip"), m_pGatherClip ? 1u : 0u); R.SetU32(R.Value("gi.reference"), m_pGatherRefS ? 1u : 0u);
                     R.SetU32(R.Value("gi.voxpub"), bVoxPub && m_VoxPub.m_Private ? 1u : 0u); R.SetU32(R.Value("gi.heat"), bHeat ? 1u : 0u);
                     if( View.m_GIReadPlan.m_Passes.empty() && View.m_GIReadPlan.m_Error.empty() )
@@ -4390,7 +4390,7 @@ namespace xlionrender
                 {
                     auto GCmd = Window.StartRenderPass(View.m_GIScreenPass);
                     if( pGS ) GCmd.WriteTimestamp(*pGS, 1);
-                    const details::push_gi_gather Push{ m_GatherTableBase, 0u, std::uint32_t(GIScreenDivisor()), bAO ? (s_bSSGI ? 2u : 1u) : 0u };
+                    const details::push_gi_gather Push{ m_GatherTableBase, 0u, std::uint32_t(GIScreenDivisor()), bAO ? (s_bSSGI ? 2u : xlionrender::AOSpreads() ? 3u : 1u) : 0u };
                     std::array<xgpu::buffer*, 14> Buffers{ &m_InstanceBuffer, &m_GIDummy, &m_GILightRing, &m_GIMomentRing, &View.m_GIScreenBuffer, &View.m_GIScreenPrev, &View.m_GIGatherTable, &View.m_AO, m_pGatherClip ? m_pGatherClip : &m_GIDummy
                                                          , m_pGatherRefS ? m_pGatherRefS : &m_GIDummy, m_pGatherRefA ? m_pGatherRefA : &m_GIDummy, bVoxPub && m_VoxPub.m_Private ? &m_VoxPub : &m_GIDummy
                                                          , bHeat ? &View.m_HeatBuffer : &m_GIDummy, &View.m_GIScreenHistory };

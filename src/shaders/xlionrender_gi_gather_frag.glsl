@@ -34,6 +34,37 @@ float GatherAO(in const ivec2 P, in const uint W, in const uint H, in const floa
     }
     return Wt > 1e-4 ? S / Wt : 1.0;
 }
+// XLION_AO_SPREAD, push.AO 3 (a trial, its price not looked at: ambient_shadow_spread_design_2026-12-28.md): the mean AO of the pixels that fill this pixel's records - 5 x 5 places of
+// this grid over one cell of its level, the same surface only. The records hold that mean already: their light x AO / mean, a cell's light spread, not taken twice
+float GatherAOMean(in const ivec2 P, in const uint W, in const uint H, in const vec3 Pc, in const vec3 N, in const float Own)
+{
+    const float C0 = uintBitsToFloat(GITable[push.TableBase + 21u]), Far = max(abs(Pc.x), max(abs(Pc.y), abs(Pc.z)));
+    const float Cell = C0 * exp2(clamp(ceil(log2(max(Far, 1e-3) / (30.0 * C0))), 0.0, 3.0));      // (a level reaches half its 64 cells)
+    const mat4  C2W = mat4(uintBitsToFloat(uvec4(GITable[push.TableBase + 0u], GITable[push.TableBase + 1u], GITable[push.TableBase + 2u], GITable[push.TableBase + 3u])),
+                           uintBitsToFloat(uvec4(GITable[push.TableBase + 4u], GITable[push.TableBase + 5u], GITable[push.TableBase + 6u], GITable[push.TableBase + 7u])),
+                           uintBitsToFloat(uvec4(GITable[push.TableBase + 8u], GITable[push.TableBase + 9u], GITable[push.TableBase + 10u], GITable[push.TableBase + 11u])),
+                           uintBitsToFloat(uvec4(GITable[push.TableBase + 12u], GITable[push.TableBase + 13u], GITable[push.TableBase + 14u], GITable[push.TableBase + 15u])));
+    const mat4  W2C = inverse(C2W);
+    // two directions in the surface, a cell long, on the screen
+    const vec3 T = normalize(abs(N.y) < 0.9 ? cross(N, vec3(0.0, 1.0, 0.0)) : cross(N, vec3(1.0, 0.0, 0.0))), B = cross(N, T);
+    float S = Own, Wt = 1.0;
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
+    {
+        if (x == 0 && y == 0) continue;
+        const vec4 C = W2C * vec4(Pc + (T * float(x) + B * float(y)) * (Cell * 0.4), 1.0);
+        if (C.w <= 0.0) continue;
+        const vec2 uv = C.xy / C.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+        const ivec2 q = ivec2(uv * vec2(W, H));
+        const vec2  A = AOData[uint(q.y) * W + uint(q.x)];
+        if (A.y <= 0.0) continue;
+        const vec4  R = C2W * vec4((vec2(q) + 0.5) / vec2(W, H) * 2.0 - 1.0, 0.5, 1.0);
+        const vec3  d = normalize(R.xyz / R.w) * A.y - Pc;
+        const float w = max(0.0, 1.0 - length(d) / Cell) * max(0.0, 1.0 - abs(dot(d, N)) / (0.25 * Cell));      // (a tent, as the records' read)
+        S += A.x * w; Wt += w;
+    }
+    return S / Wt;
+}
 // (XLION_SSGI, push.AO 2: the AO pass's screen GI at this pixel, the near field's irradiance - after the AO's 4 x 4 filter)
 vec3 GatherSSGI(in const ivec2 P, in const uint W, in const uint H)
 {
@@ -522,7 +553,11 @@ void main()
         }
         if (E.w < 0.5 && (Ref & 0x8000u) == 0u) E = vec4(SurfelGILocalMean(Pm, GFace, Offset, Ref & 0xFFu), 1.0);
         const bool bTruth = GITable[push.TableBase + 20u] == 2u;      // (the path traced view: its rays already found every corner dark, no ambient occlusion on top)
-        if (push.AO != 0u && !bTruth) E.rgb *= GatherAO(P, W, H, Dist);
+        if (push.AO != 0u && !bTruth)
+        {
+            const float Ap = GatherAO(P, W, H, Dist);
+            E.rgb *= push.AO == 3u && Ref != gi_probes_v ? Ap / max(GatherAOMean(P, W, H, S.P, N, Ap), 0.05) : Ap;      // (a character's light points hang around it and know nothing of its creases: the plain AO)
+        }
         if (push.AO == 2u && !bTruth && E.w > 0.5) E.rgb += GatherSSGI(P, W, H);      // (the store's light kept for the free sectors, the screen's for the occluded ones)
         if (any(isnan(E.rgb)) || any(isinf(E.rgb))) E = vec4(0.0);     // (never a non-finite entry: the reprojection would carry it on)      // (a fresh read only: a reprojected one carries last frame's)
         if (GITable[push.TableBase + 29u] != 0u) g_GIRefl = vec4(0.0);
