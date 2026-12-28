@@ -283,7 +283,10 @@ namespace xlionrender
             const auto Ri = m_Rides.find(Rider); if (Ri == m_Rides.end() || Ri->second.m_Phase != ride_now::SITS || !RideLook()) return false;
             const auto Si = m_Seats.find(Ri->second.m_Seat); return Si != m_Seats.end() && !Steers(Rider, Si->second);
         }
-        void Halt(std::uint64_t Mount) noexcept { WithMover(Mount, [](xlioncore::locomotion& M) noexcept { M.m_Move = xmath::fvec3(0, 0, 0); }); }
+        // What a mount is asked by who rides it or gets on: over its own way (a Course, a player of its own), which writes Move anew at every step - it walked on while somebody ran after it to get on
+        static void Obeys(xlioncore::locomotion& M, const xmath::fvec3& V) noexcept { M.m_Move = V; if (RideHalt()) { M.m_Steer = V; M.m_SteerFace = xmath::fvec3(0, 0, 0); M.m_SteerT = 0.1f; } }
+        void Halt(std::uint64_t Mount) noexcept { WithMover(Mount, [](xlioncore::locomotion& M) noexcept { Obeys(M, xmath::fvec3(0, 0, 0)); }); }
+        bool Ridden(std::uint64_t Mount) noexcept { for (const auto& [Who, O] : m_Rides) if (const auto Si = m_Seats.find(O.m_Seat); Si != m_Seats.end() && Si->second.m_Mount == Mount) return true; return false; }
         // The ground a mount stands on, as a thing to walk round: all its joints, as wide as its trunk. It only grows while somebody is on the way (a swinging tail moved it by 7 cm, a corner already passed was before them again, and they turned back to it)
         xlioncore::physics::seen_shape Under(comes_now& C, const seat_seen& S) noexcept
         {
@@ -296,7 +299,7 @@ namespace xlionrender
         int Comes(const xecs::component::entity& Ent, comes_now& C, const seat_seen& S, const xmath::fvec3& Body, xlioncore::locomotion& L, float Dt) noexcept
         {
             const auto Me = DrawnOf(Ent.m_Value); const float Sc = Me.m_Scale.m_X; xmath::fvec3 Out; const auto To = Beside(S, C.m_Side, Sc, &Out); const auto By = xmath::fvec3(To.m_X - Body.m_X, 0, To.m_Z - Body.m_Z); const float Far = By.Length(); C.m_T += Dt;
-            const auto F = Me.m_Rotation * xmath::fvec3(0, 0, 1); const float Yaw = std::atan2(F.m_X, F.m_Z), Off = std::fabs(std::remainder(std::atan2(-Out.m_X, -Out.m_Z) - Yaw, 6.2831853f)); C.m_Far = Far; C.m_Off = Off; if (Far < 2.0f * Sc) Halt(S.m_Mount);
+            const auto F = Me.m_Rotation * xmath::fvec3(0, 0, 1); const float Yaw = std::atan2(F.m_X, F.m_Z), Off = std::fabs(std::remainder(std::atan2(-Out.m_X, -Out.m_Z) - Yaw, 6.2831853f)); C.m_Far = Far; C.m_Off = Off; if (Far < (RideHalt() && !Ridden(S.m_Mount) ? 8.0f : 2.0f) * Sc) Halt(S.m_Mount);      // (one nobody rides waits as soon as it is asked)
             if (Far < C.m_Near - 0.01f * Sc) { C.m_Near = Far; C.m_Still = 0; } else C.m_Still += Dt;
             // (a body that stands leaves a small turn undone, and the way up takes along what is left: one stood 3 cm from the place, 27 degrees off, and waited until it gave up)
             if ((Off < 0.35f && Far < 0.08f * Sc) || (C.m_Still > 0.6f && Far < 0.4f * Sc && Off < 0.8f)) return 1; if (C.m_Still > 4 || C.m_T > 20) return -1;
@@ -493,7 +496,7 @@ namespace xlionrender
             {
                 // (its run held straight ahead: the mount's fastest gait, which has no key of its own)
                 const float Urge = R.m_Urge.Tick(pLoco->m_ClipRun > pLoco->m_ClipWalk && Asked > 0.9f * pLoco->m_ClipRun, std::remainder(std::atan2(pLoco->m_Move.m_X, pLoco->m_Move.m_Z) - R.m_Way, 6.2831853f), Dt); const auto Fi = m_FastOf.find(Si->second.m_Mount); const float Fast = Fi != m_FastOf.end() ? Fi->second : 0.0f;
-                WithMover(Si->second.m_Mount, [&](xlioncore::locomotion& M) noexcept { const float Own = xanimation::MountSpeed(Asked, pLoco->m_ClipWalk, pLoco->m_ClipRun, M.m_ClipWalk, M.m_ClipRun); const auto V = pLoco->m_Move * (Asked > 0.05f ? (Own + std::max(0.0f, Fast - Own) * Urge) / Asked : 0.0f); M.m_Move = xmath::fvec3(V.m_X, 0, V.m_Z); });
+                WithMover(Si->second.m_Mount, [&](xlioncore::locomotion& M) noexcept { const float Own = xanimation::MountSpeed(Asked, pLoco->m_ClipWalk, pLoco->m_ClipRun, M.m_ClipWalk, M.m_ClipRun); const auto V = pLoco->m_Move * (Asked > 0.05f ? (Own + std::max(0.0f, Fast - Own) * Urge) / Asked : 0.0f); if (Asked > 0.05f) Obeys(M, xmath::fvec3(V.m_X, 0, V.m_Z)); else { M.m_Move = xmath::fvec3(0, 0, 0); M.m_SteerT = 0; } });
                 R.m_bLeads = Asked > 0.05f; R.m_Ask = R.m_bLeads ? xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) : xmath::fvec3(0, 0, 0);
             }
             // (it stands in the stirrups yet: the mount stops, the rider sits down, then gets off. At once, it dropped into the seat in one picture, the elbows 14 cm)
