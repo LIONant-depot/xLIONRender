@@ -2618,7 +2618,7 @@ namespace xlionrender
                         if (const auto Tr = m_Poser.m_Tracks.find(Ent.m_Value); Tr != m_Poser.m_Tracks.end() && Dt > 0)
                         {   // (it gains speed as a body with a weight does. A clip that sets off has its speed at once, and the hips went from 0.1 to 1.1 m/s in one picture, 6 g; the capsule may, R228)
                             auto& T = Tr->second; auto V1 = Body * (1 / Dt); const auto dV = V1 - T.m_BodyV; const float Most = 10.0f * pT->m_Scale.m_X * Dt, L = dV.Length();
-                            if (xlionrender::StartSoft() && !A.m_bTip && !bTipLeft && T.m_BodyT >= 0 && pGame->m_Time.m_Time - T.m_BodyT < 2.5f * Dt && L > Most && V1.LengthSq() > T.m_BodyV.LengthSq()) { V1 = T.m_BodyV + dV * (Most / L); Body = V1 * Dt; }
+                            if (xlionrender::StartSoft() && !A.m_bTip && !bTipLeft && T.m_BodyT >= 0 && pGame->m_Time.m_Time - T.m_BodyT < 2.5f * Dt && L > Most && ((xlionrender::StopSoft() && V1.Length() > 1.0f * pT->m_Scale.m_X) || V1.LengthSq() > T.m_BodyV.LengthSq())) { V1 = T.m_BodyV + dV * (Most / L); Body = V1 * Dt; }
                             T.m_BodyV = V1; T.m_BodyT = float(pGame->m_Time.m_Time);
                         }
                         if (CapD.Length() > 0.5f || Body.Length() > 0.5f) Body = CapD;      // (a teleport, a jump: no offset from it)
