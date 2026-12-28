@@ -165,12 +165,18 @@ namespace xlionrender
         // SMALL IN THE PICTURE. Between two poses a time Step apart a limb is drawn on the straight line from one to the other; the most that is off is its acceleration * Step^2 / 8. So the Step a character
         // may take is the one that keeps this under a pixel, by how many pixels a meter is where it stands (its eye: the view drawn last; two for the editor's two windows; none: everybody every picture).
         // It comes in gradually from Near pixels a meter on, and never for the player's character, one that uses a thing, climbs or fights. XLION_ANIM_FAR=0: everybody every picture
-        // Drawn is what was Step less a picture ago, which always lies between the last two poses; and Step changes by a quarter of the time that passes at most. (Drawn from one pose to the next as they came, a foot jumped by a picture's way, 8.6 cm,
+        // Drawn is what was Step less a picture ago, which always lies between two of the last poses; and Step changes by a quarter of the time that passes at most. (Drawn from one pose to the next as they came, a foot jumped by a picture's way, 8.6 cm,
         // where a character came near enough to be posed every picture, 2026-12-27)
         struct eye { xmath::fvec3 m_At{ 0, 0, 0 }; float m_Pixels = 0; std::uint32_t m_Update = 0; }; std::array<eye, 2> m_Eyes;
-        struct far_state { float m_Pixels = 0, m_Step = 0, m_Wait = 0, m_Apart = 0, m_Ago = 0, m_AskSpeed = 0, m_AskWay = 0; int m_Steps = 0; std::vector<xmath::fmat4> m_Prev, m_Cur;
-                           enum : std::uint8_t { NONE, MOVED, TURNED } m_Seam = NONE; xmath::fvec3 m_Off{ 0, 0, 0 }; xmath::fmat4 m_At; };      // (m_Seam: its frame went elsewhere at once, by -m_Off, or to where it lies; the two poses are in that frame and go along. m_At: its frame a picture ago)
-        //                                                                                                          (m_Wait: since it was posed; m_Apart: between its last two poses; m_Ago: how far back what is drawn lies)
+        struct far_state { float m_Pixels = 0, m_Step = 0, m_Wait = 0, m_Ago = 0, m_AskSpeed = 0, m_AskWay = 0; int m_Steps = 0; struct shown { float m_Older = 0; std::vector<xmath::fmat4> m_Worlds; }; std::vector<shown> m_Past;
+                           enum : std::uint8_t { NONE, MOVED, TURNED } m_Seam = NONE; xmath::fvec3 m_Off{ 0, 0, 0 }; xmath::fmat4 m_At;
+                           void Keep(const std::vector<xmath::fmat4>& W, float Dt)      // (a new pose, Dt after the last; what is older than the one Step back is not needed, and its memory is the new one's)
+                           {
+                               shown N; if (!m_Past.empty() && m_Past.back().m_Worlds.size() != W.size()) m_Past.clear(); for (auto& P : m_Past) P.m_Older += Dt;
+                               while (m_Past.size() > 1 && m_Past[1].m_Older >= m_Step) { N = std::move(m_Past.front()); m_Past.erase(m_Past.begin()); }
+                               N.m_Older = 0; N.m_Worlds = W; m_Past.push_back(std::move(N));
+                           } };      // (m_Seam: its frame went elsewhere at once, by -m_Off, or to where it lies; the two poses are in that frame and go along. m_At: its frame a picture ago)
+        //                                                                                                          (m_Wait: since it was posed; m_Past: its last poses, the newest last, each so much older than that one; m_Ago: how far back what is drawn lies)
         std::unordered_map<std::uint64_t, far_state> m_Far; int m_nHeld = 0; float m_FarDt = 0;
         static bool  FarOn(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_FAR"); return !(e && *e == '0'); }(); return b; }
         // The player's own: the Play camera follows it (or its parent), whoever moves it - the player, a course, a cutscene - or its controller listens to the game's input.
@@ -185,6 +191,7 @@ namespace xlionrender
             if (pParent) Of(pParent->m_Value); if (!b) Of(Ent);
             return b;
         }
+        bool Gives(std::uint64_t E) const noexcept { if (!xlionrender::GiveFresh()) return false; const auto& Y = m_Poser.m_Sh.m_Yield; const auto It = Y.find(E); return It != Y.end() && !It->second.m_Give.empty() && It->second.m_Down.empty(); }
         static float FarStep(float Pixels) noexcept { constexpr float Near = 150, Full = 100, Accel = 100; return Pixels <= 0 || Pixels >= Near ? 0.0f : std::min(0.1f, std::sqrt(8 / (Accel * Pixels))) * std::min(1.0f, (Near - Pixels) / (Near - Full)); }
         float PixelsAt(const xmath::fvec3& P) const noexcept
         {
@@ -192,8 +199,10 @@ namespace xlionrender
         }
         static void DrawBetween(const far_state& F, std::vector<xmath::fmat4>& Out) noexcept
         {
-            const float w = F.m_Apart > 0 ? std::clamp(1 + (F.m_Wait - F.m_Ago) / F.m_Apart, 0.0f, 1.0f) : 1.0f; if (F.m_Prev.size() != F.m_Cur.size() || w >= 1) { Out = F.m_Cur; return; }
-            Out.resize(F.m_Cur.size()); for (std::size_t i = 0; i < Out.size(); ++i) { const float *a = reinterpret_cast<const float*>(&F.m_Prev[i]), *b = reinterpret_cast<const float*>(&F.m_Cur[i]); auto* o = reinterpret_cast<float*>(&Out[i]); for (int k = 0; k < 16; ++k) o[k] = a[k] + (b[k] - a[k]) * w; }
+            const float Back = F.m_Ago - F.m_Wait; auto k = F.m_Past.size() - 1; while (k > 0 && F.m_Past[k].m_Older < Back) --k;      // (k: the newest that is as old as that)
+            const auto& A = F.m_Past[k]; if (Back <= 0 || k + 1 == F.m_Past.size() || A.m_Older <= Back) { Out = A.m_Worlds; return; }
+            const auto& B = F.m_Past[k + 1]; const float w = (A.m_Older - Back) / (A.m_Older - B.m_Older);
+            Out.resize(A.m_Worlds.size()); for (std::size_t i = 0; i < Out.size(); ++i) { const float *a = reinterpret_cast<const float*>(&A.m_Worlds[i]), *b = reinterpret_cast<const float*>(&B.m_Worlds[i]); auto* o = reinterpret_cast<float*>(&Out[i]); for (int k = 0; k < 16; ++k) o[k] = a[k] + (b[k] - a[k]) * w; }
         }
         struct pose_job { const animation* m_pAnim; const xskeleton::skeleton* m_pSkel; const xanim_package::anim_package* m_pPkg; xmath::fmat4 m_L2W; std::uint64_t m_Entity, m_Parent; float m_Scale, m_StepDt; bool m_bClip; far_state* m_pFar; float m_Dt; int m_Steps; bool m_bHeld; };
         std::vector<pose_job> m_Jobs; std::vector<std::unique_ptr<anim_poser>> m_Helpers;
@@ -537,12 +546,12 @@ namespace xlionrender
                 m_Poser.m_GameStepDt = StepDtOf(pParent, pRender);
                 if (auto& Fs = m_Far[Ent.m_Value]; true)
                 {
-                    if (const auto K = std::exchange(Fs.m_Seam, far_state::NONE); K != far_state::NONE && xlionrender::FarFall()) { const auto To = L2W.InverseSRT() * (K == far_state::MOVED ? xmath::fmat4::fromTranslation(Fs.m_Off) * L2W : Fs.m_At); for (auto* pV : { &Fs.m_Prev, &Fs.m_Cur }) for (auto& M : *pV) M = To * M; }
+                    if (const auto K = std::exchange(Fs.m_Seam, far_state::NONE); K != far_state::NONE && xlionrender::FarFall()) { const auto To = L2W.InverseSRT() * (K == far_state::MOVED ? xmath::fmat4::fromTranslation(Fs.m_Off) * L2W : Fs.m_At); for (auto& V : Fs.m_Past) for (auto& M : V.m_Worlds) M = To * M; }
                     Fs.m_At = L2W;
                 }
                 auto& Fr = m_Far[Ent.m_Value]; const float Dt = m_Poser.m_GameDt; Fr.m_Wait += Dt; Fr.m_Steps += m_Poser.m_GameSteps; Fr.m_Pixels = PixelsAt(T.m_Position);
                 const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
-                if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && Fr.m_Cur.size() == Pi->second.m_Worlds.size())
+                if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && !Gives(Ent.m_Value) && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && !Fr.m_Past.empty() && Fr.m_Past.back().m_Worlds.size() == Pi->second.m_Worlds.size())
                 { ++m_nHeld; m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, 0, 0, true }); return; }
                 m_Poser.Feel(Ent.m_Value, pFeel);
                 m_Poser.Prepare(*pSkel, pPkg, bClip, A, Ent.m_Value);
@@ -553,7 +562,7 @@ namespace xlionrender
             {
                 const animation& A = *J.m_pAnim; const auto& L2W = J.m_L2W; auto& P = Po.m_Posed[J.m_Entity]; Po.m_GameStepDt = J.m_StepDt; auto& Fr = *J.m_pFar;
                 if (J.m_bHeld) { DrawBetween(Fr, P.m_Worlds); P.m_Update = Po.m_Update; return; }
-                const bool bBetween = Fr.m_Step > 0.5f * m_FarDt; if (bBetween && !Fr.m_Cur.empty()) std::swap(Fr.m_Prev, Fr.m_Cur); else Fr.m_Prev.clear(); Po.m_GameDt = J.m_Dt; Po.m_GameSteps = J.m_Steps;
+                const bool bBetween = Fr.m_Step > 0.5f * m_FarDt; Po.m_GameDt = J.m_Dt; Po.m_GameSteps = J.m_Steps;
                 Po.PoseEntity(*J.m_pSkel, J.m_pPkg, J.m_bClip, &A, L2W, J.m_Entity, P.m_Worlds);
                 P.m_Local = *Po.m_pAnimUsed; P.m_Update = Po.m_Update; P.m_pSkel = J.m_pSkel;
                 if (A.m_bFollowParent && A.m_bFootIK && J.m_Parent)
@@ -566,7 +575,7 @@ namespace xlionrender
                 }
                 Po.ShowGive(J.m_Entity, P, L2W, double(pGame->m_Time.m_Time), 2.0 * pGame->m_Time.m_FixedDeltaTime);     // (last: what the body gives, on whatever the animation is)
                 Po.ShowLoad(J.m_Entity, P, L2W);
-                Fr.m_Apart = J.m_Dt; Fr.m_Wait = 0; Fr.m_Steps = 0; if (bBetween) { Fr.m_Cur = P.m_Worlds; DrawBetween(Fr, P.m_Worlds); } else Fr.m_Cur.clear();
+                Fr.m_Wait = 0; Fr.m_Steps = 0; if (bBetween) { Fr.Keep(P.m_Worlds, J.m_Dt); DrawBetween(Fr, P.m_Worlds); } else Fr.m_Past.clear();
             };
             PoseMany(PoseOne); if (!m_RiderJobs.empty()) { SeatRiders(Interpolate); m_Jobs.swap(m_RiderJobs); PoseMany(PoseOne); m_RiderJobs.clear(); }      // (who rides, after who carries)
             m_Poser.SweepPosed(); if ((m_Poser.m_Update & 255) == 0) std::erase_if(m_Far, [&](const auto& F) { return !m_Poser.m_Posed.contains(F.first); });
@@ -870,9 +879,9 @@ namespace xlionrender
         }
         // BRAKE BEFORE A WALL (R228: the capsule stays game-fast, the drawn body takes up the gap). The capsule stops at a wall at once, and the body stopped with it: a runner went from 3.6 to 1.0 m/s in one picture, 16 g, a
         // trotting horse from 1.3 to nothing. Toward a wall the body goes no faster than it can still stop at 7 m/s2, along it as it likes; what it stays behind it catches up as after a turn
-        void BrakeAtWalls(animation& A, const xmath::fvec3& Capsule, const xmath::fvec3& Was, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr, const xmath::fquat& Q, const xmath::fvec3& Off) noexcept
+        bool BrakeAtWalls(animation& A, const xmath::fvec3& Capsule, const xmath::fvec3& Was, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr, const xmath::fquat& Q, const xmath::fvec3& Off) noexcept
         {
-            auto Step = Capsule + A.m_RootOff - Was; Step.m_Y = 0; const float V = Step.Length() / Dt; if (V < 0.3f * Sc || V > 12 * Sc) return;
+            auto Step = Capsule + A.m_RootOff - Was; Step.m_Y = 0; const float V = Step.Length() / Dt; if (V < 0.3f * Sc || (V > 12 * Sc && Step.LengthSq() > Sc * Sc)) return false;      // (put elsewhere: over a metre at once. By its speed alone the brake let go of who had fallen behind: a galloping horse, held 42 cm back, asked for 12 m/s to catch up and went 21 cm in one picture)
             xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0;
             const float Tall = pTr && pTr->m_Size > 0 ? std::min(Sc, pTr->m_Size) : Sc, Dec = 7.0f * Sc, h = 0.5f * Dec * Dt; const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Tall, 0), xmath::fvec3(0, 1.4f * Tall, 0), 0.28f * Tall);     // (KeepOffWalls' own)
             const auto From = xmath::fvec3(Was.m_X, Capsule.m_Y, Was.m_Z); auto Go = Step * (V / (2 * Dec * Dt) + 1); xmath::fvec3 At(0, 0, 0); const auto Asked = Step;
@@ -888,7 +897,7 @@ namespace xlionrender
                 if (const float In = -Step.Dot(N); In > May) Step = Step + N * (In - May);
                 if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
             }
-            A.m_RootOff = A.m_RootOff + (Step - Asked);
+            A.m_RootOff = A.m_RootOff + (Step - Asked); return (Step - Asked).LengthSq() > 1e-8f;      // (did it hold it back)
         }
         void KeepOffWalls(animation& A, const xmath::fvec3& Capsule, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr = nullptr, const xmath::fquat& Q = xmath::fquat::fromIdentity(), const xmath::fvec3& Off = xmath::fvec3(0, 0, 0)) noexcept
         {
@@ -2560,7 +2569,9 @@ namespace xlionrender
                     {
                         auto& Tr = It->second; const auto Us = m_Uses.find(Ent.m_Value); const bool bBusy = (Us != m_Uses.end() && Us->second.m_Phase != use_now::NONE) || m_Carry.contains(Ent.m_Value); const float St = pGame->m_Time.m_DeltaTime / 0.3f;
                         Tr.m_SolidHead = std::clamp(Tr.m_SolidHead + (bBusy ? -St : St), 0.0f, 1.0f); xmath::fquat Rp = xmath::fquat::fromIdentity(); (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
-                        pLoco->m_nSolid = SolidParts(Tr, Rp * pT->m_Rotation, RootOffsetOf(A) + Rp * pT->m_Position, pT->m_Scale.m_X, pLoco->m_Solid);
+                        // (held back before a wall it is drawn behind, and its chest will still come to where the capsule goes: the wall is asked about there. With its parts left behind, the capsule ran on to a fence the horse's chest was to stop at)
+                        auto Off = RootOffsetOf(A); if (auto Go = pLoco->m_Move; Tr.m_BrakedAt >= 0 && pGame->m_Time.m_Time >= Tr.m_BrakedAt && pGame->m_Time.m_Time - Tr.m_BrakedAt < 0.1) { Go.m_Y = 0; if (const float L = Go.Length(); L > 0.1f) if (const float Behind = -Off.Dot(Go) / L; Behind > 0) Off = Off + Go * (Behind / L); }
+                        pLoco->m_nSolid = SolidParts(Tr, Rp * pT->m_Rotation, Off + Rp * pT->m_Position, pT->m_Scale.m_X, pLoco->m_Solid);
                     }
                 }
                 A.m_CourseItem = -1;
@@ -2635,7 +2646,7 @@ namespace xlionrender
                         A.m_TipCap = A.m_bTipStart ? A.m_TipCap : std::min(A.m_TipCap, A.m_RootOff.Length());
                     }
                     if (!A.m_bPair && !A.m_bTrav && !m_Hangs.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value)) { const auto Was = A.m_RootOff; const auto Lt = m_Poser.m_Tracks.find(Ent.m_Value); const bool bLong = pLoco && pLoco->m_nSolid > 0 && Lt != m_Poser.m_Tracks.end(); xmath::fquat Rl = xmath::fquat::fromIdentity(); if (bLong) (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rl = PT.m_Rotation; });
-                        if (bHadOff && !bWasDown && !A.m_bDown && A.m_Fight == animation::fight::NONE && A.m_AirPart == animation::air_part::NONE && xlionrender::WallBrake()) BrakeAtWalls(A, Pc, DrawnWas, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position);
+                        if (bHadOff && !bWasDown && !A.m_bDown && A.m_Fight == animation::fight::NONE && A.m_AirPart == animation::air_part::NONE && xlionrender::WallBrake() && BrakeAtWalls(A, Pc, DrawnWas, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position) && bLong) Lt->second.m_BrakedAt = pGame->m_Time.m_Time;
                         KeepOffWalls(A, Pc, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position); if (A.m_Fight != animation::fight::NONE) A.m_FightFrom = A.m_FightFrom + (A.m_RootOff - Was); }      // (a blow's path is moved with it)
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
@@ -3811,7 +3822,7 @@ namespace xlionrender
         // Come to rest, he gets up by the clip for the way he lies, from where he lies
         struct falling { float m_T = 0, m_Still = 0; bool m_bOn = false; std::vector<xanimation::rigid> m_Hold; std::vector<xmath::fquat> m_Seam, m_Gave; std::array<xmath::fvec3, 2> m_Sh{}; std::array<float, 2> m_Reach{}; };
         std::unordered_map<std::uint64_t, falling> m_Falls;
-        struct folk { bool m_bDown = false, m_bCapsule = false, m_bBusy = false; xmath::fvec3 m_At{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_From{ 0, 0, 0 }; double m_Seen = -1, m_FromT = -1; };
+        struct folk { bool m_bDown = false, m_bCapsule = false, m_bBusy = false; xmath::fvec3 m_At{ 0, 0, 0 }, m_V{ 0, 0, 0 }, m_From{ 0, 0, 0 }; double m_Seen = -1, m_FromT = -1; std::uint64_t m_On = 0; };      // (m_On: the mount it sits on)
         std::unordered_map<std::uint64_t, folk> m_Folk;      // (who has a body that yields, and its capsule. Busy: a fight, a scene of two or a ledge says how it moves)
         template<typename T_YIELD> void Fall( const xecs::component::entity& Ent, ragdoll& R, const skinned_mesh& Skin, animation& A, const xlioncore::transform& T, const xecs::component::parent* pParent, const xlioncore::game& Game, T_YIELD& Y, std::uint64_t Id, const xmath::fvec3& Point, const xmath::fvec3& Impulse ) noexcept
         {
@@ -4010,6 +4021,7 @@ namespace xlionrender
             Mine.m_From = Was.m_From; Mine.m_FromT = Was.m_FromT;
             if (const float Dt = float(Now - Was.m_FromT); Was.m_Seen < 0 || Dt < 0 || Dt > 0.25f) { Mine.m_From = Mine.m_At; Mine.m_FromT = Now; Mine.m_V = xmath::fvec3(0, 0, 0); }
             else if (Dt >= 0.05f) { Mine.m_V = (Mine.m_At - Was.m_From) * (1 / Dt); Mine.m_V.m_Y = 0; Mine.m_From = Mine.m_At; Mine.m_FromT = Now; }      // (over three physics steps: it moves on those, and one drawn frame's worth read 25 m/s of a jog)
+            if (RideBump()) if (const auto Ri = pAS->m_Rides.find(Ent.m_Value); Ri != pAS->m_Rides.end()) if (const auto Si = pAS->m_Seats.find(Ri->second.m_Seat); Si != pAS->m_Seats.end()) Mine.m_On = Si->second.m_Mount;
             if (A.m_bLeading) { Mine.m_V = A.m_LeadVel; Mine.m_V.m_Y = 0; }      // (it says so itself: over 0.05 s there are three physics steps or four, and the same jog read 3.7 or 4.8 m/s, stepped aside or fell)
             Was = Mine; if (pParent) { auto& F = m_Folk[pParent->m_Value.m_Value]; F = Mine; F.m_bCapsule = true; }
             if (Id == 0)
@@ -4032,10 +4044,10 @@ namespace xlionrender
                 // BUMPED: two on their feet, one going into the other (their places say so: two capsules that touch raise no hit). Who was not going anywhere gives way, at
                 // half the speed they meet at (equal weights) and to the side he already stands on of the other's way: straight back, a runner pushed a man 20 m along
                 // in front of him. Too hard to step out of, he falls
-                if (Up && !Mine.m_bDown && !Mine.m_bBusy && Now - A.m_BumpAt > 0.5)
+                if (Up && !Mine.m_bDown && !Mine.m_bBusy && !Mine.m_On && Now - A.m_BumpAt > 0.5)
                     for (const auto& [Who, O] : m_Folk)
                     {
-                        if (Who == Up || !O.m_bCapsule || O.m_bDown || O.m_bBusy || Now - O.m_Seen > 0.25) continue;
+                        if (Who == Up || O.m_On == Ent.m_Value || !O.m_bCapsule || O.m_bDown || O.m_bBusy || Now - O.m_Seen > 0.25) continue;
                         auto Off = Mine.m_At - O.m_At; const float Dy = std::fabs(Off.m_Y); Off.m_Y = 0; const float L = Off.Length(), Go = O.m_V.Length(); if (L > 0.7f * Fs || L < 1e-3f || Dy > 1.0f * Fs || Go < 0.3f * Fs) continue;
                         const float Meet = (O.m_V - Mine.m_V).Dot(Off) / L, Dv = 0.5f * Meet * Go / (Go + Mine.m_V.Length()); if (O.m_V.Dot(Off) <= 0 || Dv < 0.2f * Fs || Dv <= Most) continue;
                         const auto Way = O.m_V * (1 / Go); const float Sd = Off.m_X * Way.m_Z - Off.m_Z * Way.m_X < 0 ? -1.0f : 1.0f;
