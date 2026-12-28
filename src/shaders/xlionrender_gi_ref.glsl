@@ -338,13 +338,7 @@ vec3 VoxEmitters(in const vec3 P, in const vec3 N)
     for (uint i = 0u; i < Few; ++i)
     {
         const uint k = nE <= Few ? i : uint(Rnd() * float(nE)) % nE, e = Tb + 12u * k;
-        const vec3 D = GV(e) - P;
-        const float d2 = dot(D, D);
-        if (d2 < 1e-10) continue;
-        const vec3 Dn = D * (1.0 / sqrt(d2));
-        const float cr = dot(N, Dn), ce = -dot(GV(e + 3u), Dn);
-        if (cr <= 0.0 || ce <= 0.0) continue;
-        const float A = GF(e + 6u), w = A * cr * ce / (d2 + A);
+        const float w = GlowShare(GV(e) - P, N, GV(e + 3u), GF(e + 6u));
         if (w < 1e-5) continue;
         const vec3 Le = GV(e + 7u);
         const float q = w * (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z);
@@ -354,9 +348,7 @@ vec3 VoxEmitters(in const vec3 P, in const vec3 N)
     }
     if (Pick < 0) return vec3(0.0);
     const uint e = Tb + 12u * uint(Pick);
-    const vec3 D = GV(e) - P;
-    const float d = length(D);
-    if (Occluded(P + N * 1e-3, D * (1.0 / d), d * 0.98)) return vec3(0.0);
+    if (GlowHidden(P, N, GV(e) - P, e)) return vec3(0.0);
     const vec3 Le = GV(e + 7u);
     return Le * (Q / (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z)) * (float(nE) / float(Few));
 }

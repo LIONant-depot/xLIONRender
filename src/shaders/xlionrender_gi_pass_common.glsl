@@ -486,6 +486,32 @@ void SurfaceAt(int Id, int Tri, float U, float V, out vec3 Albedo, out vec3 Emis
 // and in what it bounces, as it does the lights' (Direct): one emitter by weighted reservoir sampling over the table (w lum(L), the pass'
 // G5), its shadow ray; the irradiance, 0 when it is hidden or there is none
 bool EmitterDirectExternal() { return (GD[11] & 64u) != 0u; }
+// A piece's share at P (its radiance times this is the irradiance): D to its centre, Ne its normal, A its area. From the triangles (GD[11] bit 65536, XLION_VOX_GLOW_PIECES) its normal is the shorter
+// the more ways it glows: that part shows a quarter of its area from everywhere, as any closed body does; and close by it is a disc's light, A / (d2 + A / pi)
+float GlowShare(in const vec3 D, in const vec3 N, in const vec3 Ne, in const float A)
+{
+    const float d2 = dot(D, D);
+    if (d2 < 1e-10) return 0.0;
+    const vec3 Dn = D * (1.0 / sqrt(d2));
+    const float cr = dot(N, Dn), cf = -dot(Ne, Dn);
+    if (cr <= 0.0) return 0.0;
+    if ((GD[11] & 65536u) == 0u) return cf > 0.0 ? A * cr * cf / (d2 + A) : 0.0;
+    const float As = A * (max(cf, 0.0) + 0.25 * max(1.0 - length(Ne), 0.0));
+    return As * cr / (d2 + As * (1.0 / gi_pi_v));
+}
+// Whether anything hides piece e, D away. Its centre may lie inside the lamp: what the ray meets within the piece's reach and glows is the lamp itself
+bool GlowHidden(in const vec3 P, in const vec3 N, in const vec3 D, in const uint e)
+{
+    const float d = length(D);
+    if ((GD[11] & 65536u) == 0u) return Occluded(P + N * 1e-3, D * (1.0 / d), d * 0.98);
+    g_GIBvhSeeThrough = false; ++g_Shadows;
+    const gi_hit H = GICast(P + N * 1e-3, D * (1.0 / d), d * 0.98);
+    g_GIBvhSeeThrough = true;
+    if (H.m_Inst < 0) return false;
+    if (H.m_T < d - GF(e + 10u) - 0.05) return true;
+    vec3 Al, Em; SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Al, Em);
+    return Em.x + Em.y + Em.z <= 1e-3;
+}
 vec3 EmitterIrradianceAt(vec3 P, vec3 N, uint Seed)
 {
     const uint Tb = GD[14], nE = GD[15];
@@ -493,13 +519,7 @@ vec3 EmitterIrradianceAt(vec3 P, vec3 N, uint Seed)
     for (uint k = 0u; k < nE; ++k)
     {
         const uint e = Tb + 12u * k;
-        const vec3 D = GV(e) - P;
-        const float d2 = dot(D, D);
-        if (d2 < 1e-10) continue;
-        const vec3 Dn = D * (1.0 / sqrt(d2));
-        const float cr = dot(N, Dn), ce = -dot(GV(e + 3u), Dn);
-        if (cr <= 0.0 || ce <= 0.0) continue;
-        const float A = GF(e + 6u), w = A * cr * ce / (d2 + A);
+        const float w = GlowShare(GV(e) - P, N, GV(e + 3u), GF(e + 6u));
         if (w < 1e-5) continue;
         const vec3 Le = GV(e + 7u);
         const float q = w * (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z);
@@ -510,9 +530,7 @@ vec3 EmitterIrradianceAt(vec3 P, vec3 N, uint Seed)
     }
     if (Pick < 0) return vec3(0);
     const uint e = Tb + 12u * uint(Pick);
-    const vec3 D = GV(e) - P;
-    const float d = length(D);
-    if (Occluded(P + N * 1e-3, D * (1.0 / d), d * 0.98)) return vec3(0);
+    if (GlowHidden(P, N, GV(e) - P, e)) return vec3(0);
     const vec3 Le = GV(e + 7u);
     return Le * (Q / (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z));
 }

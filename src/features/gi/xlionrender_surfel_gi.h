@@ -2560,10 +2560,12 @@ namespace xlionrender::gi
             {
                 I.m_SurfEmitPower.assign(M.m_Levels[0].size(), v3{ 0, 0, 0 });
                 I.m_EmitUnassigned = v3{ 0, 0, 0 }; I.m_nEmitUnassigned = 0; I.m_bTriEmission = false;
+                I.m_GlowTris.clear(); I.m_GlowNodes.clear(); I.m_GlowIs.clear();
             }
             AccumulateTriangleEmission(I, First, Emission);    // this batch's triangles only: the work of a batch, never the whole mesh at once
             if (First + Emission.size() < n) return;            // not the last batch
             I.m_bTriEmission = true;
+            if (GlowPieces()) { BuildGlowNodes(I); m_bEmittersDirty = true; }
             ResolveSurfEmission(Id);
             EmittersChanged(Id);
             AffectNear(I.m_Lo, I.m_Hi, Id);
@@ -2600,6 +2602,7 @@ namespace xlionrender::gi
                 if (Len < 2e-12f) continue;
                 const v3 Nt = F * (1.0f / Len), Ct = (A + B + C) * (1.0f / 3.0f);
                 const v3 Power = Le * (0.5f * Len);
+                if (GlowPieces()) { AddGlowTriangle(I, A, B, C, Nt, Power); I.m_GlowIs.resize(M.m_Tris.size()); I.m_GlowIs[First + k] = 1; }
                 const float Area = 0.5f * Len;
                 if (Area > 4.0f * Rmin * Rmin)
                 {
@@ -2647,6 +2650,123 @@ namespace xlionrender::gi
                     const float w = Sum > 1e-12f ? Wt[j] / Sum : 1.0f / float(nC);
                     I.m_SurfEmitPower[Cand[j]] = I.m_SurfEmitPower[Cand[j]] + Power * w;
                 }
+            }
+        }
+
+        // XLION_VOX_GLOW_PIECES=1: the GPU's list of glowing pieces made from the glowing triangles themselves, not from the surfels over them. A surfel is as wide as its wall's (Bistro: 3.8 m), so
+        // the light close to a lamp was all but gone: 1 m away 94 % of it in Bistro, 32 % in SmokeTests' Police (against the triangles, nothing in between; areas/gi, glow_near_design)
+        static constexpr int glow_pieces_v = 1024;
+        static bool GlowPieces(void) noexcept { static const bool s = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_PIECES"); return p && p[0] == '1'; }(); return s; }
+        struct glow_piece { v3 m_C, m_N; float m_A; v3 m_Power; v3 m_Lo, m_Hi; int m_Child = -1; };       // its power's centre; its power's mean normal: 1 long for a flat piece, 0 for one that glows all round; its box
+        static float GlowSize(const glow_piece& P) noexcept { return (P.m_Hi - P.m_Lo).Length(); }
+        static void AddGlowTriangle(auto& I, const v3& A, const v3& B, const v3& C, const v3& N, const v3& Power) noexcept
+        {   // (a large one in up to 32 x 32 parts of half a metre)
+            const float Long = std::max({ (B - A).Length(), (C - B).Length(), (A - C).Length() }) * std::max(I.m_MeanScale, 1e-6f);
+            const int n = std::clamp(int(std::ceil(Long * 2.0f)), 1, 32);
+            const v3 U = (B - A) * (1.0f / float(n)), V = (C - A) * (1.0f / float(n)), Share = Power * (1.0f / float(n * n));
+            const float Area = 0.5f * U.Cross(V).Length();
+            const auto Put = [&](const v3& P, const v3& Q, const v3& R)
+            {
+                const v3 Lo{ std::min({ P.m_X, Q.m_X, R.m_X }), std::min({ P.m_Y, Q.m_Y, R.m_Y }), std::min({ P.m_Z, Q.m_Z, R.m_Z }) }, Hi{ std::max({ P.m_X, Q.m_X, R.m_X }), std::max({ P.m_Y, Q.m_Y, R.m_Y }), std::max({ P.m_Z, Q.m_Z, R.m_Z }) };
+                I.m_GlowTris.push_back({ (P + Q + R) * (1.0f / 3.0f), N, Area, Share, Lo, Hi });
+            };
+            for (int i = 0; i < n; ++i) for (int j = 0; i + j < n; ++j)
+            {
+                const v3 P = A + U * float(i) + V * float(j);
+                Put(P, P + U, P + V);
+                if (i + j + 1 < n) Put(P + U, P + U + V, P + V);
+            }
+        }
+        // An instance's pieces as a tree (mesh space): the root is all of it, a piece's two halves hold the same power each, cut across its longest side
+        static void BuildGlowNodes(auto& I) noexcept
+        {
+            auto& T = I.m_GlowTris; auto& Nd = I.m_GlowNodes; Nd.clear();
+            if (T.empty()) return;
+            const auto Sum = [&](int b, int e)
+            {
+                glow_piece P{ v3{ 0, 0, 0 }, v3{ 0, 0, 0 }, 0.0f, v3{ 0, 0, 0 }, T[b].m_Lo, T[b].m_Hi }; float W = 0;
+                for (int i = b; i < e; ++i)
+                {
+                    const auto& t = T[i]; const float w = Lum(t.m_Power);
+                    P.m_C = P.m_C + t.m_C * w; P.m_N = P.m_N + t.m_N * w; P.m_A += t.m_A; P.m_Power = P.m_Power + t.m_Power; W += w;
+                    P.m_Lo = { std::min(P.m_Lo.m_X, t.m_Lo.m_X), std::min(P.m_Lo.m_Y, t.m_Lo.m_Y), std::min(P.m_Lo.m_Z, t.m_Lo.m_Z) }; P.m_Hi = { std::max(P.m_Hi.m_X, t.m_Hi.m_X), std::max(P.m_Hi.m_Y, t.m_Hi.m_Y), std::max(P.m_Hi.m_Z, t.m_Hi.m_Z) };
+                }
+                P.m_C = P.m_C * (1.0f / std::max(W, 1e-30f)); P.m_N = P.m_N * (1.0f / std::max(W, 1e-30f)); return P;
+            };
+            struct work { int m_Node, m_b, m_e; };
+            const auto Less = [&](const work& a, const work& b) { return GlowCost(Nd[a.m_Node]) < GlowCost(Nd[b.m_Node]); };
+            std::vector<work> Q, Ends; Nd.reserve(2 * glow_pieces_v); Nd.push_back(Sum(0, int(T.size()))); Q.push_back({ 0, 0, int(T.size()) });
+            while (!Q.empty() && int(Nd.size()) < 2 * glow_pieces_v - 1)
+            {
+                std::pop_heap(Q.begin(), Q.end(), Less); const work K = Q.back(); Q.pop_back();
+                if (K.m_e - K.m_b < 2) { Ends.push_back(K); continue; }
+                const v3 S = Nd[K.m_Node].m_Hi - Nd[K.m_Node].m_Lo;
+                const int Ax = S.m_X >= S.m_Y && S.m_X >= S.m_Z ? 0 : S.m_Y >= S.m_Z ? 1 : 2;
+                const auto Key = [Ax](const glow_piece& t) { return Ax == 0 ? t.m_C.m_X : Ax == 1 ? t.m_C.m_Y : t.m_C.m_Z; };
+                std::sort(T.begin() + K.m_b, T.begin() + K.m_e, [&](const auto& a, const auto& b) { return Key(a) < Key(b); });
+                float W = 0, Half = 0; for (int i = K.m_b; i < K.m_e; ++i) W += Lum(T[i].m_Power);
+                int m = K.m_b; while (m < K.m_e - 1 && Half < 0.5f * W) Half += Lum(T[m++].m_Power);
+                Nd[K.m_Node].m_Child = int(Nd.size());
+                for (const auto& [b, e] : { std::pair{ K.m_b, m }, std::pair{ m, K.m_e } }) { Nd.push_back(Sum(b, e)); Q.push_back({ int(Nd.size()) - 1, b, e }); std::push_heap(Q.begin(), Q.end(), Less); }
+            }
+            Ends.insert(Ends.end(), Q.begin(), Q.end());
+            // Only the glow that gets out of its own lamp counts: a bulb's shell shines into itself too, and in Bistro that is 31 % of all of it (tools/glow_pieces_check.cpp). 16 ways out of every last
+            // piece, from places on its triangles; what meets glow within the piece's size is lost. The larger pieces are the sums of theirs
+            const auto& M = *I.m_pMesh;
+            for (const auto& K : Ends)
+            {
+                auto& P = Nd[K.m_Node]; constexpr int nRays = 16; const float Reach = GlowSize(P) + 0.05f / std::max(I.m_MeanScale, 1e-6f);
+                float W = 0, At = 0; for (int i = K.m_b; i < K.m_e; ++i) W += Lum(T[i].m_Power);
+                v3 C{ 0, 0, 0 }, N{ 0, 0, 0 }; int nOut = 0; std::uint32_t Rnd = std::uint32_t(K.m_Node) * 0x9E3779B9u + 1u;
+                const auto U = [&] { Rnd ^= Rnd << 13; Rnd ^= Rnd >> 17; Rnd ^= Rnd << 5; return float(Rnd >> 8) * (1.0f / 16777216.0f); };
+                for (int r = 0, i = K.m_b; r < nRays; ++r)
+                {
+                    const float Want = (float(r) + U()) / float(nRays) * W;
+                    while (i < K.m_e - 1 && At + Lum(T[i].m_Power) < Want) At += Lum(T[i++].m_Power);
+                    const float z = 2.0f * U() - 1.0f, a = 6.2831853f * U(), s = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                    v3 D = T[i].m_N + v3{ s * std::cos(a), z, s * std::sin(a) }; D = D * (1.0f / std::max(D.Length(), 1e-6f));      // (as a flat glow shines: by the cosine)
+                    float Len = Reach, u, v; int Tri = -1;
+                    if (M.Cast(T[i].m_C + T[i].m_N * (1e-4f / std::max(I.m_MeanScale, 1e-6f)), D, Len, Tri, u, v) && std::size_t(Tri) < I.m_GlowIs.size() && I.m_GlowIs[std::size_t(Tri)]) continue;
+                    ++nOut; C = C + T[i].m_C; N = N + T[i].m_N;
+                }
+                const float Out = float(nOut) / float(nRays); P.m_A *= Out; P.m_Power = P.m_Power * Out;
+                if (nOut) { P.m_C = C * (1.0f / float(nOut)); P.m_N = N * (1.0f / float(nOut)); }
+            }
+            for (int k = int(Nd.size()) - 1; k >= 0; --k)
+                if (auto& P = Nd[k]; P.m_Child >= 0)
+                {
+                    const auto &a = Nd[P.m_Child], &b = Nd[P.m_Child + 1]; const float wa = Lum(a.m_Power), wb = Lum(b.m_Power), w = 1.0f / std::max(wa + wb, 1e-30f);
+                    P.m_A = a.m_A + b.m_A; P.m_Power = a.m_Power + b.m_Power; P.m_C = (a.m_C * wa + b.m_C * wb) * w; P.m_N = (a.m_N * wa + b.m_N * wb) * w;
+                }
+            T.clear(); T.shrink_to_fit(); I.m_GlowIs.clear(); I.m_GlowIs.shrink_to_fit();
+        }
+        // What a piece loses by being one: its power by its size
+        static float GlowCost(const glow_piece& P) noexcept { const float s = GlowSize(P); return Lum(P.m_Power) * s * s; }
+        // The world's pieces: every instance's root, then always the one split that costs most, up to glow_pieces_v
+        void BuildGlowPieces(void) noexcept
+        {
+            m_GlowPieces.clear();
+            struct work { float m_Cost; int m_Inst, m_Node; bool operator < (const work& o) const noexcept { return m_Cost < o.m_Cost; } };
+            std::vector<work> Q, Done;
+            const auto Add = [&](int i, int n)
+            {
+                const auto& I = m_Instances[std::size_t(i)]; const auto& P = I.m_GlowNodes[std::size_t(n)]; const float s2 = I.m_MeanScale * I.m_MeanScale;
+                if (Lum(P.m_Power) <= 0.0f) return;
+                if (P.m_Child < 0) Done.push_back({ 0, i, n }); else { Q.push_back({ GlowCost(P) * s2 * s2, i, n }); std::push_heap(Q.begin(), Q.end()); }
+            };
+            for (int i = 0; i < int(m_Instances.size()); ++i)
+                if (const auto& I = m_Instances[std::size_t(i)]; I.m_bAlive && Transports(I) && !I.m_bProvisional && !I.m_GlowNodes.empty()) Add(i, 0);
+            while (!Q.empty() && int(Q.size() + Done.size()) < glow_pieces_v)
+            {
+                std::pop_heap(Q.begin(), Q.end()); const work K = Q.back(); Q.pop_back();
+                const int c = m_Instances[std::size_t(K.m_Inst)].m_GlowNodes[std::size_t(K.m_Node)].m_Child;
+                Add(K.m_Inst, c); Add(K.m_Inst, c + 1);
+            }
+            Done.insert(Done.end(), Q.begin(), Q.end());
+            for (const auto& K : Done)
+            {
+                const auto& I = m_Instances[std::size_t(K.m_Inst)]; const auto& P = I.m_GlowNodes[std::size_t(K.m_Node)]; const float s = I.m_MeanScale, m = std::min(P.m_N.Length(), 1.0f);
+                m_GlowPieces.push_back({ I.m_L2W * P.m_C, m > 1e-4f ? NormalToWorld(I, P.m_N) * m : v3{ 0, 0, 0 }, P.m_A * s * s, P.m_Power * (1.0f / std::max(P.m_A, 1e-30f)), v3{ 0.5f * GlowSize(P) * s, 0, 0 }, v3{ 0, 0, 0 } });      // (m_Power: its radiance here; m_Lo.x: its reach about its centre)
             }
         }
 
@@ -3602,12 +3722,22 @@ namespace xlionrender::gi
         // G5: the emitter list as the GPU's light sampling reads it: per emitter (gpu_emitter_v words) its world center 3, normal 3, area,
         // radiance now 3 (the emissive scale in it), instance, surfel. Room: what the table is packed with for Count of them
         static constexpr std::uint32_t gpu_emitter_v = 12;
-        std::size_t EmitterCount() const noexcept { return m_Em.size(); }
+        std::size_t EmitterCount() const noexcept { return GlowPieces() ? m_GlowPieces.size() : m_Em.size(); }
         static constexpr std::uint32_t GPUEmitterRoom(std::uint32_t Count) noexcept { return std::max<std::uint32_t>(1024, 2 * Count); }
         void GPUEmitters(std::vector<std::uint32_t>& Out) const noexcept
         {
             Out.clear(); Out.reserve(m_Em.size() * gpu_emitter_v);
             const auto F = [](float f) { return std::bit_cast<std::uint32_t>(f); };
+            if (GlowPieces())      // (the 11th word: the piece's reach, not an instance)
+            {
+                for (const auto& P : m_GlowPieces)
+                {
+                    const v3 Le = P.m_Power * m_Setup.m_EmissiveScale;
+                    const std::uint32_t W[gpu_emitter_v] = { F(P.m_C.m_X), F(P.m_C.m_Y), F(P.m_C.m_Z), F(P.m_N.m_X), F(P.m_N.m_Y), F(P.m_N.m_Z), F(P.m_A), F(Le.m_X), F(Le.m_Y), F(Le.m_Z), F(P.m_Lo.m_X), 0u };
+                    Out.insert(Out.end(), W, W + gpu_emitter_v);
+                }
+                return;
+            }
             for (std::size_t k = 0; k < m_Em.size(); ++k)
             {
                 const auto& E = m_Em[k]; const v3 Le = EmitterRadiance(k);
@@ -3631,7 +3761,7 @@ namespace xlionrender::gi
             static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u) | (xlionrender::Env("XLION_VOX_NO_CUT") ? 4096u : 0u)
                                                  | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
             static const std::uint32_t s_MarkShare = xlionrender::Env("XLION_VOX_MARK_SHARE") ? 32768u : 0u;      // (xlionrender_gi_ref.glsl VoxMain: one work group in four marks what its candidates see)
-            D[11] = s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
+            D[11] = (GlowPieces() ? 65536u : 0u) | s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
             D[12] = std::bit_cast<std::uint32_t>(m_Setup.m_RayUncertainty);
             D[13] = m_Setup.m_bEmitterSampling ? 1u : 0u;
         }
@@ -4953,6 +5083,8 @@ namespace xlionrender::gi
             std::vector<v3>         m_SurfAlbedo, m_SurfEmission;     // per fine surfel (SetSurfelMaterial; empty: m_Albedo, none)
             std::vector<v3>         m_TriAlbedo;                      // per triangle (SetTriangleAlbedo; empty: the surfels')
             std::vector<std::array<float, 4>> m_TriSpec;              // per triangle: F0's color, roughness (SetTriangleSpecular; empty: none - reflections' hits see no highlight)
+            std::vector<glow_piece> m_GlowTris, m_GlowNodes;    // (XLION_VOX_GLOW_PIECES) the glowing triangles while they come; the pieces' tree
+            std::vector<std::uint8_t> m_GlowIs;                 // (the same) per triangle of the mesh while they come: it glows
             std::vector<v3>         m_SurfEmitPower, m_SurfEmissionPoint; // per fine surfel: the power its triangles emit (SetTriangleEmission, batch by batch), and its emission sampled at its center (SetSurfelMaterial)
             v3                      m_EmitUnassigned{ 0, 0, 0 };      // the emitted power of triangles no surfel represents (none of their vertices' surfels faces their way)
             int                     m_nEmitUnassigned = 0;
@@ -5448,6 +5580,7 @@ namespace xlionrender::gi
 
         void RebuildEmitterList() noexcept
         {
+            if (GlowPieces()) BuildGlowPieces();
             m_Emitters.clear(); m_Em.clear();
             for (int i = 0; i < int(m_Instances.size()); ++i)
             {
@@ -5818,6 +5951,7 @@ namespace xlionrender::gi
         bool                                    m_bLinksExist = false;  // G5: the link pump ran (with sampling turned on: its links cleared once)
         std::vector<gpu_op>                     m_GPUOps;               // G4: the estimator changes for the GPU's copy (TakeGPUOps)
         float                                   m_RayUsMean = 50, m_RayUsDev = 50, m_RayUsHi = 0;     // the governor's running cost of a ray (us), and the slowest seen lately
+        std::vector<glow_piece>                 m_GlowPieces;               // (XLION_VOX_GLOW_PIECES) the world's glowing pieces, the GPU's list
         int                                     m_nEmitters = 0;
         unsigned                                m_nUpdates = 0;
         int                                     m_nLinkRebuilds = 0;        // (tests)
