@@ -272,7 +272,7 @@ int main()
                    , W.InstanceCount(), nSurfels, nActive, Fine, Coarse, budget_v, First, Ms / std::max(Frames - 1, 1), Frames + 1, nActive * 16 / 1024);
         CHECK(Coarse > 0 && Fine > 0, "the city uses one level only (fine %d, coarse %d)", Fine, Coarse);
         {   // Dump (the GI baseline's DumpGI): every active surfel, one line each after the setup and the column names
-            const auto Path = (std::filesystem::temp_directory_path() / "xlionrender_gi_dump_test.csv").string();
+            const auto Path = (std::filesystem::temp_directory_path() / ("xlionrender_gi_dump_test_" + std::to_string(std::random_device{}()) + ".csv")).string();
             const int  n    = W.Dump(Path.c_str());
             std::ifstream In(Path);
             int nLines = 0;
@@ -2297,6 +2297,7 @@ int main()
         for (int f = 0; f < 160; ++f)
         {
             if (f < 30) W.SetTransform(iW, xmath::fmat4::fromTranslation({ 0.03f * float(f), 0, 0 }));
+            W.m_Setup.m_TraceAllowanceMs = f == 39 ? 0.0f : 0.05f;      // (the moving wall's backlog drained without a limit before the count: on a busy PC ten slices of 0.05 ms were not enough, and the check failed)
             W.Update(L, { 0, 1, 4 }, f < 30 ? 1 << 10 : 64, 26000 + f);
             if (f >= 40 && f < 140) MaxChanged = std::max(MaxChanged, W.ShownChanged(iF).size());     // (settled: before the first ShowAllAgain below, which makes every one again)
             if (f % 10 != 9 || f < 139) continue;
@@ -2806,7 +2807,7 @@ int main()
         CHECK(nDenormal == 0, "%d validities decayed under 1e-6 instead of to 0", nDenormal);
     }
 
-    if (g_nErrors) return 1;
+    if (g_nErrors) { std::printf("%d checks failed, the rest not run\n", g_nErrors); return 1; }
     // 6m. A transparent pane (SetSeeThrough: its material has alpha) over a floor under the sky: the floor's light comes through it as
     //     if it were not there; opaque, the pane shades the floor
     {
