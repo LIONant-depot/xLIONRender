@@ -277,6 +277,12 @@ namespace xlionrender
                     if (O.m_Phase != ride_now::SITS || std::pair(Si->second.m_Along, O.m_Seat) > std::pair(Seat.m_Along, m_Rides[Rider].m_Seat)) return false;
             return true;
         }
+        // Who rides and does not steer looks ahead: their own stick moves nothing. (It drew one of the hands that hold the front one 14 cm off to a side. Looking where the mount is asked to go, as who steers does, twisted the trunk 30 degrees in a turn)
+        bool RidesAlong(std::uint64_t Rider) noexcept
+        {
+            const auto Ri = m_Rides.find(Rider); if (Ri == m_Rides.end() || Ri->second.m_Phase != ride_now::SITS || !RideLook()) return false;
+            const auto Si = m_Seats.find(Ri->second.m_Seat); return Si != m_Seats.end() && !Steers(Rider, Si->second);
+        }
         void Halt(std::uint64_t Mount) noexcept { WithMover(Mount, [](xlioncore::locomotion& M) noexcept { M.m_Move = xmath::fvec3(0, 0, 0); }); }
         // It walks to the mount's side, round what stands in the way. 1: it is there; -1: it cannot get there; 0: on its way
         int Comes(const xecs::component::entity& Ent, comes_now& C, const seat_seen& S, const xmath::fvec3& Body, xlioncore::locomotion& L, float Dt) noexcept
@@ -2668,6 +2674,7 @@ namespace xlionrender
                     // body (its facing, below) follows the velocity the controller builds up: the gaze leads the hips, the feet and the travel
                     xmath::fvec3 Want = A.m_FacePlan.m_Head;      // (the facing arbiter's)
                     if (Want.Length() < 0.1f) Want = A.m_MoveAhead.Length() > 0.3f ? A.m_MoveAhead : xmath::fvec3(0, 0, 0);
+                    if (RidesAlong(Ent.m_Value)) Want = xmath::fvec3(0, 0, 0);
                     float Yaw = 0;
                     if (Want.LengthSq() > 0) { const auto F = pT->m_Rotation.ConjugateCopy() * Want; Yaw = xanimation::SameSide(std::atan2(F.m_X, F.m_Z), A.m_bTip ? 0.0f : A.m_AheadYaw); }      // (a clip that turns goes round its own way)
                     if (const auto Lt = m_Poser.m_Tracks.find(Ent.m_Value); pLoco && pLoco->m_nSolid > 0 && Lt != m_Poser.m_Tracks.end() && !A.m_bTip && pBody)
