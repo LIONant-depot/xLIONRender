@@ -29,7 +29,7 @@ namespace xlionrender::gi
     public:
 
         // The SPIR-V of the shaders (shaders/xlionrender_gi_*_comp.glsl)
-        struct shaders { std::span<const std::uint32_t> m_Pass, m_Scatter, m_Commit, m_Ops, m_Filter, m_Expand, m_Means, m_Cube, m_Migrate, m_ReadBack, m_Links, m_Solve, m_Ghosts, m_Probes, m_Clip, m_Ref, m_Vox; };     // (m_Links, m_Solve: optional, experiment D)
+        struct shaders { std::span<const std::uint32_t> m_Pass, m_Scatter, m_Commit, m_Ops, m_Filter, m_Expand, m_Means, m_Cube, m_Migrate, m_ReadBack, m_Links, m_Solve, m_Ghosts, m_Probes, m_Clip, m_Ref, m_Vox, m_Vox16; };     // (m_Links, m_Solve: optional, experiment D)
 
         int m_CharactersIn = 0;      // (gi::CharactersInLight: whose rays start where the characters' pieces are too - 1 the path traced view's, 2 the voxels' as well. Their shaders are the ones made for it)
         bool Init(xgpu::device& Device, const shaders& S) noexcept
@@ -55,7 +55,8 @@ namespace xlionrender::gi
                 && (S.m_Probes.empty() || (m_bProbes = Make("gi: probes", m_Shader[13], m_ProbesC, S.m_Probes, 7, 32)) || true)
                 && (S.m_Clip.empty() || (m_bClip = Make("gi: clip", m_Shader[14], m_ClipC, S.m_Clip, 8, 48)) || true)
                 && (S.m_Ref.empty() || (m_bRef = Make("gi: ref", m_Shader[15], m_RefC, S.m_Ref, 7, 32)) || true)
-                && (S.m_Vox.empty() || (m_bVox = Make("gi: vox", m_Shader[16], m_VoxC, S.m_Vox, 9, 32, 1)) || true);
+                && (S.m_Vox.empty() || (m_bVox = Make("gi: vox", m_Shader[16], m_VoxC, S.m_Vox, 9, 32, 1)) || true)
+                && (S.m_Vox16.empty() || (m_bVox16 = Make("gi: vox 16", m_Shader[17], m_Vox16C, S.m_Vox16, 9, 32, 1)) || true);
         }
 
         // Before world::Update: what the GPU wrote two frames ago or earlier (that frame is done: xGPU keeps one in flight, its EndFrame
@@ -954,7 +955,10 @@ namespace xlionrender::gi
         void SetMovers(std::vector<mover>&& M, float Alpha, float ValidStep) noexcept { m_Movers = std::move(M); m_MoverAlpha = Alpha; m_MoverValidStep = ValidStep; }
         // XLION_VOX_LANES=16 (without characters in the rays): the voxel rays in work groups of 16, not 4: faster from some 8,192 rays a frame on, slower at 2,048
         // (32,768 rays with XLION_VOX_MARK_SHARE: 2.39 -> 1.71 ms, laptop RTX 3070, 2026-12-27; the flicker is the ray count's, not the groups')
-        static int VoxLanes(void) noexcept { static const int s = [] { const char* p = xlionrender::Env("XLION_VOX_LANES"); return p && CharactersInLight()[0] < 2 && std::atoi(p) == 16 ? 16 : 4; }(); return s; }
+        // XLION_VOX_LANES=16: the room's rays in groups of 16 when there are many of them. Launching a group has its price: groups of 16 halved the dark room's rays (33,000 a frame) together with
+        // XLION_VOX_MARK_SHARE, and with Bistro's 2,048 they were slower, as its rays wait for each other
+        static constexpr int vox_lanes_v = 4, vox_many_rays_v = 8192;
+        static bool Vox16(void) noexcept { static const bool s = [] { const char* p = xlionrender::Env("XLION_VOX_LANES"); return p && CharactersInLight()[0] < 2 && std::atoi(p) == 16; }(); return s; }
         // The light's own clock: the wall's, or with XLION_FIXED_STEP=1 and XLION_MAX_FPS=<n> (a test's, xlioncore_test_clock.h) 1/n s a step of the voxels: with XLION_VOX_RAYS=<rays> a light test
         // then gives the same on a busy PC. VoxStep moves it, once a frame (one view with GI). It starts at an hour: 0 means never
         static std::chrono::steady_clock::time_point VoxClock(bool bStep = false) noexcept
@@ -1162,9 +1166,10 @@ namespace xlionrender::gi
             if (s_Seen > 0)
             {
                 Push.m_First |= 128;
-                if (bLit) { auto Fd = Push; Fd.m_Bounces = -7; Fd.m_Count = s_Seen; Fd.m_Epoch = HalfW; Window.Dispatch(m_VoxC, B, VoxTex, &Fd, sizeof(Fd), (s_Seen + VoxLanes() - 1) / VoxLanes()); }
+                if (bLit) { auto Fd = Push; Fd.m_Bounces = -7; Fd.m_Count = s_Seen; Fd.m_Epoch = HalfW; Window.Dispatch(m_VoxC, B, VoxTex, &Fd, sizeof(Fd), (s_Seen + vox_lanes_v - 1) / vox_lanes_v); }
             }
-            if (PerFrame > 0) Window.Dispatch(m_VoxC, B, VoxTex, &Push, sizeof(Push), (PerFrame + VoxLanes() - 1) / VoxLanes());      // (0: settled - the movers' probes below only)
+            const bool b16 = m_bVox16 && PerFrame >= vox_many_rays_v;
+            if (PerFrame > 0) Window.Dispatch(b16 ? m_Vox16C : m_VoxC, B, VoxTex, &Push, sizeof(Push), b16 ? (PerFrame + 15) / 16 : (PerFrame + vox_lanes_v - 1) / vox_lanes_v);      // (0: settled - the movers' probes below only)
             m_VoxRaysSince += double(PerFrame);
             if (!m_Movers.empty())
             {   // Milestone A: the movers' probes (milestone_a_impl_2026-11-13.md), inside the rays' timed slice: the ray budget pays for them
@@ -1188,12 +1193,12 @@ namespace xlionrender::gi
                 {
                     auto Pr = Push; Pr.m_Bounces = -8; Pr.m_First = int(Base); Pr.m_Count = int(m_Movers.size() * 12 * probe_rays_v); { static const bool s_bUnlit = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '4'; }(); static const bool s_bNoCast = [] { const char* p = xlionrender::Env("XLION_MOVER_PROBES"); return p && p[0] == '5'; }(); Pr.m_Epoch = int(probe_rays_v) | (s_bUnlit ? 0x10000 : 0) | (s_bNoCast ? 0x20000 : 0); static const bool s_bPull = [] { const char* p = xlionrender::Env("XLION_MOVER_PULL"); return p && p[0] == '1'; }(); if (s_bPull) Pr.m_Epoch |= 0x40000; }      // (XLION_MOVER_PULL=1: a probe stays on its character's side of walls and floors)
                          // (XLION_MOVER_PROBES=4, C52 narrowing: the probes' hits unlit)
-                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a ray)
+                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + vox_lanes_v - 1) / vox_lanes_v);      // (a lane a ray)
                     Pr.m_Bounces = -9; Pr.m_Count = int(m_Movers.size() * 12);
-                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + VoxLanes() - 1) / VoxLanes());      // (a lane a probe: the sum, the mean)
+                    Window.Dispatch(m_VoxC, B, VoxTex, &Pr, sizeof(Pr), (Pr.m_Count + vox_lanes_v - 1) / vox_lanes_v);      // (a lane a probe: the sum, the mean)
                 }
             }
-            if (s_Relight > 0) { auto Rl = Push; Rl.m_First = (Push.m_First & ~32) | 64; Rl.m_Count = s_Relight; Window.Dispatch(m_VoxC, B, VoxTex, &Rl, sizeof(Rl), (s_Relight + VoxLanes() - 1) / VoxLanes()); }
+            if (s_Relight > 0) { auto Rl = Push; Rl.m_First = (Push.m_First & ~32) | 64; Rl.m_Count = s_Relight; Window.Dispatch(m_VoxC, B, VoxTex, &Rl, sizeof(Rl), (s_Relight + vox_lanes_v - 1) / vox_lanes_v); }
             return true;
         }
         // (VoxQuiet - rays one frame in 8 - only once enough rays went out since the last change: it had begun 1 to 5 s after one, and a still view took
@@ -1597,8 +1602,10 @@ namespace xlionrender::gi
         }
 
         xgpu::device*                       m_pDevice = nullptr;
-        xgpu::shader                        m_Shader[17];
+        xgpu::shader                        m_Shader[18];
         xgpu::compute                       m_RefC;             // the ground truth: RefStep
+        xgpu::compute                       m_Vox16C;           // (XLION_VOX_LANES=16: the room's rays in groups of 16)
+        bool                                m_bVox16 = false;
         xgpu::compute                       m_VoxC;             // the voxel rays
         xgpu::buffer                        m_RefSampleB, m_RefAccumB;
         std::array<float, 3>                m_VoxAnchor{};

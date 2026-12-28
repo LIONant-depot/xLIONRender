@@ -237,8 +237,8 @@ namespace xlionrender
                 ? std::span<const std::uint32_t>{ s_GISurfelPassComp }
                 : std::span<const std::uint32_t>{ s_GISurfelPassCompNoClustered };
             const int Chars = m_pGITrace->m_CharactersIn = gi::CharactersInLight()[0];
-            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : gi::gpu_trace::VoxLanes() == 16 ? std::span<const std::uint32_t>{ s_GIVox16Comp } : std::span<const std::uint32_t>{ s_GIVoxComp };
-            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp }) )
+            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : std::span<const std::uint32_t>{ s_GIVoxComp };
+            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp, gi::gpu_trace::Vox16() ? std::span<const std::uint32_t>{ s_GIVox16Comp } : std::span<const std::uint32_t>{} }) )
                 { m_pGITrace.reset(); m_bGITraceFailed = true; }
         }
         // The light lives on the GPU (m_bGPUOwned). Turned off, the GPU's light comes back into the world first (a read back: one frame
