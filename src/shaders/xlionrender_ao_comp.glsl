@@ -117,7 +117,7 @@ float RawAO(in const ivec2 p, in const ivec2 Q, in const float z, in const vec3 
                 vec2 h = vec2(acos(clamp(c.x, -1.0, 1.0)), acos(clamp(c.y, -1.0, 1.0)));
                 h = side == 0 ? clamp((n + h + HALF_PI) / PI, 0.0, 1.0) : clamp((n - h.yx + HALF_PI) / PI, 0.0, 1.0);
                 h = h * h * (3.0 - 2.0 * h);
-                const uvec2 b = uvec2(floor(vec2(min(h.x, h.y), max(h.x, h.y)) * 32.0));
+                const uvec2 b = uvec2(floor(vec2(min(h.x, h.y), max(h.x, h.y)) * 32.0 + ((Push.Mode & 16u) != 0u ? 0.5 : 0.0)));      // (XLION_AO_EVEN: to the nearest sector. Rounded down, a sample a hair above the plane on one side blocked a whole sector: open ground 2 to 3 % too dark)
                 const uint lo = b.x < 32u ? 0xFFFFFFFFu << b.x : 0u;
                 const uint hi = b.y != 0u ? 0xFFFFFFFFu >> (32u - b.y) : 0u;
                 if (bGi) { const uint New = (lo & hi) & ~Mask; if (New != 0u) GiS += texelFetch(LastHDR, Qs, 0).rgb * (float(bitCount(New)) / 32.0); }

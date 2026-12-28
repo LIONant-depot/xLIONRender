@@ -4184,6 +4184,7 @@ namespace xlionrender
                     const float  P11 = std::sqrt(pM[1] * pM[1] + pM[5] * pM[5] + pM[9] * pM[9]);
                     // (two dispatches: the raw AO, then its 4 x 4 filter - the pattern's rotations summed: each frame good on its own - and a third
                     // of the way from the history)
+                    static const std::uint32_t s_AOEven = [] { const char* p = xlionrender::Env("XLION_AO_EVEN"); return p && p[0] == '1' ? 16u : 0u; }();      // (xlionrender_ao_comp.glsl: sectors to the nearest, not down)
                     details::push_ao Push{ std::uint32_t(View.m_GIScreenWidth), std::uint32_t(View.m_GIScreenHeight), std::uint32_t(GIScreenDivisor()), 0u
                                          , s_AORadius > 0.0f ? s_AORadius : Scene.m_GI.m_AORadius, Scene.m_GI.m_AOThickness, 0.5f * float(View.m_GIScreenHeight) * P11, m_GatherTableBase, 0u, 0.33f };     // (no history: each frame good on its own - HypeHype's; moving looks as still)
                     auto Buffers  = std::array<xgpu::buffer*, 5>{ &View.m_GIScreenBuffer, &View.m_GIGatherTable, &View.m_AOPrev, &View.m_AO, &View.m_AORaw };
@@ -4200,7 +4201,7 @@ namespace xlionrender
                         for( int t = 0; t < 4; ++t ) R.m_Textures.Add(TN[t], Textures[std::size_t(t)]);
                         R.SetU32(R.Value("gi.screen_width"), Push.m_W); R.SetU32(R.Value("gi.screen_height"), Push.m_H); R.SetU32(R.Value("gi.divisor"), Push.m_Div);
                         static const std::uint32_t s_Cortao = xlionrender::Env("XLION_AO_CORTAO") && xlionrender::Env("XLION_AO_CORTAO")[0] != '0' ? 8u : 0u;      // (prototype: xlionrender_ao_comp.glsl CortaoAO, research/cortao_review_2026-11-14.md)
-                        R.SetU32(R.Value("ao.mode_raw"), (s_bSSGI ? 4u : 0u) | s_Cortao); R.SetU32(R.Value("ao.mode_filter"), s_bSSGI ? 5u : 1u); R.SetU32(R.Value("ao.ssgi"), s_bSSGI ? 1u : 0u);
+                        R.SetU32(R.Value("ao.mode_raw"), (s_bSSGI ? 4u : 0u) | s_Cortao | s_AOEven); R.SetU32(R.Value("ao.mode_filter"), s_bSSGI ? 5u : 1u); R.SetU32(R.Value("ao.ssgi"), s_bSSGI ? 1u : 0u);
                         R.SetFloats(R.Value("ao.radius"), &Push.m_Radius, 1); R.SetFloats(R.Value("ao.thickness"), &Push.m_Thickness, 1); R.SetFloats(R.Value("ao.pixels_per_unit"), &Push.m_PixelsPerUnit, 1);
                         R.SetU32(R.Value("gi.table_base"), Push.m_TableBase);
                         R.SetSize(R.Value("gi.screen_size"), View.m_GIScreenWidth, View.m_GIScreenHeight);
@@ -4214,6 +4215,7 @@ namespace xlionrender
                     else
                     {
                     if( s_bSSGI ) Push.m_Mode = 4u;
+                    Push.m_Mode |= s_AOEven;
                     { static const bool s_bCortao = xlionrender::Env("XLION_AO_CORTAO") && xlionrender::Env("XLION_AO_CORTAO")[0] != '0'; if( s_bCortao ) Push.m_Mode |= 8u; }
                     Window.Dispatch(m_AOCompute, Buffers, Textures, &Push, sizeof(Push), GX, GY);
                     Push.m_Mode = s_bSSGI ? 5u : 1u;
