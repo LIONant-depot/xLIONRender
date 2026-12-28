@@ -8,6 +8,7 @@
 #include "features/gi/xlionrender_surfel_gi.h"
 #include "tests/xlionrender_test_no_dialogs.h"
 #include "features/gi/xlionrender_surfel_gi_chunks.h"
+#include <memory>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -416,6 +417,38 @@ int main()
         std::printf("far and back: %zu surfels near, %zu far; %d bad far, %d bad back\n", nNear, nFar, BadFar, Bad(iBounce));
         CHECK(nFar < nNear && W.InstanceLight(iBounce).size() == nNear, "the levels did not switch (%zu, %zu)", nNear, nFar);
         CHECK(BadFar == 0 && Bad(iBounce) == 0, "the surfels' light went bad far (%d) or back (%d)", BadFar, Bad(iBounce));
+    }
+
+    // 5z. The same mesh gives the same packed table every time: points as far from a cell's corner as each other were ordered by their
+    //     address, and only the nearest 4 are asked (spheres: some of the points see a surfel, some do not)
+    {
+        const auto Make = []
+        {
+            surfel_mesh M;
+            for (int b = 0; b < 6; ++b) for (int i = 0; i < 24; ++i) for (int j = 0; j < 48; ++j)       // (six spheres of 24 x 48, 0.4 wide, side by side)
+            {
+                const auto At = [&](int y, int x) { const float t = 3.14159265f * float(y) / 24, p = 6.2831853f * float(x) / 48; return v3{ std::sin(t) * std::cos(p), std::cos(t), std::sin(t) * std::sin(p) }; };
+                const v3 Q[4] = { At(i, j), At(i, j + 1), At(i + 1, j + 1), At(i + 1, j) };
+                for (const auto& T : { std::array{ 0, 1, 2 }, std::array{ 0, 2, 3 } })
+                {
+                    const int v = int(M.m_Pos.size());
+                    for (int c : T) { M.m_Pos.push_back(Q[c] * 0.2f + v3{ -1.75f + 0.7f * float(b), 0.3f, -0.4f }); M.m_Nrm.push_back(Q[c]); }
+                    M.m_Tris.push_back({ v, v + 1, v + 2 });
+                }
+            }
+            M.Bake(0.1f, 0.3f);
+            return M;
+        };
+        std::vector<std::uint32_t> First; int nOther = 0; std::vector<std::unique_ptr<char[]>> Holes;
+        for (int k = 0; k < 4; ++k)
+        {
+            auto M = Make(); M.BuildReadGrid();
+            const auto W = M.PackDerived();
+            if (k == 0) First = W; else nOther += W != First;
+            for (int h = 0; h < 4000; ++h) { Holes.push_back(std::make_unique<char[]>(std::size_t(12 + (h * 37 + k * 101) % 400))); if (h % 3 == k % 3) Holes[Holes.size() / 2].reset(); }      // (other addresses for the next)
+        }
+        CHECK(nOther == 0, "the same mesh gave another packed table %d times of 3", nOther);
+        std::printf("packed table: the same 4 times\n");
     }
 
     // 6a. No leak through a wall: a floor running under a thin wall (one mesh, as an imported building): a vertex of the floor on one

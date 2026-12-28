@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <span>
@@ -1336,7 +1337,8 @@ namespace xlionrender::gi
                         pK[Aa] = (Pa.m_D - pN[Au] * pK[Au] - pN[Av] * pK[Av]) / pN[Aa];
                         std::vector<std::pair<float, const v3*>> By;
                         for (const v3* Q : Pts) { const float d = (*Q - K).Length(); if (d < 0.75f * Cell) By.push_back({ d, Q }); }
-                        std::sort(By.begin(), By.end(), [](const auto& A, const auto& B) { return A.first < B.first || (A.first == B.first && A.second < B.second); });
+                        std::sort(By.begin(), By.end(), [](const auto& A, const auto& B)      // (as far: by where they are, not by their address, which is another one every run: the same mesh gave another table)
+                        { return A.first != B.first ? A.first < B.first : std::tie(A.second->m_X, A.second->m_Y, A.second->m_Z) < std::tie(B.second->m_X, B.second->m_Y, B.second->m_Z); });
                         for (std::size_t j = 0; j < By.size() && j < 4; ++j) CornerPts[k].push_back(By[j].second);
                     }
                     // Each facing surfel with how much of the surface around each corner sees it: the fraction of the corner's points in its
