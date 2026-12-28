@@ -842,6 +842,10 @@ namespace xlionrender
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end()) for (std::size_t i = 0; i < TI->second.m_Lock.m_Legs.size(); ++i) std::fprintf(&F, i ? ",%d" : "%d", int(TI->second.m_Lock.m_Legs[i].m_bLocked));
             std::fprintf(&F, "],\"tw\":%.4f", Tw);
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && (TI->second.m_GroundDid[0] != 0 || TI->second.m_GroundDid[1] != 0)) std::fprintf(&F, ",\"gr\":[%.4f,%.4f,%.4f]", TI->second.m_GroundDid[0], TI->second.m_GroundDid[1], TI->second.m_GroundDid[2]);      // (GROUND: the hips' way, what a short leg asked, what it got)
+            if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && !TI->second.m_GroundUnder.empty())
+            {   // (the ground under each foot: its bone, the height in the world. Without it a reader takes the floor as level, and a horse on a ramp of 15 degrees had its front feet "36 cm in the floor")
+                const float Sy = L2W.ExtractScale().m_Y; std::fprintf(&F, ",\"gu\":["); for (std::size_t i = 0; i < TI->second.m_GroundUnder.size(); ++i) std::fprintf(&F, "%s[%d,%.4f]", i ? "," : "", int(TI->second.m_GroundUnder[i][0]), P.m_Y + Sy * TI->second.m_GroundUnder[i][1]); std::fprintf(&F, "]");
+            }
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && TI->second.m_FeetGo > 0) std::fprintf(&F, ",\"about\":[%.2f,%.2f,%.2f]", TI->second.m_Pivot, TI->second.m_FeetAsk, TI->second.m_FeetGo);      // (an animal comes about: round a point so far ahead of its hips, its feet so fast)
             if (auto TI = Src.m_Tracks.find(Entity); TI != Src.m_Tracks.end() && !TI->second.m_Near.empty())
             {

@@ -438,8 +438,8 @@ namespace xlionrender
                             }
                     break;
                 case fixup::GROUND:
-                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_pLack = Entity && xlionrender::SoftLack() ? &m_Tracks[Entity].m_GroundLack : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f; const auto Gr = xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); if (Entity) m_Tracks[Entity].m_GroundDid = { Gr.m_Hips, Gr.m_LackAsk, Gr.m_Lack }; }
-                            else if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundHips = {}; Tk.m_GroundLack = {}; Tk.m_GroundDid = {}; }
+                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_pLack = Entity && xlionrender::SoftLack() ? &m_Tracks[Entity].m_GroundLack : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f; const auto Gr = xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); if (Entity) m_Tracks[Entity].m_GroundDid = { Gr.m_Hips, Gr.m_LackAsk, Gr.m_Lack }; if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundPitch = Gr.m_Pitch; Tk.m_GroundUnder.clear(); if (Gr.m_Pitch != 0 || Gr.m_Hips != 0) for (std::size_t i = 0; i < Ground.size(); ++i) if (Ground[i].m_bHit) Tk.m_GroundUnder.push_back({ float(S.m_Warp.m_Legs[i].m_Foot), Ground[i].m_Height }); } }
+                            else if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundHips = {}; Tk.m_GroundLack = {}; Tk.m_GroundDid = {}; Tk.m_GroundPitch = 0; Tk.m_GroundUnder.clear(); }
                     break;
                 case fixup::FOOT_LOCK:
                             if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
@@ -1260,6 +1260,8 @@ namespace xlionrender
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::ground_hips                 m_GroundHips;   // (GROUND: how far the hips went after the ground)
             xanimation::ground_hips                 m_GroundLack;   // (GROUND, on all fours: how far they came down for a standing leg that is too short)
+            std::vector<std::array<float, 2>>       m_GroundUnder;          // (GROUND, for a recording: a foot's bone and how high the ground is under it, model units; empty on level ground)
+            float                                   m_GroundPitch = 0;      // (GROUND, on all fours: how far the hill tilted the back; rad, the front up)
             std::array<float, 3>                    m_GroundDid{};  // (GROUND, for a recording: the hips' way, what the short leg asked, what it got; model units)
             xanimation::landing_give                m_Give; xanimation::righting m_Right; std::chrono::steady_clock::time_point m_RightT{}; xanimation::landing_blow m_Fell; float m_GiveT = 0, m_Gather = 0;      // (a landing's blow in the legs; how the hips came down, model units; Gather: how far it is down on its legs before a leap, of their length: who sends it says it, each frame)
             std::vector<xmath::fquat>               m_LegWas, m_LegOff, m_LegClip, m_LegClipWas; float m_LegFade = 0, m_HipsUp = 1; bool m_bOffFeet = false; xmath::fvec3 m_HipClip{ 0, 0, 0 }, m_HipClipWas{ 0, 0, 0 }, m_HipWas{ 0, 0, 0 }, m_HipOff{ 0, 0, 0 };     // (the legs as last drawn, and what is left of the change of hands between the lock and the floor)

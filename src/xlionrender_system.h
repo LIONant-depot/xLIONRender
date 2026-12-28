@@ -408,7 +408,10 @@ namespace xlionrender
                     }
                     R.m_Way = Way;
                 }
-                if (bSits && RiderCalm()) { At.m_Sits.m_Calm = R.m_Calm.Tick(At.m_Sits.m_Tilt * xmath::fvec3(0, 1, 0), R.m_Dt); At.m_Sits.m_bCalm = true; }
+                if (bSits && RiderCalm()) { auto Up = At.m_Sits.m_Tilt * xmath::fvec3(0, 1, 0);
+                    // (on a hill the hips go with the saddle, the trunk stays as upright as on the flat, within a degree or so on 15: riders sit parallel to the trees. It tipped back 7 degrees going up 15, and forward 7 going down. Against: the trunk goes with the hips a little yet)
+                    if (const auto Ti = m_Poser.m_Tracks.find(St.m_Mount); RideHill() && Ti != m_Poser.m_Tracks.end() && Ti->second.m_GroundPitch != 0) { constexpr float Against = 0.2f; const auto Ahead = At.m_Q.ConjugateCopy() * xmath::fvec3(std::sin(R.m_Way), 0, std::cos(R.m_Way)); Up = xanimation::details::AxisAngle(Ahead.Cross(xmath::fvec3(0, 1, 0)), -(1 + Against) * Ti->second.m_GroundPitch) * Up; }
+                    At.m_Sits.m_Calm = R.m_Calm.Tick(Up, R.m_Dt); At.m_Sits.m_bCalm = true; }
                 // (somebody sits ahead on the same mount: it holds them by the waist. Kept in the seat's frame, so that the hands let go gently of one who is gone)
                 if (RideHold())
                 {
@@ -428,6 +431,18 @@ namespace xlionrender
             }
         }
         // Once a frame, before what a character does by itself: true, it rides (and does nothing else)
+        // The player's one Action button beside a mount: is there a free seat at hand? Its getting-on place within 2.5 m of a person's size, on either side, and not behind the body (a handle is used from 1.5 m; a horse is larger, and it walks there itself)
+        bool SeatAtHand(std::uint64_t Me, const xmath::fvec3& Body, float Yaw, float Sc) noexcept
+        {
+            const auto Off = [](const xmath::fvec3& V) { return std::hypot(V.m_X, V.m_Z); };
+            for (const auto& [E, S] : m_Seats)
+            {
+                if (!S.m_pBack || S.m_By || S.m_Mount == Me || m_Rides.contains(S.m_Mount)) continue; const auto To = DrawnOf(S.m_Mount).m_Position - Body; const float d = Off(To);
+                if (d > 0.1f && (To.m_X * std::sin(Yaw) + To.m_Z * std::cos(Yaw)) < -0.2f * d) continue;
+                if (std::abs(To.m_Y) < 1.5f * Sc && std::min(Off(Beside(S, 1, Sc) - Body), Off(Beside(S, -1, Sc) - Body)) < 2.5f * Sc) return true;
+            }
+            return false;
+        }
         bool Ride(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& Capsule, xlioncore::locomotion* pLoco, float Dt) noexcept
         {
             const auto Id = Ent.m_Value; const auto Say = [&](const char* What) { std::printf("[AnimRide] entity 0x%llX: %s%c", (unsigned long long)Id, What, 10); std::fflush(stdout); };
@@ -2459,9 +2474,14 @@ namespace xlionrender
                         std::printf("[AnimControl] %s: %s (clip %d at %.2f s, acting %d)\n", A.m_ActWaitName.c_str(), bPlayAct ? "plays" : Vd == xanimation::action_verdict::DROP ? "asked too early, forgotten" : "waits", A.m_Clip, A.m_Time, int(bActing));
                 }
                 if (pLoco->m_Action.empty()) { A.m_TravArm = 0; A.m_PairAsk.clear(); }
+                // (the player's one Action button, on a mount: down again. On the way up or down it says nothing new)
+                const bool bOneKey = bPlayAct && RideKey() && A.m_ActWaitName == "Traverse"; if (bOneKey) { const auto Ri = m_Rides.find(Ent.m_Value); if (Ri != m_Rides.end() || m_Comes.contains(Ent.m_Value)) { if (Ri != m_Rides.end() && Ri->second.m_Phase == ride_now::SITS) m_RideAsk[Ent.m_Value] = "GetOff"; bPlayAct = false; } }
+                // (nor do its other buttons roll, jump or strike in the saddle: they are for who stands on their own feet. A roll there tipped the trunk 73 degrees, the head went 38 cm in one picture. What a script asks by a clip's name plays)
+                if (bPlayAct && RideKey() && pLoco->m_bButtonAct && m_Rides.contains(Ent.m_Value)) bPlayAct = false;
                 if (bPlayAct && (A.m_ActWaitName == "Ride" || A.m_ActWaitName.starts_with("Ride ") || A.m_ActWaitName == "GetOff")) { m_RideAsk[Ent.m_Value] = A.m_ActWaitName; bPlayAct = false; }
                 if (bPlayAct && (A.m_ActWaitName == "Use" || A.m_ActWaitName.starts_with("Use ") || A.m_ActWaitName == "Put" || A.m_ActWaitName.starts_with("Put ") || A.m_ActWaitName == "Drop" || A.m_ActWaitName == "UseTail" || A.m_ActWaitName.starts_with("UseTail ") || A.m_ActWaitName == "PutTail" || A.m_ActWaitName.starts_with("PutTail ") || A.m_ActWaitName == "DropTail" || (A.m_ActWaitName == "Traverse" && m_Carry.contains(Ent.m_Value)) || (A.m_ActWaitName == "Traverse" && pT && HandleFor(Ent.m_Value, {}, A.m_LastWorld, std::atan2((pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_X, (pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_Z), 1.5f * pT->m_Scale.m_X))))
                 { m_Uses[Ent.m_Value].m_Ask = A.m_ActWaitName == "Traverse" ? std::string("Act") : A.m_ActWaitName; bPlayAct = false; }       // (a handle: Use, below. The player's one Action button uses what is at hand, and climbs where there is nothing)
+                if (bPlayAct && bOneKey && pT && SeatAtHand(Ent.m_Value, A.m_LastWorld, std::atan2((pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_X, (pT->m_Rotation * xmath::fvec3(0, 0, 1)).m_Z), pT->m_Scale.m_X)) { m_RideAsk[Ent.m_Value] = "Ride"; bPlayAct = false; }      // (nothing to use there, but a seat: on it)
                 if (bPlayAct && A.m_ActWaitName == "Traverse") { A.m_TravArm = 1e9f; bPlayAct = false; }      // (not a clip: the world says which. Armed while it stays asked)
                 if (bPlayAct && A.m_ActWaitName.starts_with("Pair:")) { A.m_PairAsk = A.m_ActWaitName.substr(5); A.m_PairNear = 1e9f; A.m_bPairSaid = false; bPlayAct = false; }      // (Pair: with whom, in which part, from which frame. Armed while it stays asked: it begins where they stand right)
                 if (bPlayAct && A.m_ActWaitName == "Strike") { A.m_bStrikeAsk = true; bPlayAct = false; }             // (Fight: whom, with what and how)
