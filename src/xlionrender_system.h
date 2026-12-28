@@ -921,6 +921,12 @@ namespace xlionrender
             if (L > Most) Back = Back * (Most / L);
             A.m_RootOff = A.m_RootOff + Back;
         }
+        // How far a strike has run on after its hit, for having gone after its target (the speed is kept with its poses: the component has no room, a page is the most it may have)
+        xmath::fvec3 RunsOn(const xecs::component::entity& Ent, const animation& A, float t) noexcept
+        {
+            if (A.m_Fight != animation::fight::STRIKE || A.m_Time < A.m_FightPath.m_C.m_Hit || !xlionrender::FollowOn()) return xmath::fvec3(0, 0, 0);
+            const auto It = m_Poser.m_Tracks.find(Ent.m_Value); return It == m_Poser.m_Tracks.end() ? xmath::fvec3(0, 0, 0) : A.m_FightPath.RunOut(t, It->second.m_StrikeAsked, It->second.m_StrikeGo);
+        }
         void Fight(const xecs::component::entity& Ent, animation& A, const xmath::fvec3& V, const xmath::fvec3& Capsule, const xmath::fquat& Rp, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const skinned_mesh* pSkin, xlioncore::transform* pT, float Dt, double Now) noexcept
         {
             using fight = animation::fight;
@@ -1001,7 +1007,7 @@ namespace xlionrender
                 A.m_FightGoal = xmath::fvec3(0, 0, 0);
                 A.m_FightPath.Begin(C, T0, To, A.m_FightYaw); A.m_FightPath.EndFacing(A.m_FightYaw, std::atan2(To.m_X, To.m_Z));
                 const auto V0 = Spin((xanimation::RootMotionAt(*pPkg, C.m_Clip, T0 + 1.0f / 30) - xanimation::RootMotionAt(*pPkg, C.m_Clip, T0)) * (30.0f * Sc), A.m_FightYaw + A.m_FightPath.m_Turn);
-                A.m_FightPath.m_V = xmath::fvec3(Speed.m_X - V0.m_X, 0, Speed.m_Z - V0.m_Z); A.m_FightWith = Who; A.m_LastStrike = C.m_Clip;
+                A.m_FightPath.m_V = xmath::fvec3(Speed.m_X - V0.m_X, 0, Speed.m_Z - V0.m_Z); A.m_FightWith = Who; A.m_LastStrike = C.m_Clip; m_Poser.m_Tracks[Ent.m_Value].m_StrikeGo = xmath::fvec3(0, 0, 0);
                 std::printf("[AnimCombat] entity 0x%llX strikes %s0x%llX %.2f m away: clip %d (reach %.2f m) from %.2f s, bent %.2f m, turned %.0f deg, pose %.1f cm off\n", (unsigned long long)Ent.m_Value, bReach ? "" : "short of ", (unsigned long long)Who, Near, C.m_Clip, std::hypot(AtWas.m_X, AtWas.m_Z), T0, A.m_FightPath.m_Extra, A.m_FightPath.m_Turn * 57.29578f, Pose * 100); std::fflush(stdout);
             }
             if (A.m_Fight != fight::NONE)
@@ -1010,13 +1016,13 @@ namespace xlionrender
                 if (const auto It = m_Fighters.find(A.m_FightWith); A.m_Fight == fight::STRIKE && !A.m_bStruck && It != m_Fighters.end() && A.m_Time < A.m_FightPath.m_C.m_Hit)
                 {
                     auto D = It->second.m_At - A.m_FightFrom; D.m_Y = 0;
-                    if (const float L = D.Length(); L > 0.2f * Sc) A.m_FightPath.Track(D * ((L - 0.18f * Sc) / L), A.m_FightYaw, 3.0f * Sc * Dt);
+                    if (const float L = D.Length(); L > 0.2f * Sc && Dt > 0) { const auto By = A.m_FightPath.Track(D * ((L - 0.18f * Sc) / L), A.m_FightYaw, 3.0f * Sc * Dt) * (1 / Dt); auto& Tr = m_Poser.m_Tracks[Ent.m_Value]; Tr.m_StrikeGo = Tr.m_StrikeGo + (By - Tr.m_StrikeGo) * (1 - std::exp(-Dt / 0.03f)); Tr.m_StrikeAsked = A.m_Time; }
                     if (const float L = D.Length(); L > 1e-3f) A.m_FightGoal = xmath::fvec3(It->second.m_At.m_X, A.m_FightFrom.m_Y + A.m_FightPath.m_C.m_At.m_Y, It->second.m_At.m_Z) - D * (0.18f * Sc / L);      // (the wrist: a fist's length and half a chest short of its middle)
                 }
                 const float t = A.m_Time, h = 1.0f / 120, b = std::max(A.m_FightPath.m_T0 + 2 * h, std::min(t + h, A.m_FightPath.m_C.m_Length - 1.0f / 30));
-                A.m_FightVel = A.m_Fight == fight::DOWN ? xmath::fvec3(0, 0, 0) : (A.m_FightPath.At(b, A.m_FightYaw, Root) - A.m_FightPath.At(b - 2 * h, A.m_FightYaw, Root)) * (A.m_Speed / (2 * h)); A.m_FightVel.m_Y = 0;
+                A.m_FightVel = A.m_Fight == fight::DOWN ? xmath::fvec3(0, 0, 0) : (A.m_FightPath.At(b, A.m_FightYaw, Root) - A.m_FightPath.At(b - 2 * h, A.m_FightYaw, Root) + RunsOn(Ent, A, b) - RunsOn(Ent, A, b - 2 * h)) * (A.m_Speed / (2 * h)); A.m_FightVel.m_Y = 0;
                 // (the capsule held back by the world: the body does not go on into it)
-                auto Gap = A.m_FightFrom + A.m_FightPath.At(t, A.m_FightYaw, Root) - Capsule; Gap.m_Y = 0;
+                auto Gap = A.m_FightFrom + A.m_FightPath.At(t, A.m_FightYaw, Root) + RunsOn(Ent, A, t) - Capsule; Gap.m_Y = 0;
                 if (const float L = Gap.Length(), Mx = 0.45f * Sc; L > Mx) { const auto Back = Gap * ((L - Mx) / L); A.m_FightFrom = A.m_FightFrom - Back; Gap = Gap - Back; }
                 pLoco->m_Drive = A.m_FightVel + Gap * 10.0f; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 4;       // (at the stick's 8 m/s^2 the capsule trailed a kick's lunge by 0.8 m and the blow fell short)
                 const float Turn = std::remainder(A.m_FightYaw + A.m_FightPath.FacingAt(t, xanimation::RootTurnAt(*pPkg, c, t)) - YawOf(), 6.2831853f);      // (without the clip's own turn a haymaker's body was 110 deg off its path)
@@ -1039,7 +1045,7 @@ namespace xlionrender
                     std::printf("[AnimCombat] entity 0x%llX %s: the limb %.0f cm from its middle, %.2f m up\n", (unsigned long long)Ent.m_Value, bHit ? "hits" : "misses", std::min(Off, 99.0f) * 100, C.m_At.m_Y); std::fflush(stdout);
                 }
             }
-            m_Fighters[Ent.m_Value] = fighter{ Now, A.m_Fight != fight::NONE ? xmath::fvec3(A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * Sc; })) : Body, A.m_bDown || A.m_Fight == fight::DOWN || (A.m_Fight == fight::REACT && A.m_bStruck) };
+            m_Fighters[Ent.m_Value] = fighter{ Now, A.m_Fight != fight::NONE ? xmath::fvec3(A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * Sc; }) + RunsOn(Ent, A, A.m_Time)) : Body, A.m_bDown || A.m_Fight == fight::DOWN || (A.m_Fight == fight::REACT && A.m_bStruck) };
         }
         // PAIRS, once a frame on a FollowParent character with Pairs on. The one asked finds a partner, casts the parts, places the scene and calls the
         // other; from there each goes its own path on the same clock
@@ -2600,7 +2606,7 @@ namespace xlionrender
                     else if (const auto Oi = m_Rides.find(Ent.m_Value); Oi != m_Rides.end()) { A.m_RootOff = Oi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it rides: its body is on the seat, the capsule comes along)
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_bTrav) { A.m_RootOff = A.m_TravFrom + A.m_TravPath.At(A.m_Time, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
-                    else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
+                    else if (A.m_Fight != animation::fight::NONE) { A.m_RootOff = A.m_FightFrom + A.m_FightPath.At(A.m_Time, A.m_FightYaw, [&](float t) { return xanimation::RootMotionAt(*pPkg, A.m_Clip, t) * pT->m_Scale.m_X; }) + RunsOn(Ent, A, A.m_Time) - Pc; A.m_RootOff.m_Y = 0; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (A.m_AirPart != animation::air_part::NONE && A.m_bAirNow)
                     {   // (in the air the drawn body comes to where the physics has it: a spring that starts from the speed it had, home before the landing. At once, a jump
                         // on the spot slid 20 cm sideways from its first frame, 1.9 m/s)
