@@ -462,7 +462,9 @@ void main()
             GIRefSample[2u * W * H] = vec4(TF(22u), TF(23u), TF(24u), TF(21u));
             g_ClipFloat = true;
             // (XLION_VOX_AO_BUCKET=<AO>, P1 #1 prototype: readers in a contact - their AO under it - read the records only such readers' rays fed, not the open floor's beside them; none yet: the shared ones)
-            const float BucketAO = uintBitsToFloat(GITable[push.TableBase + 34u]);
+            float BucketAO = uintBitsToFloat(GITable[push.TableBase + 34u]);
+            // (below 0: XLION_MOVER_NO_CONTACT - a skinned surface reads its mover's probes only. The contact records are the cells' of walls and floors: in a character's creases, in the air or under the floor, they gave black and bright patches)
+            BucketAO = BucketAO < 0.0 && !bSkinRead ? -BucketAO : BucketAO;
             bool bPubMiss = true;
             if (GITable[push.TableBase + 37u] == 2u) { E = vec4(0.5, 0.5, 0.5, 1.0); bPubMiss = false; }      // (measurement: no level read at all)
             else if (GITable[push.TableBase + 37u] != 0u && !bSkinRead) { E = VoxReadPublished(S.P, N, bPubMiss); g_ClipTrust = 1.0; }
