@@ -1874,8 +1874,8 @@ namespace xlionrender
             // (movers apart, as the sun's: a page keeps the static casters, dirtied by their changes only; the movers draw into mover pages each frame)
             std::vector<xmath::fbbox> LampMovers;      // (the mover maps: the skinned movers have no lamp mover pages either)
             if( m_bMoverMaps && Scene.m_Sun.m_bCastShadows ) { for( const auto& D : Draws ) if( D.m_bMover && !(D.m_pMesh->m_bCluster && D.m_pMesh->m_Geom.m_Kind == geom_kind::SKIN) ) LampMovers.push_back(D.m_World); }
-            if( m_bShadowSplitMovers ) m_LocalPages.Update(Scene.m_LocalLights, SunStatic, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex(), m_bMoverMaps && Scene.m_Sun.m_bCastShadows ? LampMovers : SunMovers);
-            else                       m_LocalPages.Update(Scene.m_LocalLights, Changed, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex());
+            if( m_bShadowSplitMovers ) m_LocalPages.Update(Scene.m_LocalLights, SunStatic, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex(), m_bMoverMaps && Scene.m_Sun.m_bCastShadows ? LampMovers : SunMovers, &Eye);
+            else                       m_LocalPages.Update(Scene.m_LocalLights, Changed, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex(), {}, &Eye);
             m_LocalReport.m_Pages = m_LocalPages.m_Stats;
             static const bool s_bLocalLog = xlionrender::Env("XLION_LOCAL_LOG") != nullptr; static int s_LocalN = 0;      // (measurement: the local pages a frame, every 120 frames)
             if( s_bLocalLog && ++s_LocalN % 120 == 0 ) { const auto& St = m_LocalPages.m_Stats; std::printf("LOCALPAGES rendered %d pinned %d mover %d (rejected %d) dirtied %d requested %d resident %d stale %d movers %zu static changes %zu\n", St.m_Rendered, St.m_RenderedPinned, St.m_RenderedMover, St.m_RejectedMover, St.m_Dirtied, St.m_Requested, St.m_Resident, St.m_Stale, SunMovers.size(), SunStatic.size()); std::fflush(stdout); }
