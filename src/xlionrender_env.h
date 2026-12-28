@@ -20,10 +20,10 @@ namespace xlionrender
     #pragma warning(disable: 4996)
 #endif
         const char* p = std::getenv(pName);
-        // XLION_GI_REPAIRS=1: the soft light's repairs of December 2026, all eight at once - they belong together: without XLION_VOX_GLOW_PIECES a room lit by glowing lamps gets darker. A switch set by itself wins
+        // XLION_GI_REPAIRS=1: the soft light's repairs of December 2026, all nine at once - they belong together: without XLION_VOX_GLOW_PIECES a room lit by glowing lamps gets darker. A switch set by itself wins
         static const bool s_bRepairs = [] { const char* r = std::getenv("XLION_GI_REPAIRS"); return r && *r == '1'; }();
         if( !p && s_bRepairs )
-            for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT" } )
+            for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT", "XLION_VOX_START_UP" } )
                 if( std::strcmp(pName, pOne) == 0 ) return std::strcmp(pOne, "XLION_VOX_LANES") == 0 ? "16" : "1";
         return p;
 #if defined(_MSC_VER)

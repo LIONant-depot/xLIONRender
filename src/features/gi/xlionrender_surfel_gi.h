@@ -3786,6 +3786,7 @@ namespace xlionrender::gi
             // xlionrender_gi_ref.glsl VoxHitNeedsEmitters, VoxEmitters)
             static const bool          s_bGlowOnce = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_ONCE"); return p ? p[0] != '0' : false; }();
             static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u) | (xlionrender::Env("XLION_VOX_NO_CUT") ? 4096u : 0u)
+                                                 | [] { const char* p = xlionrender::Env("XLION_VOX_START_UP"); return p && p[0] == '1' ? 8192u : 0u; }()      // (a ray that starts under its own simplified surface goes on from it, not black)
                                                  | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
             static const std::uint32_t s_MarkShare = xlionrender::Env("XLION_VOX_MARK_SHARE") ? 32768u : 0u;      // (xlionrender_gi_ref.glsl VoxMain: one work group in four marks what its candidates see)
             static const std::uint32_t s_GlowFew = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_FEW"); return p ? std::uint32_t(std::clamp(std::atoi(p), 1, 31)) << 17 : 0u; }();      // (how many pieces a sample looks at, 8 if not said: 16 cost more and were no calmer)

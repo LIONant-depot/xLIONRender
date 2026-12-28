@@ -488,6 +488,11 @@ vec3 VoxDirectKept(in const vec3 P, in const vec3 N, in const vec4 Hd)
 // counted it twice, in every bounce after the first (2026-12-27: a room lit by glowing surfaces alone 12 % too bright and rising). Lighting shades them (the samples don't have it), or nothing stored: sampled here
 bool VoxHitNeedsEmitters(in const vec3 Rv) { return EmitterDirectExternal() || (Rv.x <= 0.0 && Rv.y <= 0.0 && Rv.z <= 0.0) || (GD[11] & 128u) != 0u; }      // (XLION_VOX_GLOW_ONCE off: always, twice)
 
+// A pixel's point lies on the drawn surface, the rays see a simplified one: where that lies above it, a ray that starts at the point is under it, meets its
+// back and counts as black (Bistro's street: dark streaks). H the ray's first hit, its normal Nh along the ray: true when that is the point's own surface,
+// at most 5 cm above it - the ray goes on from there
+bool StartsUnder(in const vec3 N, in const vec3 D, in const vec3 Nh, in const float T) { return T * dot(D, N) < 0.05 && dot(Nh, N) > 0.7; }
+
 // A cosine ray from a surface point: pi x what it sees (a sample of the point's indirect irradiance), and where it hit
 int g_Ablate = 0;
 bool g_SrcProbe = false;      // (C49 measurement, XLION_VOX_DRIFT on: this ray's sample split by source into ConnU[20..27] - a shadowed wall's first rays)
@@ -509,7 +514,16 @@ vec3 VoxRay(in const vec3 P, in const vec3 N, in const vec4 Hd, out vec3 Ph, out
     const vec3 D = CosineDir(N);
     g_VoxRayD = D;
     if ((GD[11] & 512u) != 0u) return Own;      // (XLION_VOX_GLOW_DIRECT=1, measurement: the glowing surfaces' direct light alone; its ground truth: XLION_GI_REF=<paths>,100)
-    const gi_hit H = GICast(P + N * 2e-3, D, 1e30);
+    gi_hit H; uint HR, HM; uvec3 HT; float B0; vec3 O = P + N * 2e-3;
+    for (int k = 0; k < 2; ++k)      // (a loop, one copy of GICast: a second one inlined made every pass 3 to 5 times slower)
+    {
+        H = GICast(O, D, 1e30);
+        if (H.m_Inst < 0) break;
+        HR = InstRec(H.m_Inst); HM = MeshOf(HR); HT = MTri(HM, H.m_Tri); B0 = 1.0 - H.m_U - H.m_V;
+        Nh = NormalToWorld(HR, MNrm(HM, HT.x) * B0 + MNrm(HM, HT.y) * H.m_U + MNrm(HM, HT.z) * H.m_V);
+        if ((GD[11] & 8192u) == 0u || dot(Nh, D) <= 0.0 || !StartsUnder(N, D, Nh, H.m_T)) break;      // (XLION_VOX_START_UP)
+        O += D * H.m_T + N * 2e-3;
+    }
     if (g_Ablate == 1) return vec3(0.0);
     g_VoxMissed = H.m_Inst < 0;
     g_ConnKind = -1.0;
@@ -518,10 +532,6 @@ vec3 VoxRay(in const vec3 P, in const vec3 N, in const vec4 Hd, out vec3 Ph, out
     if (g_SrcProbe) atomicAdd(ConnU[20], 1u);
 #endif
     if (H.m_Inst < 0) { g_ConnKind = 0.0; SrcAdd(2, SkyAt(D) * gi_pi_v); return Own + SkyAt(D) * gi_pi_v; }
-    const uint HR = InstRec(H.m_Inst), HM = MeshOf(HR);
-    const uvec3 HT = MTri(HM, H.m_Tri);
-    const float B0 = 1.0 - H.m_U - H.m_V;
-    Nh = NormalToWorld(HR, MNrm(HM, HT.x) * B0 + MNrm(HM, HT.y) * H.m_U + MNrm(HM, HT.z) * H.m_V);
     if (dot(Nh, D) > 0.0) return Own;
     vec3 Albedo, Emission;
     SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Albedo, Emission);
@@ -914,6 +924,8 @@ void main()
     const vec4  Grade = GIRefSample[2u * uint(Push.m_nPixels)];      // (after the pixels: the eye, w the roughness graded; negative: the irradiance)
     const bool  bSpec = Grade.w >= 0.0;
     float SpecW = 1.0;
+    bool  bUnder = false;      // (the first ray started under its own surface: it goes on, StartsUnder)
+    vec3  D = N;
     if (!bSpec && GD[15] > 0u && !EmitterDirectExternal()) Sum += EmitterIrradianceAt(P, N, g_Seed) * (1.0 / gi_pi_v);      // (the point's own: lighting doesn't shade them, the GI shows them)
     // (Russian roulette past m_Bounces, as Unreal's path tracer: a fixed count cut the light that took more bounces off - a dark bias in closed places.
     // Kept with the path's throughput, at most .95, the survivors weighed up by it; 16 bounces at most)
@@ -921,7 +933,7 @@ void main()
     {
         if (Push.m_Bounces >= 100) { if (b >= Push.m_Bounces - 100) break; }      // (XLION_GI_REF=<paths>,1<nn>, measurement: a hard cap of nn bounces, no roulette - the voxels' XLION_VOX_FIRST_ONLY's ground truth)
         else if (b > Push.m_Bounces) { const float q = clamp(max(Th.r, max(Th.g, Th.b)), 0.05, 0.95); if (Rnd() >= q) break; Th /= q; }
-        const vec3 D = bSpec && b == 0 ? SpecDir(N, normalize(Grade.xyz - P), max(fract(Grade.w) * fract(Grade.w), 1e-3), SpecW) : CosineDir(N);
+        if (!bUnder) D = bSpec && b == 0 ? SpecDir(N, normalize(Grade.xyz - P), max(fract(Grade.w) * fract(Grade.w), 1e-3), SpecW) : CosineDir(N);
         if (SpecW <= 0.0) return;
         if (Grade.w >= 2.0) SpecW = 1.0;      // (XLION_REFL_REF_NO_WEIGHT, measurement: the lobe's samples unweighted, as the reflection rays' records are)
         const gi_hit H = GICast(P + N * 2e-3, D, 1e30);
@@ -930,6 +942,8 @@ void main()
         const uvec3 HT = MTri(HM, H.m_Tri);
         const float B0 = 1.0 - H.m_U - H.m_V;
         const vec3 Nh = NormalToWorld(HR, MNrm(HM, HT.x) * B0 + MNrm(HM, HT.y) * H.m_U + MNrm(HM, HT.z) * H.m_V);
+        if (b == 0 && !bUnder && dot(Nh, D) > 0.0 && StartsUnder(N, D, Nh, H.m_T)) { P += N * 2e-3 + D * H.m_T; bUnder = true; --b; continue; }
+        bUnder = false;
         if (dot(Nh, D) > 0.0) break;          // (a back face: no light, as the CPU reference and the probes)
         vec3 Albedo, Emission;
         SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Albedo, Emission);
