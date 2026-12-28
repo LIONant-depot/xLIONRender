@@ -34,7 +34,7 @@ float GatherAO(in const ivec2 P, in const uint W, in const uint H, in const floa
     }
     return Wt > 1e-4 ? S / Wt : 1.0;
 }
-// XLION_AO_SPREAD, push.AO 3 (a trial, its price not looked at: ambient_shadow_spread_design_2026-12-28.md): the mean AO of the pixels that fill this pixel's records - 5 x 5 places of
+// XLION_AO_SPREAD, push.AO 3 (ambient_shadow_spread_design_2026-12-28.md; .08 ms in Bistro): the mean AO of the pixels that fill this pixel's records - 5 x 5 places of
 // this grid over one cell of its level, the same surface only. The records hold that mean already: their light x AO / mean, a cell's light spread, not taken twice
 float GatherAOMean(in const ivec2 P, in const uint W, in const uint H, in const vec3 Pc, in const vec3 N, in const float Own)
 {

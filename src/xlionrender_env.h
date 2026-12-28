@@ -20,10 +20,10 @@ namespace xlionrender
     #pragma warning(disable: 4996)
 #endif
         const char* p = std::getenv(pName);
-        // XLION_GI_REPAIRS=1: the soft light's repairs of December 2026, all nine at once - they belong together: without XLION_VOX_GLOW_PIECES a room lit by glowing lamps gets darker. A switch set by itself wins
+        // XLION_GI_REPAIRS=1: the soft light's repairs of December 2026, all eleven at once - they belong together: without XLION_VOX_GLOW_PIECES a room lit by glowing lamps gets darker. A switch set by itself wins
         static const bool s_bRepairs = [] { const char* r = std::getenv("XLION_GI_REPAIRS"); return r && *r == '1'; }();
         if( !p && s_bRepairs )
-            for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT", "XLION_VOX_START_UP" } )
+            for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT", "XLION_VOX_START_UP", "XLION_AO_EVEN", "XLION_AO_SPREAD" } )
                 if( std::strcmp(pName, pOne) == 0 ) return std::strcmp(pOne, "XLION_VOX_LANES") == 0 ? "16" : "1";
         return p;
 #if defined(_MSC_VER)
@@ -91,7 +91,7 @@ namespace xlionrender
     // A level back's hips follow its front into a turn (XLION_ANIM_BACKFOLLOW=0: the spine turned back, as an upright one's, for comparison)
     inline bool BackFollows() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_BACKFOLLOW"); return !(e && *e == '0'); }(); return s_On; }
 
-    // The ambient occlusion spreads the soft light inside a cell instead of taking it twice (trial, XLION_AO_SPREAD=1: xlionrender_gi_gather_frag.glsl GatherAOMean)
+    // The ambient occlusion spreads the soft light inside a cell instead of taking it twice (XLION_AO_SPREAD=1: xlionrender_gi_gather_frag.glsl GatherAOMean)
     inline bool AOSpreads() noexcept { static const bool s_On = [] { const char* e = Env("XLION_AO_SPREAD"); return e && *e == '1'; }(); return s_On; }
 
     // (the switches' values read: std::sscanf, which MSVC deprecates the same way - its _s form is MSVC's own; numbers only here, no %s)
