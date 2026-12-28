@@ -457,8 +457,10 @@ namespace xlionrender
                 }
                 if (!Best) { Say(bTaken ? "the seat is taken" : Name.empty() ? "there is no seat within 4 m" : "there is no seat of that name"); return false; }
                 if (RiderClimbs())
-                {   // (by the nearer side)
-                    auto& C = m_Comes[Id]; C.m_Seat = Best; const auto& S = m_Seats[Best]; const float Sc = DrawnOf(Id).m_Scale.m_X; C.m_Side = (Beside(S, 1, Sc) - Capsule).LengthSq() <= (Beside(S, -1, Sc) - Capsule).LengthSq() ? 1.0f : -1.0f;
+                {   // (by the nearer side that has room to stand at, as for getting off: beside a wall one climbed on across it)
+                    const auto& S = m_Seats[Best]; const float Sc = DrawnOf(Id).m_Scale.m_X; float Side = (Beside(S, 1, Sc) - Capsule).LengthSq() <= (Beside(S, -1, Sc) - Capsule).LengthSq() ? 1.0f : -1.0f; bool bOther = false;
+                    if (RideRound() && !RoomAt(Beside(S, Side, Sc), Sc, Id, S.m_Mount)) { Side = -Side; bOther = true; if (!RoomAt(Beside(S, Side, Sc), Sc, Id, S.m_Mount)) { Say("there is no room beside it to get on"); return false; } }
+                    auto& C = m_Comes[Id]; C.m_Seat = Best; C.m_Side = Side; C.m_bOther = bOther;
                     (void)findEntity(xecs::component::entity{ Best }, [&](seat& X) noexcept { X.m_By = Id; }); Say("walks to it"); return false;
                 }
                 auto& R = m_Rides[Id]; R.m_Seat = Best; R.m_From = R.m_Now = R.m_Was = Capsule; (void)findEntity(xecs::component::entity{ Best }, [&](seat& S) noexcept { S.m_By = Id; }); pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); pLoco->m_DriveT = 0; Say("sits down on it"); return true;
