@@ -71,6 +71,9 @@ namespace xlionrender
     inline bool RiderLeans() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDELEAN"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = who rides does not lean into the corner)
     // The drawn body slows down before a wall its capsule runs into (diag, XLION_ANIM_WALLBRAKE=0: it stops in one picture, as before 2026-12-28)
     inline bool WallBrake() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLBRAKE"); return !(e && *e == '0'); }(); return s_On; }
+    // Drawn between two poses (small in the picture), a body that falls or gets up keeps its place as its frame goes over to the body that fell, and turns to how it lies (diag, XLION_ANIM_FARFALL=0: it jumped by both, as before 2026-12-28)
+    inline bool HeadPace() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_HEADPACE"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = a head that looks where it will go turns as fast as its easing has it, 1800 deg/s from one shoulder to the other)
+    inline bool FarFall() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_FARFALL"); return !(e && *e == '0'); }(); return s_On; }
     inline bool LongBodies() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGBODY"); return !(e && *e == '0'); }(); return s_On; }
     // ... at a leg's own pace, not at once (diag, XLION_ANIM_PARTPACE=0: at once, as before)
     inline bool PartPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTPACE"); return !(e && *e == '0'); }(); return s_On; }

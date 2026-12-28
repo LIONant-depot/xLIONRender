@@ -615,7 +615,7 @@ namespace xlionrender
             for (int i = 0; i < 2; ++i)
             {
                 auto& Sd = Out.m_Sides[i]; const float Side = i ? -1.0f : 1.0f; Sd.m_At = BesideSeat(*pB, P.m_At, Mp, Mq, L2W.ExtractScale().m_X, Side, Sc); Sd.m_bRoom = RoomAt(Sd.m_At, Sc, pShown->m_Id, pShown->m_Own); Sd.m_Way.clear();
-                const auto In = Yaw.ConjugateCopy() * (Sd.m_At + xmath::fvec3(0, pRig->m_High * Sc, 0) - P.m_At) * (1 / Sc); auto W = xanimation::mount_way::From(*pB, P.m_Scale / Sc, *pRig, In.m_Y, 0, 0.14f * pRig->m_High, Side); W.m_Out = In.m_X * Side; W.m_Along = In.m_Z;
+                const auto In = Yaw.ConjugateCopy() * (Sd.m_At + xmath::fvec3(0, pRig->m_High * Sc, 0) - P.m_At) * (1 / Sc); auto W = xanimation::mount_way::From(*pB, P.m_Scale / Sc, *pRig, In.m_Y, 0, pRig->m_Deep, Side); W.m_Out = In.m_X * Side; W.m_Along = In.m_Z;
                 for (int k = 0; k <= 24; ++k) Sd.m_Way.push_back(P.m_At + Yaw * W.At(W.m_TEnd * float(k) / 24).m_Hips * Sc);
             }
             const std::uint64_t Pg = pShown->m_pAnim->m_Package.empty() ? Ge.getAnimationRef().m_Instance.m_Value : pShown->m_pAnim->m_Package.m_Instance.m_Value; const auto* pPkg = Pg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pg)) : nullptr;

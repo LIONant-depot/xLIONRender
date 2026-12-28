@@ -603,7 +603,8 @@ namespace xlionrender
                                     }
                                     if (bAhead)
                                     {   // (quick: the head is there in ~0.1 s; weight 0 when there is nothing to look at - the clip's own head comes back)
-                                        xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f;
+                                        xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f; if (xlionrender::HeadPace()) Lp.m_MostSpeed = 10.5f;      // (600 deg/s: chosen by us, what our other looks reach)
+                                       
                                         const float Yw = m_pSpringAnim->m_AheadYaw; Tr.m_LookCalm = std::max(0.0f, Tr.m_LookCalm - Dt); if (Tr.m_LookCalm > 0 && std::fabs(Yw) <= 0.05f) Lp.m_EaseTime = 0.15f;      // (back from what it looked at, with nowhere to go: no hurry)
                                         {   // (the head eased in the WORLD: as the body turns under it, its angle off the body is taken back by as much - eased
                                             // off the body, it lagged the body's turn and looked ~10 deg past the new direction)
