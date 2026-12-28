@@ -254,7 +254,7 @@ namespace xlionrender
             if (const auto Ti = m_ThrownOff.find(Rider); Ti != m_ThrownOff.end()) return Ti->second;
             const auto Ri = m_Rides.find(Rider); if (!RiderThrown() || Ri == m_Rides.end()) return 0; const auto Si = m_Seats.find(Ri->second.m_Seat); return Si == m_Seats.end() ? 0 : m_ThrownOff[Rider] = CarrierOf(Si->second.m_Mount);
         }
-        struct comes_now { std::uint64_t m_Seat = 0; float m_Side = 1, m_T = 0, m_WayT = 0, m_Near = 1e9f, m_Still = 0; bool m_bOther = false, m_bRound = false; xmath::fvec3 m_To{ 0, 0, 0 }; xanimation::flat m_Corner{}; float m_Far = 0, m_Off = 0; xmath::fvec3 m_Lo{ 1e9f, 1e9f, 1e9f }, m_Hi{ -1e9f, -1e9f, -1e9f }; }; std::unordered_map<std::uint64_t, comes_now> m_Comes;      // (who is on its way to a mount)
+        struct comes_now { std::uint64_t m_Seat = 0; float m_Side = 1, m_T = 0, m_WayT = 0, m_Near = 1e9f, m_Still = 0; bool m_bOther = false, m_bRound = false; xmath::fvec3 m_To{ 0, 0, 0 }; xanimation::flat m_Corner{}; float m_Far = 0, m_Off = 0; bool m_bLet = false; xmath::fvec3 m_Held{ 0, 0, 0 }, m_Lo{ 1e9f, 1e9f, 1e9f }, m_Hi{ -1e9f, -1e9f, -1e9f }; }; std::unordered_map<std::uint64_t, comes_now> m_Comes;      // (who is on its way to a mount)
         // Beside a seat, on the ground its mount stands on: where one gets on from that side (1: its left)
         xmath::fvec3 Beside(const seat_seen& S, float Side, float Scale, xmath::fvec3* pOut = nullptr) noexcept
         {
@@ -433,7 +433,14 @@ namespace xlionrender
             if (const auto Ci = m_Comes.find(Id); Ci != m_Comes.end())
             {   // (on its way there: it walks as it does to a thing. Any other riding order, or the player's stick after the first moment, ends that)
                 auto& C = Ci->second; const auto Si = m_Seats.find(C.m_Seat); const auto Stops = [&](const char* Why) { Say(Why); Leaves(C.m_Seat, Id); m_Comes.erase(Id); pLoco->m_SteerT = 0; pLoco->m_Steer = xmath::fvec3(0, 0, 0); return false; };
-                if (Si == m_Seats.end() || !Si->second.m_pBack) return Stops("the seat is gone"); if (Ask == "GetOff") return Stops("does not ride after all"); if (A.m_bDown || A.m_bTrav || A.m_bPair || pLoco->m_bAir) return Stops("cannot ride now: its body has something else to do");
+                if (Si == m_Seats.end() || !Si->second.m_pBack) return Stops("the seat is gone"); if (Ask == "GetOff") return Stops("does not ride after all");
+                // (the stick may still be held from before the button: it counts once it was let go, or when it points another way, 60 degrees and more)
+                if (const auto K = pLoco->m_Stick; RideStick() && pLoco->m_bSteered)
+                {
+                    const float L = std::hypot(K.m_X, K.m_Z), H = std::hypot(C.m_Held.m_X, C.m_Held.m_Z); const bool bPush = L > 0.3f * std::max(0.5f, pLoco->m_ClipWalk);
+                    if (!bPush) C.m_bLet = true; else if (C.m_bLet || (H > 0 && K.m_X * C.m_Held.m_X + K.m_Z * C.m_Held.m_Z < 0.5f * L * H)) return Stops("goes where the stick points instead"); else if (H <= 0) C.m_Held = K;
+                }
+                if (A.m_bDown || A.m_bTrav || A.m_bPair || pLoco->m_bAir) return Stops("cannot ride now: its body has something else to do");
                 const int n = Dt > 0 ? Comes(Ent, C, Si->second, Capsule + RootOffsetOf(A), *pLoco, Dt) : 0; if (n < 0) { const auto T = std::format("there is no way to it: {:.2f} m left, turned {:.0f} degrees off it", C.m_Far, C.m_Off * 57.29578f); return Stops(T.c_str()); } if (n == 0) return false;
                 auto& R = m_Rides[Id]; R.m_Seat = C.m_Seat; R.m_Side = C.m_Side; R.m_Phase = ride_now::UP; R.m_From = Capsule; R.m_Now = R.m_Was = Capsule + RootOffsetOf(A);      // (where it is drawn: its capsule may be 20 cm off that as it stops)
                 m_Comes.erase(Id); pLoco->m_SteerT = 0; pLoco->m_Steer = xmath::fvec3(0, 0, 0); pLoco->m_bGuide = true; ++pLoco->m_GuideSerial; pLoco->m_GuideAt = pLoco->m_GuideVel = xmath::fvec3(0, 0, 0); pLoco->m_DriveT = 0; Say(R.m_Side > 0 ? "gets on from its left" : "gets on from its right"); return true;
