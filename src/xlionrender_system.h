@@ -254,7 +254,7 @@ namespace xlionrender
             if (const auto Ti = m_ThrownOff.find(Rider); Ti != m_ThrownOff.end()) return Ti->second;
             const auto Ri = m_Rides.find(Rider); if (!RiderThrown() || Ri == m_Rides.end()) return 0; const auto Si = m_Seats.find(Ri->second.m_Seat); return Si == m_Seats.end() ? 0 : m_ThrownOff[Rider] = CarrierOf(Si->second.m_Mount);
         }
-        struct comes_now { std::uint64_t m_Seat = 0; float m_Side = 1, m_T = 0, m_WayT = 0, m_Near = 1e9f, m_Still = 0; bool m_bOther = false, m_bRound = false; xmath::fvec3 m_To{ 0, 0, 0 }; xanimation::flat m_Corner{}; float m_Far = 0, m_Off = 0; }; std::unordered_map<std::uint64_t, comes_now> m_Comes;      // (who is on its way to a mount)
+        struct comes_now { std::uint64_t m_Seat = 0; float m_Side = 1, m_T = 0, m_WayT = 0, m_Near = 1e9f, m_Still = 0; bool m_bOther = false, m_bRound = false; xmath::fvec3 m_To{ 0, 0, 0 }; xanimation::flat m_Corner{}; float m_Far = 0, m_Off = 0; xmath::fvec3 m_Lo{ 1e9f, 1e9f, 1e9f }, m_Hi{ -1e9f, -1e9f, -1e9f }; }; std::unordered_map<std::uint64_t, comes_now> m_Comes;      // (who is on its way to a mount)
         // Beside a seat, on the ground its mount stands on: where one gets on from that side (1: its left)
         xmath::fvec3 Beside(const seat_seen& S, float Side, float Scale, xmath::fvec3* pOut = nullptr) noexcept
         {
@@ -284,6 +284,14 @@ namespace xlionrender
             const auto Si = m_Seats.find(Ri->second.m_Seat); return Si != m_Seats.end() && !Steers(Rider, Si->second);
         }
         void Halt(std::uint64_t Mount) noexcept { WithMover(Mount, [](xlioncore::locomotion& M) noexcept { M.m_Move = xmath::fvec3(0, 0, 0); }); }
+        // The ground a mount stands on, as a thing to walk round: all its joints, as wide as its trunk. It only grows while somebody is on the way (a swinging tail moved it by 7 cm, a corner already passed was before them again, and they turned back to it)
+        xlioncore::physics::seen_shape Under(comes_now& C, const seat_seen& S) noexcept
+        {
+            xlioncore::physics::seen_shape O; const auto Pi = m_Poser.m_Posed.find(S.m_Mount); if (!RideRound() || Pi == m_Poser.m_Posed.end() || Pi->second.m_Worlds.empty()) return O;
+            const auto W = DrawnOf(S.m_Mount); auto &Lo = C.m_Lo, &Hi = C.m_Hi; for (const auto& J : Pi->second.m_Worlds) { const auto P = J * xmath::fvec3(0, 0, 0); Lo = xmath::fvec3(std::min(Lo.m_X, P.m_X), std::min(Lo.m_Y, P.m_Y), std::min(Lo.m_Z, P.m_Z)); Hi = xmath::fvec3(std::max(Hi.m_X, P.m_X), std::max(Hi.m_Y, P.m_Y), std::max(Hi.m_Z, P.m_Z)); }
+            const float Sc = W.m_Scale.m_X, Trunk = *std::max_element(S.m_pBack->m_Half.begin(), S.m_pBack->m_Half.end()); const auto F = W.m_Rotation * xmath::fvec3(0, 0, 1), Mid = W.m_Position + W.m_Rotation * ((Lo + Hi) * (0.5f * Sc));
+            O.m_Entity = S.m_Mount; O.m_At = Mid; O.m_HalfX = std::max(Trunk, 0.5f * (Hi.m_X - Lo.m_X)) * Sc; O.m_HalfZ = 0.5f * (Hi.m_Z - Lo.m_Z) * Sc; O.m_Yaw = std::atan2(F.m_X, F.m_Z); O.m_Low = W.m_Position.m_Y; O.m_High = W.m_Position.m_Y + Hi.m_Y * Sc; return O;
+        }
         // It walks to the mount's side, round what stands in the way. 1: it is there; -1: it cannot get there; 0: on its way
         int Comes(const xecs::component::entity& Ent, comes_now& C, const seat_seen& S, const xmath::fvec3& Body, xlioncore::locomotion& L, float Dt) noexcept
         {
@@ -298,7 +306,7 @@ namespace xlionrender
                 if ((C.m_WayT -= Dt) <= 0)
                 {
                     C.m_WayT = 0.1f; std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const auto K = SkinOf(Ent.m_Value); if (!K.m_pSkel) return -1;
-                    const auto W = WayTo({ &m_Poser.SkeletonOf(*K.m_pSkel), Ent.m_Value, Own, 0, 0, Body, Yaw, Sc, Walk }, To, C.m_bRound ? &C.m_Corner : nullptr); const auto& P = W.m_Points;
+                    const auto W = WayTo({ &m_Poser.SkeletonOf(*K.m_pSkel), Ent.m_Value, Own, 0, 0, Body, Yaw, Sc, Walk }, To, C.m_bRound ? &C.m_Corner : nullptr, Under(C, S)); const auto& P = W.m_Points;
                     if (P.empty() && Far > 0.6f * Sc) { if (C.m_bOther) return -1; C.m_bOther = true; C.m_Side = -C.m_Side; C.m_bRound = false; C.m_Near = 1e9f; return 0; }      // (from the other side, then)
                     if (C.m_bRound = P.size() > 2; C.m_bRound) { std::size_t i = 1; while (i + 1 < P.size() && xanimation::details::FlatDist(P[0], P[i]) < 0.02f * Sc) ++i; C.m_Corner = P[i]; C.m_To = xmath::fvec3(P[i].m_X, 0, P[i].m_Z); Most = std::min(Walk, W.m_Speed); C.m_Still = 0; }
                 }
@@ -1139,9 +1147,9 @@ namespace xlionrender
         // How far before its middle a body has its feet (for a tail: behind it): what is put down nearer than that is under it
         static float FrontOf(const xanimation::skeleton_data& B, bool bTail = false) noexcept { return bTail ? 0.1f - B.m_TailHold.m_Root.Dot(B.m_TailHold.m_Forward) : !B.m_Reach.valid() && !B.m_Mouth.valid() ? 0.33f : B.m_Reach.valid() ? 0.33f : B.m_Mouth.m_Base.Dot(B.m_Mouth.m_Forward); }
         // The way to a place round what stands between (WayThrough, the same as in the picture of a Handle), over the bodies that are there now
-        xanimation::way WayTo(const walker& M, const xmath::fvec3& To, const xanimation::flat* pBefore) noexcept
+        xanimation::way WayTo(const walker& M, const xmath::fvec3& To, const xanimation::flat* pBefore, const xlioncore::physics::seen_shape& Also = {}) noexcept
         {
-            const auto T0 = std::chrono::steady_clock::now(); xmath::fvec3 Lo, Hi; M.Around(To, Lo, Hi); xlioncore::physics::seen_shape S[64]; const int n = std::min(64, xlioncore::physics::ShapesAround(getGameMgr(), Lo, Hi, S, 64)); 
+            const auto T0 = std::chrono::steady_clock::now(); xmath::fvec3 Lo, Hi; M.Around(To, Lo, Hi); xlioncore::physics::seen_shape S[65]; int n = std::min(64, xlioncore::physics::ShapesAround(getGameMgr(), Lo, Hi, S, 64)); if (Also.m_HalfZ > 0) S[n++] = Also; 
             const auto HeightAt = [&](const xmath::fvec3& P, float Up, float Down) noexcept { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), xmath::fvec3(P.m_X, P.m_Y + Up, P.m_Z), xmath::fvec3(0, -(Up + Down), 0), true); return H.m_bHit ? H.m_Point.m_Y : P.m_Y; }; auto Way = WayThrough(M, To, { S, std::size_t(n) }, pBefore, HeightAt);
             if (static const bool bSay = xlionrender::Env("XLION_ANIM_WAY_DEBUG") != nullptr; bSay)
             {
