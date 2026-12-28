@@ -168,7 +168,9 @@ namespace xlionrender
         // Drawn is what was Step less a picture ago, which always lies between the last two poses; and Step changes by a quarter of the time that passes at most. (Drawn from one pose to the next as they came, a foot jumped by a picture's way, 8.6 cm,
         // where a character came near enough to be posed every picture, 2026-12-27)
         struct eye { xmath::fvec3 m_At{ 0, 0, 0 }; float m_Pixels = 0; std::uint32_t m_Update = 0; }; std::array<eye, 2> m_Eyes;
-        struct far_state { float m_Pixels = 0, m_Step = 0, m_Wait = 0, m_Apart = 0, m_Ago = 0, m_AskSpeed = 0, m_AskWay = 0; int m_Steps = 0; std::vector<xmath::fmat4> m_Prev, m_Cur; };      // (m_Wait: since it was posed; m_Apart: between its last two poses; m_Ago: how far back what is drawn lies)
+        struct far_state { float m_Pixels = 0, m_Step = 0, m_Wait = 0, m_Apart = 0, m_Ago = 0, m_AskSpeed = 0, m_AskWay = 0; int m_Steps = 0; std::vector<xmath::fmat4> m_Prev, m_Cur;
+                           enum : std::uint8_t { NONE, MOVED, TURNED } m_Seam = NONE; xmath::fvec3 m_Off{ 0, 0, 0 }; xmath::fmat4 m_At; };      // (m_Seam: its frame went elsewhere at once, by -m_Off, or to where it lies; the two poses are in that frame and go along. m_At: its frame a picture ago)
+        //                                                                                                          (m_Wait: since it was posed; m_Apart: between its last two poses; m_Ago: how far back what is drawn lies)
         std::unordered_map<std::uint64_t, far_state> m_Far; int m_nHeld = 0; float m_FarDt = 0;
         static bool  FarOn(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_FAR"); return !(e && *e == '0'); }(); return b; }
         // The player's own: the Play camera follows it (or its parent), whoever moves it - the player, a course, a cutscene - or its controller listens to the game's input.
@@ -357,7 +359,7 @@ namespace xlionrender
                 {   // (the way is made once: up from where its hips are as it stands there, down to where it can stand)
                     const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float Yaw = std::atan2(F.m_X, F.m_Z), h = -0.5f * Yaw; const auto In = [&](const xmath::fvec3& V) { return xmath::fquat(0, std::sin(h), 0, std::cos(h)) * (V - Sp.m_At) * (1 / Sr); }; const auto Pi = m_Poser.m_Posed.find(J.m_Entity);
                     const bool bUp = R.m_Phase == ride_now::UP, bHas = bUp && Pi != m_Poser.m_Posed.end() && pRig->m_Hips < int(Pi->second.m_Worlds.size()); const auto Hips = In(bHas ? J.m_L2W * Pi->second.m_Worlds[std::size_t(pRig->m_Hips)].ExtractPosition() : (bUp ? J.m_L2W.ExtractPosition() : R.m_Down) + xmath::fvec3(0, pRig->m_High * Sr, 0));
-                    R.m_Path = xanimation::mount_way::From(B, Sp.m_Scale / Sr, *pRig, Hips.m_Y, 0, 0.14f * pRig->m_High, R.m_Side); R.m_Path.m_Out = Hips.m_X * R.m_Path.m_Side; R.m_Path.m_Along = Hips.m_Z; R.m_Path.m_Own = bUp ? 0.0f : 1.0f; R.m_bPath = true; R.m_SeatAt = Sp.m_At; R.m_Stood = bHas ? Pi->second.m_Local : xanimation::pose{};
+                    R.m_Path = xanimation::mount_way::From(B, Sp.m_Scale / Sr, *pRig, Hips.m_Y, 0, pRig->m_Deep, R.m_Side); R.m_Path.m_Out = Hips.m_X * R.m_Path.m_Side; R.m_Path.m_Along = Hips.m_Z; R.m_Path.m_Own = bUp ? 0.0f : 1.0f; R.m_bPath = true; R.m_SeatAt = Sp.m_At; R.m_Stood = bHas ? Pi->second.m_Local : xanimation::pose{};
                     if (bUp) { const auto Fw = J.m_L2W.ExtractRotation().NormalizeSafeCopy() * pRig->m_Forward; R.m_Path.m_Aside = std::remainder(std::atan2(Fw.m_X, Fw.m_Z) - Yaw + 1.57079633f * R.m_Path.m_Side, 6.2831853f); }
                     R.m_RootFrom = bUp ? J.m_L2W.ExtractPosition() - RiderPlace(Sp, B, *pRig, Sr, R.m_Path, 0).m_Root : xmath::fvec3(0, 0, 0);
                 }
@@ -533,6 +535,11 @@ namespace xlionrender
                 auto* pPkg = Pkg ? static_cast<xanim_package::anim_package*>(GetResource(anim_package_type_guid_v.m_Value, Pkg)) : nullptr;
                 const bool bClip = pPkg && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size()) && pPkg->getBoneNameHashes().size() == pSkel->getBones().size();
                 m_Poser.m_GameStepDt = StepDtOf(pParent, pRender);
+                if (auto& Fs = m_Far[Ent.m_Value]; true)
+                {
+                    if (const auto K = std::exchange(Fs.m_Seam, far_state::NONE); K != far_state::NONE && xlionrender::FarFall()) { const auto To = L2W.InverseSRT() * (K == far_state::MOVED ? xmath::fmat4::fromTranslation(Fs.m_Off) * L2W : Fs.m_At); for (auto* pV : { &Fs.m_Prev, &Fs.m_Cur }) for (auto& M : *pV) M = To * M; }
+                    Fs.m_At = L2W;
+                }
                 auto& Fr = m_Far[Ent.m_Value]; const float Dt = m_Poser.m_GameDt; Fr.m_Wait += Dt; Fr.m_Steps += m_Poser.m_GameSteps; Fr.m_Pixels = PixelsAt(T.m_Position);
                 const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
                 if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && Fr.m_Cur.size() == Pi->second.m_Worlds.size())
@@ -897,7 +904,7 @@ namespace xlionrender
                     if (const auto Hp = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At + Skin, xlioncore::physics::query_shape::Capsule(P.m_A, P.m_B, std::max(0.5f * P.m_Radius, P.m_Radius - 0.02f)), Go, Self.m_Value, true); Hp.m_bHit && (!H.m_bHit || Hp.m_Fraction < H.m_Fraction)) H = Hp;
                 if (!H.m_bHit) { At = At + Go; break; }
                 At = At + Go * std::max(0.0f, H.m_Fraction); Go = Go * (1 - std::max(0.0f, H.m_Fraction));
-                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L); Skin = Skin + N * 0.004f;
+                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L); if (xlionrender::WallBrake()) Skin = Skin + N * 0.004f;
                 if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
             }
             // (what it must come back: at once while it walks in, since that is no more than its own step; a wall it finds itself in, at 2 m/s)
@@ -2311,7 +2318,7 @@ namespace xlionrender
             if (pGame == nullptr) return;
             // a request by name (K1 play): a new name switches the clip (from its start; the renderer eases it in); a one-shot remembers the way back
             if (pPkg) OverlayEvents(*pPkg, A, pGame->m_Time.m_DeltaTime);     // (the overlay's events, playing or paused below: the overlay has its own clock)
-            if (A.m_bUpTurn) { A.m_bUpTurn = false; if (pT) pT->m_Rotation = A.m_UpTurn; }      // (getting up: he faces the way he lay)
+            if (A.m_bUpTurn) { A.m_bUpTurn = false; if (pT) pT->m_Rotation = A.m_UpTurn; m_Far[Ent.m_Value].m_Seam = far_state::TURNED; }      // (getting up: he faces the way he lay)
             if (A.m_ClipName.empty()) A.m_RequestHash = 0;     // (cleared: the same name asked again is a new request)
             if (pPkg && !A.m_ClipName.empty())
                 if (const auto H = xstrtool::CRC32(A.m_ClipName); H != A.m_RequestHash)
@@ -2545,8 +2552,9 @@ namespace xlionrender
                     if (s_bTrace && pT && It != m_Poser.m_Tracks.end())
                     {   // (a recording says what is solid within three metres of it, higher than a paw: so a reader sees when it is drawn inside something)
                         auto& Ne = It->second.m_Near; Ne.clear(); const auto& C = W; const float Sc = pT->m_Scale.m_X;
+                        std::uint64_t Mount = 0, Carrier = 0; if (const auto Ri = m_Rides.find(Ent.m_Value); Ri != m_Rides.end() && Ri->second.m_Phase != ride_now::OFF) if (const auto Si = m_Seats.find(Ri->second.m_Seat); Si != m_Seats.end()) { Mount = Si->second.m_Mount; Carrier = CarrierOf(Mount); }
                         xlioncore::physics::seen_shape Sh[32]; const int n = std::min(32, xlioncore::physics::ShapesAround(getGameMgr(), C - xmath::fvec3(3, 1, 3) * Sc, C + xmath::fvec3(3, 2.5f, 3) * Sc, Sh, 32));
-                        for (int i = 0; i < n; ++i) { const auto& s = Sh[i]; const bool bMe = s.m_Entity == Ent.m_Value || s.m_Entity == pParent->m_Value.m_Value; if (s.m_bMesh || (!bMe && s.m_High < C.m_Y - 1.0f * Sc + 0.05f)) continue; Ne.push_back({ float(s.m_Entity & 0xffffff), bMe ? (s.m_bPart ? 3.0f : 2.0f) : s.m_bLoose ? 1.0f : 0.0f, s.m_At.m_X, s.m_At.m_Z, s.m_HalfX, s.m_HalfZ, s.m_Yaw, s.m_Low, s.m_High, s.m_Tilt, 0.0f }); }
+                        for (int i = 0; i < n; ++i) { const auto& s = Sh[i]; const bool bMe = s.m_Entity == Ent.m_Value || s.m_Entity == pParent->m_Value.m_Value; if (s.m_bMesh || (!bMe && s.m_High < C.m_Y - 1.0f * Sc + 0.05f)) continue; Ne.push_back({ float(s.m_Entity & 0xffffff), bMe ? (s.m_bPart ? 3.0f : 2.0f) : Mount && (s.m_Entity == Mount || s.m_Entity == Carrier) ? 4.0f : s.m_bLoose ? 1.0f : 0.0f, s.m_At.m_X, s.m_At.m_Z, s.m_HalfX, s.m_HalfZ, s.m_Yaw, s.m_Low, s.m_High, s.m_Tilt, 0.0f }); }
                     }
                     if (pT && It != m_Poser.m_Tracks.end() && It->second.m_nSolid > 0 && !A.m_bDown && !A.m_bTrav && !A.m_bPair && !pLoco->m_bGuide && !m_Hangs.contains(Ent.m_Value))
                     {
@@ -2576,7 +2584,7 @@ namespace xlionrender
                     const auto DrawnWas = A.m_RootOffCap + A.m_RootOff; const bool bHadOff = A.m_bRootOff;
                     const bool bWasDown = A.m_bDown && BodyHasIt(Ent.m_Value);      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
                     const bool bRides = Ride(Ent, A, Pc, pLoco, Dt); if (!bRides) Use(Ent, A, Pc, Rp, pLoco, pBody, pT, Dt, &pGame->m_Input, pPkg); { const auto nWas = A.m_nSwitches; if (!bRides) { Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); } const bool bAirT = !bRides && Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
-                    if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
+                    if (bWasDown) { if (A.m_RootOff.LengthSq() > 0) { auto& Fs = m_Far[Ent.m_Value]; Fs.m_Seam = far_state::MOVED; Fs.m_Off = A.m_RootOff; } A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0); }
                     else if (const auto Hi = m_Hangs.find(Ent.m_Value); Hi != m_Hangs.end() && Hi->second.m_Phase != hang_now::READY) { A.m_RootOff = Hi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it leaps: its body is where the leap has it, the capsule comes to it)
                     else if (const auto Oi = m_Rides.find(Ent.m_Value); Oi != m_Rides.end()) { A.m_RootOff = Oi->second.m_Now - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }      // (it rides: its body is on the seat, the capsule comes along)
                     else if (A.m_bPair) { A.m_RootOff = A.m_PairPath.At(A.m_Time, [&](float t) { return (xanimation::RootMotionAt(*pPkg, A.m_Clip, t) - xanimation::RootMotionAt(*pPkg, A.m_Clip, 0.0f)) * pT->m_Scale.m_X; }) - Pc; A.m_RootCatchV = xmath::fvec3(0, 0, 0); }

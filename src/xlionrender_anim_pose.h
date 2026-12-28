@@ -603,7 +603,8 @@ namespace xlionrender
                                     }
                                     if (bAhead)
                                     {   // (quick: the head is there in ~0.1 s; weight 0 when there is nothing to look at - the clip's own head comes back)
-                                        xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f;
+                                        xanimation::look_at_params Lp; Lp.m_EaseTime = 0.06f; if (xlionrender::HeadPace()) Lp.m_MostSpeed = 10.5f;      // (600 deg/s: chosen by us, what our other looks reach)
+                                       
                                         const float Yw = m_pSpringAnim->m_AheadYaw; Tr.m_LookCalm = std::max(0.0f, Tr.m_LookCalm - Dt); if (Tr.m_LookCalm > 0 && std::fabs(Yw) <= 0.05f) Lp.m_EaseTime = 0.15f;      // (back from what it looked at, with nowhere to go: no hurry)
                                         {   // (the head eased in the WORLD: as the body turns under it, its angle off the body is taken back by as much - eased
                                             // off the body, it lagged the body's turn and looked ~10 deg past the new direction)
@@ -1282,7 +1283,7 @@ namespace xlionrender
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
             float                                   m_WarpAngleV = 0, m_HeldT = 0, m_HeldYaw = 0;       // (the update's: how fast an animal's bend toward a new way changes; how long the world has held the body back, s, and which way, world. The component is full)
             xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
-            std::vector<std::array<float, 11>> m_Near;      // (for a recording alone: what is solid round it, as seen from above: entity, kind, x, z, half x, half z, yaw, low, high, tilt; the kind: 0 stands, 1 loose, 2 its own capsule, 3 its own long parts)
+            std::vector<std::array<float, 11>> m_Near;      // (for a recording alone: what is solid round it, as seen from above: entity, kind, x, z, half x, half z, yaw, low, high, tilt; the kind: 0 stands, 1 loose, 2 its own capsule, 3 its own long parts, 4 the mount it rides, whose shapes are wider than its skin)
             std::array<xanimation::body_part, int(xanimation::long_part::COUNT)> m_Solid{}; int m_nSolid = 0; float m_SolidHead = 0; float m_WayRound = 0, m_WayAsk = 0, m_TurnHeld = 0, m_TurnSlow = 1, m_WithRate = 0, m_Size = 0;      // (m_TurnSlow: how much of its turning a wall leaves it; m_WithRate: rad/s, how fast the way asked turns, evened out; m_Size: how high its hips stand, m; the way round it turns because the other has no room, +-1, and what was asked as it chose; how long a wall has held its turn)
                  // (what of it is solid besides its capsule, as last drawn, model space; how much of its neck and head: none while its mouth uses a thing)
             // (an animal comes about, ComeAbout: how fast its hips go to the side because it turns round a point ahead of them, world, and that point, eased; how fast its feet have to go, asked and now, world. 0: as fast as it goes)
