@@ -3724,16 +3724,43 @@ namespace xlionrender::gi
         static constexpr std::uint32_t gpu_emitter_v = 12;
         std::size_t EmitterCount() const noexcept { return GlowPieces() ? m_GlowPieces.size() : m_Em.size(); }
         static constexpr std::uint32_t GPUEmitterRoom(std::uint32_t Count) noexcept { return std::max<std::uint32_t>(1024, 2 * Count); }
+        // The glowing pieces' pick: by power, a tenth of the time any of them. In: their powers; out in Pdf how likely each is, and a word each: Walker's alias table, another piece (12 bits)
+        // and how often it is this one (20). 8 such picks scatter less than 8 at random, 3.0 against 5.0 in Bistro and 2.6 against 2.9 in Police (tools/glow_pieces_check.cpp)
+        static std::vector<std::uint32_t> GlowPicks(std::vector<double>& Pdf) noexcept
+        {
+            const std::size_t n = Pdf.size(); double Sum = 0;
+            for (const double f : Pdf) Sum += f;
+            std::vector<double> Left(n); std::vector<std::uint32_t> Other(n), Low, High, Out(n);
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                Pdf[k] = 0.1 / double(n) + (Sum > 0 ? 0.9 * Pdf[k] / Sum : 0.9 / double(n));
+                Left[k] = Pdf[k] * double(n); Other[k] = std::uint32_t(k); (Left[k] < 1 ? Low : High).push_back(std::uint32_t(k));
+            }
+            while (!Low.empty() && !High.empty())
+            {
+                const auto a = Low.back(), b = High.back(); Low.pop_back(); Other[a] = b; Left[b] -= 1 - Left[a];
+                if (Left[b] < 1) { High.pop_back(); Low.push_back(b); }
+            }
+            for (const auto& v : { Low, High }) for (const auto k : v) Left[k] = 1;      // (what rounding left over)
+            for (std::size_t k = 0; k < n; ++k) Out[k] = (Other[k] << 20) | std::uint32_t(std::clamp(Left[k], 0.0, 1.0) * 1048575.0);
+            return Out;
+        }
         void GPUEmitters(std::vector<std::uint32_t>& Out) const noexcept
         {
             Out.clear(); Out.reserve(m_Em.size() * gpu_emitter_v);
             const auto F = [](float f) { return std::bit_cast<std::uint32_t>(f); };
-            if (GlowPieces())      // (the 11th word: the piece's reach, not an instance)
+            if (GlowPieces())      // (the 11th word: the piece's reach and one over how likely it is picked, two halves; the 12th: GlowPicks)
             {
+                std::vector<double> Pdf(m_GlowPieces.size());
+                for (std::size_t k = 0; k < Pdf.size(); ++k) Pdf[k] = double(m_GlowPieces[k].m_A) * Lum(m_GlowPieces[k].m_Power);
+                const std::vector<std::uint32_t> Picks = GlowPicks(Pdf);
+                const auto Half = [](float f) { return ((std::bit_cast<std::uint32_t>(std::clamp(f, 6.2e-5f, 65000.0f)) + 0x1000u) >> 13) - (112u << 10); };      // (of a number above 0)
+                std::size_t i = 0;
                 for (const auto& P : m_GlowPieces)
                 {
+                    const std::size_t k = i++;
                     const v3 Le = P.m_Power * m_Setup.m_EmissiveScale;
-                    const std::uint32_t W[gpu_emitter_v] = { F(P.m_C.m_X), F(P.m_C.m_Y), F(P.m_C.m_Z), F(P.m_N.m_X), F(P.m_N.m_Y), F(P.m_N.m_Z), F(P.m_A), F(Le.m_X), F(Le.m_Y), F(Le.m_Z), F(P.m_Lo.m_X), 0u };
+                    const std::uint32_t W[gpu_emitter_v] = { F(P.m_C.m_X), F(P.m_C.m_Y), F(P.m_C.m_Z), F(P.m_N.m_X), F(P.m_N.m_Y), F(P.m_N.m_Z), F(P.m_A), F(Le.m_X), F(Le.m_Y), F(Le.m_Z), Half(P.m_Lo.m_X) | (Half(float(1.0 / Pdf[k])) << 16), Picks[k] };
                     Out.insert(Out.end(), W, W + gpu_emitter_v);
                 }
                 return;
@@ -3761,7 +3788,8 @@ namespace xlionrender::gi
             static const std::uint32_t s_Glow      = (s_bGlowOnce ? 0u : 128u) | (xlionrender::Env("XLION_VOX_GLOW_ALL") ? 256u : 0u) | (xlionrender::Env("XLION_VOX_GLOW_DIRECT") ? 512u : 0u) | (xlionrender::Env("XLION_VOX_NO_CUT") ? 4096u : 0u)
                                                  | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
             static const std::uint32_t s_MarkShare = xlionrender::Env("XLION_VOX_MARK_SHARE") ? 32768u : 0u;      // (xlionrender_gi_ref.glsl VoxMain: one work group in four marks what its candidates see)
-            D[11] = (GlowPieces() ? 65536u : 0u) | s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
+            static const std::uint32_t s_GlowFew = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_FEW"); return p ? std::uint32_t(std::clamp(std::atoi(p), 1, 31)) << 17 : 0u; }();      // (how many pieces a sample looks at, 8 if not said: 16 cost more and were no calmer)
+            D[11] = (GlowPieces() ? 65536u | s_GlowFew : 0u) | s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
             D[12] = std::bit_cast<std::uint32_t>(m_Setup.m_RayUncertainty);
             D[13] = m_Setup.m_bEmitterSampling ? 1u : 0u;
         }

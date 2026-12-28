@@ -503,12 +503,13 @@ float GlowShare(in const vec3 D, in const vec3 N, in const vec3 Ne, in const flo
 bool GlowHidden(in const vec3 P, in const vec3 N, in const vec3 D, in const uint e)
 {
     const float d = length(D);
-    if ((GD[11] & 65536u) == 0u) return Occluded(P + N * 1e-3, D * (1.0 / d), d * 0.98);
-    g_GIBvhSeeThrough = false; ++g_Shadows;
+    const bool bAny = (GD[11] & 65536u) == 0u;      // (one cast for both lists: each place that casts is the whole tree walk again)
+    g_GIBvhSeeThrough = false; g_GIBvhAnyHit = bAny; ++g_Shadows;
     const gi_hit H = GICast(P + N * 1e-3, D * (1.0 / d), d * 0.98);
-    g_GIBvhSeeThrough = true;
+    g_GIBvhSeeThrough = true; g_GIBvhAnyHit = false;
     if (H.m_Inst < 0) return false;
-    if (H.m_T < d - GF(e + 10u) - 0.05) return true;
+    if (bAny) return true;
+    if (H.m_T < d - unpackHalf2x16(GD[e + 10u]).x - 0.05) return true;
     vec3 Al, Em; SurfaceAt(H.m_Inst, H.m_Tri, H.m_U, H.m_V, Al, Em);
     return Em.x + Em.y + Em.z <= 1e-3;
 }

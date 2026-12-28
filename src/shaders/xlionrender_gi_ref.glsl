@@ -335,13 +335,19 @@ vec3 VoxEmitters(in const vec3 P, in const vec3 N)
 {
     const uint Tb = GD[14], nE = GD[15], Few = (GD[11] & 256u) != 0u ? nE : min(nE, 8u);      // (XLION_VOX_GLOW_ALL=1, measurement: all of them looked at)
     float Q = 0.0; int Pick = -1;
-    for (uint i = 0u; i < Few; ++i)
+    // XLION_VOX_GLOW_PIECES: picked by their power, the table's own alias words. One loop and ONE shadow ray for both lists: a second place that casts it made the whole shader 3 to 5
+    // times slower, switched off too (2026-12-28: every cast is the whole tree walk written out again)
+    const bool bPower = (GD[11] & 65536u) != 0u && nE > Few;
+    const uint n17 = (GD[11] >> 17) & 31u, Look = !bPower ? Few : n17 == 0u ? 8u : n17;
+    for (uint i = 0u; i < Look; ++i)
     {
-        const uint k = nE <= Few ? i : uint(Rnd() * float(nE)) % nE, e = Tb + 12u * k;
+        uint k = nE <= Few ? i : uint(Rnd() * float(nE)) % nE;
+        if (bPower) { const uint Al = GD[Tb + 12u * k + 11u]; if (Rnd() * 1048576.0 > float(Al & 0xFFFFFu)) k = Al >> 20; }
+        const uint e = Tb + 12u * k;
         const float w = GlowShare(GV(e) - P, N, GV(e + 3u), GF(e + 6u));
         if (w < 1e-5) continue;
         const vec3 Le = GV(e + 7u);
-        const float q = w * (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z);
+        const float q = w * (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z) * (bPower ? unpackHalf2x16(GD[e + 10u]).y : 1.0);
         if (q <= 0.0) continue;
         Q += q;
         if (Rnd() * Q < q) Pick = int(k);
@@ -350,7 +356,7 @@ vec3 VoxEmitters(in const vec3 P, in const vec3 N)
     const uint e = Tb + 12u * uint(Pick);
     if (GlowHidden(P, N, GV(e) - P, e)) return vec3(0.0);
     const vec3 Le = GV(e + 7u);
-    return Le * (Q / (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z)) * (float(nE) / float(Few));
+    return Le * (Q / (0.2126 * Le.x + 0.7152 * Le.y + 0.0722 * Le.z)) * (bPower ? 1.0 / float(Look) : float(nE) / float(Few));
 }
 // The lamps' marks (XLION_VOX_LAMP_MARKS, plan A41 - lamp_bounce_design_2026-12-26.md): a small bright spot was found only by the rare ray that hit it, and that
 // ray was cut as a firefly: half of a strong spot's bounce was lost. Now the lamps' own rays mark where they land; a face picks one of the marks and looks whether it sees it.

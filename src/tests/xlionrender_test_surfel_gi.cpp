@@ -2985,6 +2985,30 @@ int main()
         CHECK(nLost == 0, "%d rays went through a large, almost flat triangle", nLost);
     }
 
+    // 6s. The glowing pieces' pick (XLION_VOX_GLOW_PIECES): what the table's words give, read as the shader reads them, is each piece's own chance - bright and
+    //     dim ones, black ones, all alike, one alone, none
+    {
+        std::mt19937 Rng(11); std::uniform_real_distribution<double> U(0.0, 1.0);
+        for (int Case = 0; Case < 5; ++Case)
+        {
+            const std::size_t n = Case == 0 ? 1024 : Case == 1 ? 893 : Case == 2 ? 100 : Case == 3 ? 1 : 0;
+            std::vector<double> Pdf(n), Got(n, 0.0);
+            for (auto& f : Pdf) f = Case == 0 ? std::pow(10.0, 6.0 * U(Rng) - 3.0) : Case == 1 ? (U(Rng) < 0.5 ? 0.0 : U(Rng)) : Case == 2 ? 0.0 : 5.0;
+            const auto Power = Pdf; const auto Words = world::GlowPicks(Pdf);
+            double Sum = 0, Worst = 0, All = 0; for (const double f : Power) All += f;
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                const double Own = std::min(1.0, (double(Words[k] & 0xFFFFFu)) / 1048576.0); const std::size_t o = Words[k] >> 20;
+                CHECK(o < n, "a pick outside the list: %zu of %zu", o, n); if (o >= n) break;
+                Got[k] += Own / double(n); Got[o] += (1.0 - Own) / double(n);
+            }
+            for (std::size_t k = 0; k < n; ++k) { Sum += Pdf[k]; Worst = std::max(Worst, std::abs(Got[k] / Pdf[k] - 1.0)); CHECK(std::abs(Pdf[k] - (0.1 + 0.9 * (All > 0 ? Power[k] / All * double(n) : 1.0)) / double(n)) < 1e-12, "piece %zu's chance", k); }
+            std::printf("glowing pieces' pick, %zu: chances add up to %.6f, the table is off by at most %.4f %%\n", n, Sum, 100.0 * Worst);
+            CHECK(n == 0 || std::abs(Sum - 1.0) < 1e-9, "the chances add up to %f", Sum);
+            CHECK(Worst < 0.01, "a piece is picked %.2f %% off its chance", 100.0 * Worst);
+        }
+    }
+
     if (g_nErrors) { std::printf("%d checks failed\n", g_nErrors); return 1; }      // (CHECK counts and goes on: every failure is printed)
     std::printf("PASS\n");
     return 0;
