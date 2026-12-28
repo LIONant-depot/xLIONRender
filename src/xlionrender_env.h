@@ -58,6 +58,8 @@ namespace xlionrender
     inline bool RiderStands() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDESTAND"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = who rides sits through the gallop instead of standing in the stirrups)
     inline bool RiderCalm() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDECALM"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = the trunk of who rides rocks with the mount's back)
     inline bool RiderLeans() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDELEAN"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = who rides does not lean into the corner)
+    // The drawn body slows down before a wall its capsule runs into (diag, XLION_ANIM_WALLBRAKE=0: it stops in one picture, as before 2026-12-28)
+    inline bool WallBrake() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLBRAKE"); return !(e && *e == '0'); }(); return s_On; }
     inline bool LongBodies() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGBODY"); return !(e && *e == '0'); }(); return s_On; }
     // ... at a leg's own pace, not at once (diag, XLION_ANIM_PARTPACE=0: at once, as before)
     inline bool PartPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTPACE"); return !(e && *e == '0'); }(); return s_On; }

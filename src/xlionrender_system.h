@@ -840,21 +840,43 @@ namespace xlionrender
             const auto Free = [&](float s) { const float All = s * Err > 0 ? std::fabs(Err) : 6.2831853f - std::fabs(Err); for (float a = 0.35f; a < All; a += 0.35f) if (HeadMeets(Tr, Capsule, Q, Off, Sc, s * a, 0.5f * Long, 0.03f, Self, Own)) return false; return true; };
             if (const bool L = Free(1), Rt = Free(-1); L != Rt) Tr.m_WayRound = L ? 1.0f : -1.0f;      // (whichever way it would have turned: right about is as far either way, and which one is a hair's breadth)
         }
+        // BRAKE BEFORE A WALL (R228: the capsule stays game-fast, the drawn body takes up the gap). The capsule stops at a wall at once, and the body stopped with it: a runner went from 3.6 to 1.0 m/s in one picture, 16 g, a
+        // trotting horse from 1.3 to nothing. Toward a wall the body goes no faster than it can still stop at 7 m/s2, along it as it likes; what it stays behind it catches up as after a turn
+        void BrakeAtWalls(animation& A, const xmath::fvec3& Capsule, const xmath::fvec3& Was, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr, const xmath::fquat& Q, const xmath::fvec3& Off) noexcept
+        {
+            auto Step = Capsule + A.m_RootOff - Was; Step.m_Y = 0; const float V = Step.Length() / Dt; if (V < 0.3f * Sc || V > 12 * Sc) return;
+            xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0;
+            const float Tall = pTr && pTr->m_Size > 0 ? std::min(Sc, pTr->m_Size) : Sc, Dec = 7.0f * Sc, h = 0.5f * Dec * Dt; const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Tall, 0), xmath::fvec3(0, 1.4f * Tall, 0), 0.28f * Tall);     // (KeepOffWalls' own)
+            const auto From = xmath::fvec3(Was.m_X, Capsule.m_Y, Was.m_Z); auto Go = Step * (V / (2 * Dec * Dt) + 1); xmath::fvec3 At(0, 0, 0); const auto Asked = Step;
+            for (int k = 0; k < 3 && Go.LengthSq() > 1e-6f; ++k)
+            {
+                auto H = xlioncore::physics::CastShapeClosest(getGameMgr(), From + At, Shape, Go, Self.m_Value, true);
+                for (int i = 0; i < nLong; ++i) if (const auto& P = Long[i]; P.m_Radius > 0.03f)
+                    if (const auto Hp = xlioncore::physics::CastShapeClosest(getGameMgr(), From + At, xlioncore::physics::query_shape::Capsule(P.m_A, P.m_B, std::max(0.5f * P.m_Radius, P.m_Radius - 0.02f)), Go, Self.m_Value, true); Hp.m_bHit && (!H.m_bHit || Hp.m_Fraction < H.m_Fraction)) H = Hp;
+                if (!H.m_bHit) break;
+                const float Fr = std::max(0.0f, H.m_Fraction); At = At + Go * Fr; Go = Go * (1 - Fr);
+                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 0.7f) break; N = N * (1 / L);      // (a slope is walked up)
+                const float Room = std::max(0.0f, -At.Dot(N)), May = (std::sqrt(h * h + 2 * Dec * Room) - h) * Dt;
+                if (const float In = -Step.Dot(N); In > May) Step = Step + N * (In - May);
+                if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
+            }
+            A.m_RootOff = A.m_RootOff + (Step - Asked);
+        }
         void KeepOffWalls(animation& A, const xmath::fvec3& Capsule, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr = nullptr, const xmath::fquat& Q = xmath::fquat::fromIdentity(), const xmath::fvec3& Off = xmath::fvec3(0, 0, 0)) noexcept
         {
             xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0;
             auto Go = A.m_RootOff; Go.m_Y = 0; if (Go.LengthSq() < 1e-6f) return;
             const float Tall = pTr && pTr->m_Size > 0 ? std::min(Sc, pTr->m_Size) : Sc;      // (a small animal's own upright part, not a person's: it goes under what a person walks into)
             const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Tall, 0), xmath::fvec3(0, 1.4f * Tall, 0), 0.28f * Tall);     // (from 0.47 m up: what is lower he steps on)
-            xmath::fvec3 At(0, 0, 0);
+            xmath::fvec3 At(0, 0, 0), Skin(0, 0, 0);      // (Skin: 4 mm off the walls met so far, for the next look only. Begun touching, it met the same wall again at no distance, and the way along it was lost: a horse beside a block stood still for two pictures)
             for (int k = 0; k < 3 && Go.LengthSq() > 1e-8f; ++k)
             {
-                auto H = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At, Shape, Go, Self.m_Value, true);
+                auto H = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At + Skin, Shape, Go, Self.m_Value, true);
                 for (int i = 0; i < nLong; ++i) if (const auto& P = Long[i]; P.m_Radius > 0.03f)
-                    if (const auto Hp = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At, xlioncore::physics::query_shape::Capsule(P.m_A, P.m_B, std::max(0.5f * P.m_Radius, P.m_Radius - 0.02f)), Go, Self.m_Value, true); Hp.m_bHit && (!H.m_bHit || Hp.m_Fraction < H.m_Fraction)) H = Hp;
+                    if (const auto Hp = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At + Skin, xlioncore::physics::query_shape::Capsule(P.m_A, P.m_B, std::max(0.5f * P.m_Radius, P.m_Radius - 0.02f)), Go, Self.m_Value, true); Hp.m_bHit && (!H.m_bHit || Hp.m_Fraction < H.m_Fraction)) H = Hp;
                 if (!H.m_bHit) { At = At + Go; break; }
                 At = At + Go * std::max(0.0f, H.m_Fraction); Go = Go * (1 - std::max(0.0f, H.m_Fraction));
-                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L);
+                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L); Skin = Skin + N * 0.004f;
                 if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
             }
             // (what it must come back: at once while it walks in, since that is no more than its own step; a wall it finds itself in, at 2 m/s)
@@ -2530,6 +2552,7 @@ namespace xlionrender
                     if (!hasComponents<xecs::component::parent>(pParent->m_Value))
                         (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT, const xlioncore::render_transform* pR) noexcept { Pc = xlioncore::Compose(xlioncore::DrawnPoseOf(PT, pR, pGame->m_Time.m_FixedInterpolate), *pT, pParent->m_Follow).m_Position; });
                     (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rp = PT.m_Rotation; });
+                    const auto DrawnWas = A.m_RootOffCap + A.m_RootOff; const bool bHadOff = A.m_bRootOff;
                     const bool bWasDown = A.m_bDown && BodyHasIt(Ent.m_Value);      // (felled by a blow this very frame, he is still where his clip has him: the body starts from there)
                     const bool bRides = Ride(Ent, A, Pc, pLoco, Dt); if (!bRides) Use(Ent, A, Pc, Rp, pLoco, pBody, pT, Dt, &pGame->m_Input, pPkg); { const auto nWas = A.m_nSwitches; if (!bRides) { Pair(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); Traverse(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); Fight(Ent, A, V, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt, pGame->m_Time.m_Time); } const bool bAirT = !bRides && Air(Ent, A, V, Vy, Pc, Rp, pLoco, pPkg, pSkin, pT, Dt); if (bAirT || A.m_nSwitches != nWas) Before = A.m_Time; }      // (another clip from here on: its time does not run on from the last one's - the body turned 41 deg in a frame)
                     if (bWasDown) A.m_RootOff = A.m_RootCatchV = xmath::fvec3(0, 0, 0);
@@ -2577,6 +2600,7 @@ namespace xlionrender
                         A.m_TipCap = A.m_bTipStart ? A.m_TipCap : std::min(A.m_TipCap, A.m_RootOff.Length());
                     }
                     if (!A.m_bPair && !A.m_bTrav && !m_Hangs.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value)) { const auto Was = A.m_RootOff; const auto Lt = m_Poser.m_Tracks.find(Ent.m_Value); const bool bLong = pLoco && pLoco->m_nSolid > 0 && Lt != m_Poser.m_Tracks.end(); xmath::fquat Rl = xmath::fquat::fromIdentity(); if (bLong) (void)findEntity(pParent->m_Value, [&](const xlioncore::transform& PT) noexcept { Rl = PT.m_Rotation; });
+                        if (bHadOff && !bWasDown && !A.m_bDown && A.m_Fight == animation::fight::NONE && A.m_AirPart == animation::air_part::NONE && xlionrender::WallBrake()) BrakeAtWalls(A, Pc, DrawnWas, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position);
                         KeepOffWalls(A, Pc, pLoco ? pParent->m_Value : Ent, pT->m_Scale.m_X, Dt, bLong ? &Lt->second : nullptr, Rl * pT->m_Rotation, Rl * pT->m_Position); if (A.m_Fight != animation::fight::NONE) A.m_FightFrom = A.m_FightFrom + (A.m_RootOff - Was); }      // (a blow's path is moved with it)
                     A.m_bRootOff = true; A.m_RootOffCap = Pc;
                 }
