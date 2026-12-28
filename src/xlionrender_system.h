@@ -897,7 +897,7 @@ namespace xlionrender
                     if (const auto Hp = xlioncore::physics::CastShapeClosest(getGameMgr(), Capsule + At + Skin, xlioncore::physics::query_shape::Capsule(P.m_A, P.m_B, std::max(0.5f * P.m_Radius, P.m_Radius - 0.02f)), Go, Self.m_Value, true); Hp.m_bHit && (!H.m_bHit || Hp.m_Fraction < H.m_Fraction)) H = Hp;
                 if (!H.m_bHit) { At = At + Go; break; }
                 At = At + Go * std::max(0.0f, H.m_Fraction); Go = Go * (1 - std::max(0.0f, H.m_Fraction));
-                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L); Skin = Skin + N * 0.004f;
+                auto N = H.m_Normal; N.m_Y = 0; const float L = N.Length(); if (L < 1e-3f) break; N = N * (1 / L); if (xlionrender::WallBrake()) Skin = Skin + N * 0.004f;
                 if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
             }
             // (what it must come back: at once while it walks in, since that is no more than its own step; a wall it finds itself in, at 2 m/s)
