@@ -49,6 +49,10 @@ namespace xlionrender
     // An animal is solid as long as it looks (diag, XLION_ANIM_LONGBODY=0: only its upright capsule at the hips, as before 2026-12-26)
     inline bool SoftLack() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTLACK"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = the hips come down for a short leg at once, as before 2026-12-27)
     inline bool RiderRises() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RISE"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = who rides sits through the trot instead of rising to it)
+    // Who sits behind another holds their waist (diag, XLION_ANIM_RIDEHOLD=0: the hands are where reins would be, inside the one ahead)
+    inline bool RideHold() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDEHOLD"); return !(e && *e == '0'); }(); return s_On; }
+    // Two on one mount: the foremost steers, and nobody while one gets on or off (diag, XLION_ANIM_RIDETWO=0: whoever holds a stick)
+    inline bool RideTwo() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDETWO"); return !(e && *e == '0'); }(); return s_On; }
     inline bool RoundPush() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_ROUNDPUSH"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = what a limb is kept out of is looked for with a ray, as before 2026-12-27)
     inline bool PushPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PUSHPACE"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = a limb is pushed out of a thing at up to 3 m/s, also when it stands, as before 2026-12-27)
     inline bool MountGives() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_RIDELOAD"); return !(e && *e == '0'); }(); return s_On; }      // (diag: 0 = a mount does not feel who climbs on it)
