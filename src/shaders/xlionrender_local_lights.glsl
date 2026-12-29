@@ -8,9 +8,13 @@ float g_SpecShare = 0.0, g_LocalSpec = 0.0;      // (skin: the shine's share of 
 #endif
 // A material can say how much of a light its soft part gets where the light does not land by the surface's own normal (an eye: the iris lies under a clear dome):
 // it defines XMAT_SOFT_NDOTL(L, NdotL) before this file. The shine keeps the surface's normal
+// Or it answers the whole light itself, N.L and all: XMAT_LIGHT(L, V) (hair: a strand has no side)
 // One light's direct contribution for a unit radiance from direction L (towards the light)
 vec3 PBRDirect(in const vec3 N, in const vec3 V, in const float NdotV, in const vec3 Albedo, in const vec3 F0, in const float PerceptualRoughness, in const float Metallic, in const vec3 L)
 {
+#ifdef XMAT_LIGHT
+    return XMAT_LIGHT(L, V);
+#endif
     const float NdotL = saturate(dot(N, L));
 #ifdef XMAT_SOFT_NDOTL
     const float Soft  = XMAT_SOFT_NDOTL(L, NdotL);

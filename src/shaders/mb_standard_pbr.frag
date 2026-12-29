@@ -123,7 +123,7 @@ layout(set = 2, binding = 1) uniform lighting_uniforms
 	vec4 AmbientLightColor;            // Ambient light color (RGB)
 	vec4 wSpaceLightPos;               // Light position in world space (XYZ) and radius (W > 0 for finite falloff)
 	vec4 wSpaceEyePos;                 // Camera position in world space (XYZ)
-	vec4 LightParams;                  // .x=area radius (spec/soft shadow approx), .y=temperature (Kelvin), .z=intensity mult, .w=1 a shadow caster pass (a masked material stops after its cut)
+	vec4 LightParams;                  // .x=area radius (spec/soft shadow approx), .y=temperature (Kelvin), .z=intensity mult, .w=1 a shadow caster pass (a masked material stops after its cut), 2 + TAA's frame the depth prepass (as 1), -1 - TAA's frame the shading (0 without TAA)
 #ifndef XLION_LDR_OUTPUT
 	// xLIONRender (plans/forward/xlionrender_plan_forward.h ubo_lighting): the directional light's shadow clipmap
 	mat4 W2Light;                      // world -> light space (rotation)
@@ -510,7 +510,7 @@ vec3 PBRLighting
 	// (a surface facing away from the sun returns before the shadow is used - the early cull below, the same NdotL -: no lookups for
 	// it, unless a debug view shows the pages; the footprint's derivatives stay outside the branch)
 	VSMFootprint(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz);
-#ifdef XMAT_SOFT_NDOTL
+#if defined(XMAT_SOFT_NDOTL) || defined(XMAT_LIGHT)
 	const bool bSunFacing = true;
 #else
 	const bool bSunFacing = saturate(dot(N, normalize(UBOLight.wSpaceLightPos.xyz))) >= 1e-4 || UBOLight.VSMParams2.w >= 2.0;
@@ -544,6 +544,9 @@ vec3 PBRLighting
 	const float MostL = max(NdotL, Soft);
 #else
 	#define MostL NdotL
+#endif
+#ifdef XMAT_LIGHT
+	return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + XMAT_LIGHT(L, V) * UBOLight.LightColor.rgb * BlackbodyTint(UBOLight.LightParams.y) * (att * UBOLight.LightParams.z * Shadow) + Local + emissive)));
 #endif
 	if (Shadow < 1e-4 || att < 1e-4 || MostL < 1e-4) return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + Local + emissive)));
 

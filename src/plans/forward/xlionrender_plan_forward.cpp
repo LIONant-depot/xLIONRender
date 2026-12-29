@@ -3419,7 +3419,10 @@ namespace xlionrender
                 Light.m_AmbientLightColor = xmath::fvec4(Scene.m_Ambient, 0);
                 Light.m_wSpaceLightPos    = xmath::fvec4(-L.m_Direction.NormalizeCopy(), 0);
                 Light.m_wSpaceEyePos      = xmath::fvec4(0, 0, 0, 1);       // camera-centered
-                Light.m_LightParams       = { 0, L.m_Temperature, 1, 0 };
+                // (.w below 0: TAA's frame, for a material whose cut changes each frame - Hair_Common.glsl XMAT_CUT; without TAA the cut holds still. XLION_SOFT_CUT=0: it always does)
+                static const bool s_bSoftCut = [] { const char* p = xlionrender::Env("XLION_SOFT_CUT"); return !p || p[0] != '0'; }();
+                const bool bTAAFrame = s_bSoftCut && bMain && (View.m_JitterNdc.m_X != 0.0f || View.m_JitterNdc.m_Y != 0.0f);
+                Light.m_LightParams       = { 0, L.m_Temperature, 1, bTAAFrame ? -1.0f - float(View.m_TAAFrame & 63) : 0.0f };
 
                 // The sun's shadow: the virtual pages (its basis, levels and this frame's table) or the clipmap. With the pages on, the
                 // clipmap's flag is off: materials compiled before the pages read only it, and sample no sun shadow rather than pages as tiles
@@ -5036,7 +5039,7 @@ namespace xlionrender
                             // (Tomas: all masked materials work the same way - see SkinCut)
                             xgpu::pipeline_instance* pSkinCut = SkinCut(pMat) ? getCutoutInstance(*pMat, geom_kind::SKIN) : nullptr;
                             if( pSkinCut == nullptr && !Opaque(pMat) ) continue;
-                            if( pSkinCut && !bCutLight ) { auto& E = m_LightUBO.allocEntry<details::ubo_lighting>(); E = *pLight; E.m_LightParams.m_W = 1.0f; bCutLight = true; }
+                            if( pSkinCut && !bCutLight ) { auto& E = m_LightUBO.allocEntry<details::ubo_lighting>(); E = *pLight; E.m_LightParams.m_W = 1.0f - std::min(pLight->m_LightParams.m_W, 0.0f); bCutLight = true; }
                             std::array<xgpu::buffer*, 12> Buffers{ G.m_pClusterData, G.m_pBones, &m_InstanceBuffer, &m_LightRing, &m_CellRing, &m_GIDummy, &m_GILightRing, &m_GIMomentRing, G.m_pBoneMap ? G.m_pBoneMap : &m_GIDummy, &m_MaterialParams, &m_EntityParams, TailBuffer() };
                             Cmd.setPipelineInstance(pSkinCut ? *pSkinCut : m_GPreSkinInstance, std::span{ Buffers });
                             if( pSkinCut && pMat->m_bTable ) Cmd.setTextureTable(pMat->m_Table);
@@ -5078,7 +5081,7 @@ namespace xlionrender
                             if( !bCutLight )            // (this render's lighting block, its cutout flag set: renderTail wrote its part already)
                             {
                                 auto& E = m_LightUBO.allocEntry<details::ubo_lighting>();
-                                E = *pLight; E.m_LightParams.m_W = 1.0f;
+                                E = *pLight; E.m_LightParams.m_W = 1.0f - std::min(pLight->m_LightParams.m_W, 0.0f);
                                 bCutLight = true;
                             }
                             if( pCut->m_Private.get() != pPrepassBound || &G != pPrepassGeom )
