@@ -3699,11 +3699,12 @@ namespace xlionrender
                                                , Scene.m_Sky.m_Ground[0], Scene.m_Sky.m_Ground[1], Scene.m_Sky.m_Ground[2], Scene.m_Ambient[0], Scene.m_Ambient[1], Scene.m_Ambient[2], Scene.m_Sun.m_bGI ? 1.0f : 0.0f, Scene.m_GI.m_EmissiveScale, Scene.m_Sky.m_pCubemap ? 1.0f : 0.0f };
                           KeyOf(Sk, sizeof(Sk)); }
                         // (and what stands in the light: a window closed by a wall kept 24 % of the room's bounce until the sun moved, in the path traced view 62 %.
-                        // XLION_GI_SCENE_KEY=0: as before, a measurement)
-                        static const bool s_bSceneKey = [] { const char* p = xlionrender::Env("XLION_GI_SCENE_KEY"); return p == nullptr || p[0] != '0'; }();
-                        if( s_bSceneKey && m_pGIWorld ) { const std::uint64_t Gen = m_pGIWorld->SceneGen(); KeyOf(&Gen, sizeof(Gen));
+                        // XLION_GI_SCENE_KEY=0: as before, 2: every move counts, not only one that is over: measurements)
+                        static const int s_SceneKey = [] { const char* p = xlionrender::Env("XLION_GI_SCENE_KEY"); return p ? std::atoi(p) : 1; }();
+                        if( s_SceneKey && m_pGIWorld ) { m_pGIWorld->SceneRest(std::chrono::duration<double>(gi::gpu_trace::VoxClock().time_since_epoch()).count(), s_SceneKey == 2 ? 0.0 : 0.25);
+                            const std::uint64_t Gen = m_pGIWorld->SceneGen(); KeyOf(&Gen, sizeof(Gen));
                             static const bool s_bLog = xlionrender::Env("XLION_GPU_TIMES") != nullptr;      // (measurement: a level at rest must not change it)
-                            if( s_bLog && m_Device.getFrameIndex() % 120 == 0 ) { std::printf("GISCENE version %llu\n", static_cast<unsigned long long>(Gen)); std::fflush(stdout); } }
+                            if( s_bLog && m_Device.getFrameIndex() % 120 == 0 ) { std::printf("GISCENE version %llu, characters' %llu (in the key %d)\n", static_cast<unsigned long long>(Gen), static_cast<unsigned long long>(m_GICharacterGen), int(gi::CharactersInLight()[0] == 2)); std::fflush(stdout); } }
                         if( (s_Ref[0] > 0 || Scene.m_GI.m_bPathTraced || Scene.m_bDebugReflectionPathTraced) && m_pGITrace && m_pGITrace->RefStep(Window, std::size_t(View.m_GIScreenWidth) * View.m_GIScreenHeight, m_Device.getFrameIndex(), s_Ref[0] > 0 ? s_Ref[0] : 1 << 18, s_Ref[1], LightsKey ^ (m_GICharacterGen * 2654435761u)) )      // (a character moved: every pixel starts over)
                         {
                             m_pGatherRefS = m_pGITrace->RefSamples(); m_pGatherRefA = m_pGITrace->RefAccum();

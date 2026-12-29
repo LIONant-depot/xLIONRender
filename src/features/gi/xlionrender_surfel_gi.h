@@ -2972,7 +2972,7 @@ namespace xlionrender::gi
             const float SelfA = std::max(0.5f, std::clamp(RotationAngle(Old, L2W) / (0.5f * pi_v), 0.0f, 1.0f));
             if (Transports(I))
             {
-                SceneMoved(I);
+                SceneMoved(Id);
                 m_MoveMarked += AffectNear(OldLo, OldHi, Id, SelfA);
                 m_MoveMarked += AffectNear(I.m_Lo, I.m_Hi, Id, SelfA);
                 m_bTlasDirty = true;
@@ -3484,6 +3484,19 @@ namespace xlionrender::gi
         // move. A store that keeps light (the voxels, the path traced view) starts over by it, as by a changed light: a window that a wall closed
         // kept 24 % of the room's bounce until the sun moved (2026-12-29). The characters' pieces are not in it (the host's m_GICharacterGen)
         std::uint64_t SceneGen() const noexcept { return m_SceneGen; }
+        // Once a frame, Now in seconds: what has stood still for Rest seconds counts (0: every move does, a measurement)
+        void SceneRest(double Now, double Rest) noexcept
+        {
+            m_SceneNow = Now;
+            std::erase_if(m_SceneMoving, [&](int Id)
+            {
+                auto& I = m_Instances[std::size_t(Id)];
+                if (I.m_bAlive && Now - I.m_SceneMovedAt < Rest) return false;
+                I.m_bSceneMoving = false;
+                if (I.m_bAlive && Transports(I)) SceneCount(I);
+                return true;
+            });
+        }
         std::uint64_t GPUXformGen() const noexcept { return m_GPUXformGen; }      // G4c: the instances' placements' version (PackGPUTlas)
         // G4c: an instance's placement words as the GPU's record has them (15 mean scale, 16..27 L2W rows, 28..39 W2L rows)
         void GPUPlacement(int Id, std::uint32_t (&W)[25]) const noexcept
@@ -5112,7 +5125,8 @@ namespace xlionrender::gi
         {
             const surfel_mesh*      m_pMesh = nullptr;
             xmath::fmat4            m_L2W, m_W2L;
-            xmath::fmat4            m_SceneL2W;                 // where it last counted as moved (SceneMoved)
+            xmath::fmat4            m_SceneL2W;                 // where it last counted as moved (SceneCount)
+            double                  m_SceneMovedAt = 0; bool m_bSceneMoving = false;   // (SceneMoved)
             v3                      m_Albedo, m_Lo, m_Hi;
             std::vector<v3>         m_E, m_Acc;                 // per surfel of the active level
             std::vector<float>      m_Valid, m_AccValid;
@@ -5513,12 +5527,19 @@ namespace xlionrender::gi
             return d < far_tier_radii_v[0] ? 1 : d < far_tier_radii_v[1] ? 2 : d < far_tier_radii_v[2] ? 4 : 8;
         }
 
-        // A move counts for SceneGen once a corner of the object's box is 5 cm from where it last counted, and only for a box of a metre or more
-        // across: a door, a wall. ponytail: a bottle that rolls would keep every voxel ray awake for light it changes by next to nothing
-        void SceneMoved(instance& I) noexcept
+        // A move counts for SceneGen when it is over (SceneRest), and only for a box of a metre or more across: a door, a wall. What never stops, a car
+        // on its way, would keep every voxel ray awake and the light's memory short for as long as it drives. ponytail: a gate that takes a minute counts at its end
+        void SceneMoved(int Id) noexcept
+        {
+            auto& I = m_Instances[std::size_t(Id)];
+            if ((I.m_Hi - I.m_Lo).Length() < 1.0f) return;
+            I.m_SceneMovedAt = m_SceneNow;
+            if (!I.m_bSceneMoving) { I.m_bSceneMoving = true; m_SceneMoving.push_back(Id); }
+        }
+        // A corner of its box 5 cm from where it last counted?
+        void SceneCount(instance& I) noexcept
         {
             const v3 Lo = I.m_pMesh->m_Lo, Hi = I.m_pMesh->m_Hi;
-            if ((I.m_Hi - I.m_Lo).Length() < 1.0f) return;
             for (int c = 0; c < 8; ++c)
             {
                 const v3 P{ (c & 1) ? Hi.m_X : Lo.m_X, (c & 2) ? Hi.m_Y : Lo.m_Y, (c & 4) ? Hi.m_Z : Lo.m_Z };
@@ -5993,6 +6014,7 @@ namespace xlionrender::gi
         std::vector<work_item>                  m_Pending;              // Phase 1: the surfels picked and not finished
         std::uint64_t                           m_GPUGen = 1;           // G3: the structure's version (what PackGPU and PackGPUSurfels write)
         std::uint64_t                           m_SceneGen = 1;         // (SceneGen)
+        std::vector<int>                        m_SceneMoving; double m_SceneNow = 0;     // (SceneRest)
         std::uint64_t                           m_GPULevelGen = 1;      // the instances' levels' version (gpu_trace::Relevel: no repack)
         std::uint64_t                           m_GPUXformGen = 0;      // G4c: the placements' version (PackGPUTlas, the records' rows)
         std::vector<gpu_item>                   m_GPUOut;               // G3: GPUWork's list
