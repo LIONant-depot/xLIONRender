@@ -3,17 +3,36 @@
 // builds them with the same face basis and projection as LocalShadow below). Included by mb_standard_pbr*.frag after the BRDF functions.
 // ponytail: a plain loop over at most 32 lights; a clustered (froxel) light list when scenes have many.
 
+#ifdef XMAT_SKIN
+float g_SpecShare = 0.0, g_LocalSpec = 0.0;      // (skin: the shine's share of the last lamp's light, and all lamps' shine: SkinAlpha)
+#endif
+// A material can say how much of a light its soft part gets where the light does not land by the surface's own normal (an eye: the iris lies under a clear dome):
+// it defines XMAT_SOFT_NDOTL(L, NdotL) before this file. The shine keeps the surface's normal
 // One light's direct contribution for a unit radiance from direction L (towards the light)
 vec3 PBRDirect(in const vec3 N, in const vec3 V, in const float NdotV, in const vec3 Albedo, in const vec3 F0, in const float PerceptualRoughness, in const float Metallic, in const vec3 L)
 {
     const float NdotL = saturate(dot(N, L));
+#ifdef XMAT_SOFT_NDOTL
+    const float Soft  = XMAT_SOFT_NDOTL(L, NdotL);
+    if (max(NdotL, Soft) < 1e-4) return vec3(0.0);
+#else
     if (NdotL < 1e-4) return vec3(0.0);
+#endif
     const vec3  H     = normalize(V + L);
     const float alpha = PerceptualRoughness * PerceptualRoughness;
     const vec3  F     = FresnelSchlick(saturate(dot(L, H)), F0);
     const vec3  Spec  = DistributionGGX(saturate(dot(N, H)), alpha) * F * VisibilitySmithCorrelated(NdotV, NdotL, alpha);
     const vec3  kD    = (vec3(1.0) - F) * (1.0 - Metallic);
     const vec3  Diff  = kD * DiffuseEON(Albedo, PerceptualRoughness, NdotL, NdotV, dot(L, V) - NdotL * NdotV);
+#ifdef XMAT_SOFT_NDOTL
+#ifdef XMAT_SKIN
+    g_SpecShare = dot(Spec * NdotL, vec3(0.2126, 0.7152, 0.0722)) / max(dot(Diff * Soft + Spec * NdotL, vec3(0.2126, 0.7152, 0.0722)), 1e-9);
+#endif
+    return Diff * Soft + Spec * NdotL;
+#endif
+#ifdef XMAT_SKIN
+    g_SpecShare = dot(Spec, vec3(0.2126, 0.7152, 0.0722)) / max(dot(Diff + Spec, vec3(0.2126, 0.7152, 0.0722)), 1e-9);
+#endif
     return (Diff + Spec) * NdotL;
 }
 
@@ -735,7 +754,11 @@ vec3 LocalLights(in const vec3 N, in const vec3 V, in const float NdotV, in cons
         }
         else if (Tail == 2) { i = Pick; w = PickW; Tail = 0; }
         else break;
+#ifdef XMAT_SKIN
+        { const vec3 Lamp = LocalLight(i, N, V, NdotV, Albedo, F0, PerceptualRoughness, Metallic) * w; Sum += Lamp; g_LocalSpec += g_SpecShare * dot(Lamp, vec3(0.2126, 0.7152, 0.0722)); }
+#else
         Sum += LocalLight(i, N, V, NdotV, Albedo, F0, PerceptualRoughness, Metallic) * w;     // (x 1.0 for the list: exact)
+#endif
     }
     return Sum;
 }

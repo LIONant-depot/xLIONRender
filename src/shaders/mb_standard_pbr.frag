@@ -510,7 +510,11 @@ vec3 PBRLighting
 	// (a surface facing away from the sun returns before the shadow is used - the early cull below, the same NdotL -: no lookups for
 	// it, unless a debug view shows the pages; the footprint's derivatives stay outside the branch)
 	VSMFootprint(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz);
+#ifdef XMAT_SOFT_NDOTL
+	const bool bSunFacing = true;
+#else
 	const bool bSunFacing = saturate(dot(N, normalize(UBOLight.wSpaceLightPos.xyz))) >= 1e-4 || UBOLight.VSMParams2.w >= 2.0;
+#endif
 	float Shadow = TILE_ABLATE(4u) ? 1.0 : UBOLight.wSpaceLightPos.w == 0.0 ? (bSunFacing ? SunShadowMasked(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, FaceN) : 0.0) : 1.0;
 #endif
 	// xLIONRender: W == 0 is a directional light (XYZ = direction towards the light, no falloff); W > 0 a point
@@ -535,7 +539,13 @@ vec3 PBRLighting
 #else
 	const vec3 Local = vec3(0.0);
 #endif
-	if (Shadow < 1e-4 || att < 1e-4 || NdotL < 1e-4) return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + Local + emissive)));
+#ifdef XMAT_SOFT_NDOTL
+	const float Soft = XMAT_SOFT_NDOTL(L, NdotL);       // (xlionrender_local_lights.glsl: PBRDirect)
+	const float MostL = max(NdotL, Soft);
+#else
+	#define MostL NdotL
+#endif
+	if (Shadow < 1e-4 || att < 1e-4 || MostL < 1e-4) return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + Local + emissive)));
 
 	// Commit to lit path: Rest here.
 	vec3	H					= normalize(V + L);
@@ -564,9 +574,24 @@ vec3 PBRLighting
 
 	vec3	lightTint			= BlackbodyTint(UBOLight.LightParams.y); // Apply temperature shift
 	vec3	radiance			= UBOLight.LightColor.rgb * lightTint * att * UBOLight.LightParams.z; // Apply intensity mult
+#ifdef XMAT_SOFT_NDOTL
+	vec3	directLighting		= (diffuse * Soft + specular * NdotL) * radiance * Shadow;
+#else
 	vec3	directLighting		= (diffuse + specular) * radiance * NdotL * Shadow;
+#endif
 	g_SpecLit += specular * radiance * NdotL * Shadow;
 
 	return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + directLighting + Local + emissive)));     // (the GI's debug and capture outputs last: a capture under the reflection debug view is still the material's)
 }
+#if defined(XMAT_SKIN) && !defined(XLION_LDR_OUTPUT) && !defined(XLION_GBUFFER_OUTPUT)
+// Skin says so in the lit image's alpha, which is coverage (0 to 1) for all others: a negative half float whose bits hold the root of the colour map's
+// brightness (128 steps) and the shine's share of the light (239 steps). xlionrender_skin_comp.glsl reads it and puts 1 back
+float SkinAlpha(in const vec3 Albedo, in const vec3 Lit)
+{
+	if (GIDebugCode(InGIRef.y) == 3u) return 1.0;      // (a capture: the material's values)
+	const vec3  W     = vec3(0.2126, 0.7152, 0.0722);
+	const float Share = clamp((dot(g_SpecLit, W) + g_LocalSpec) / max(dot(Lit, W), 1e-6), 0.0, 1.0);
+	return unpackHalf2x16(0x8000u | (0x400u + uint(sqrt(clamp(dot(Albedo, W), 0.0, 1.0)) * 127.0 + 0.5) * 239u + uint(Share * 238.0 + 0.5))).x;
+}
+#endif
 #endif   // XLION_TAIL_SCREEN

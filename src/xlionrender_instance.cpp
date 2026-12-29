@@ -213,6 +213,9 @@ namespace xlionrender
         constexpr std::uint32_t s_LightTilesComp[] = {
             #include "xlionrender_light_tiles_comp.h"
         };
+        constexpr std::uint32_t s_SkinComp[] = {
+            #include "xlionrender_skin_comp.h"
+        };
         constexpr std::uint32_t s_ContactComp[] = {
             #include "xlionrender_contact_comp.h"
         };
@@ -948,6 +951,9 @@ namespace xlionrender
             if( auto Err = Device.Create(m_LightTilesShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_LightTilesComp) }); Err ) return Err;
             if( auto Err = Device.Create(m_LightTilesCompute, { .m_pShader = &m_LightTilesShader, .m_nBuffers = 2, .m_nTextures = 1, .m_PushConstantsSize = 80, .m_pName = "instance: m_LightTilesCompute" }); Err ) return Err;
             if( auto Err = Device.Create(m_ContactTimes, { .m_Count = 2 }); Err ) return Err;
+            if( auto Err = Device.Create(m_SkinShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_SkinComp) }); Err ) return Err;
+            if( auto Err = Device.Create(m_SkinCompute, { .m_pShader = &m_SkinShader, .m_nBuffers = 0, .m_nTextures = 2, .m_nImages = 1, .m_PushConstantsSize = 96, .m_pName = "instance: m_SkinCompute" }); Err ) return Err;
+            if( auto Err = Device.Create(m_SkinTimes, { .m_Count = 2 }); Err ) return Err;
             if( auto Err = Device.Create(m_TAAShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_TAAComp) }); Err ) return Err;
             if( auto Err = Device.Create(m_TAACompute, { .m_pShader = &m_TAAShader, .m_nBuffers = 0, .m_nTextures = 5, .m_nImages = 3, .m_PushConstantsSize = 128, .m_bLinear = true, .m_pName = "instance: m_TAACompute" }); Err ) return Err;
             // the ambient occlusion (xlionrender_ao_comp.glsl): the GI screen buffer's header, the gather's table, last frame's AO, this frame's;
@@ -1449,6 +1455,7 @@ namespace xlionrender
 
         material_slot M;
         M.m_State = State;
+        m_bSkin |= State.m_bSkin;
         M.m_Fragment = FragmentHDR;
         M.m_Textures.clear();
         for( auto* p : Textures ) M.m_Textures.push_back(p ? *p : xgpu::texture{});

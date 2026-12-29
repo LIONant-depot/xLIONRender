@@ -61,6 +61,7 @@ namespace xlionrender
         bool            m_bDepthTest    = true;
         bool            m_bCastShadows  = true;
         bool            m_bWireframe    = false;        // debug: the triangles' edges
+        bool            m_bSkin         = false;        // its shader marks its pixels as skin in the lit image's alpha: the skin pass runs (xlionrender_skin_comp.glsl)
         std::int8_t     m_SortPriority  = 0;            // blended: lower priorities first, back to front within one
 
         constexpr bool isBlended( void ) const noexcept { return m_Blend == blend::ALPHA || m_Blend == blend::ADD; }
