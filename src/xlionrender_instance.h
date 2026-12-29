@@ -519,6 +519,10 @@ namespace xlionrender
         double                      m_GIBrickMs = 0;
         std::array<std::uint64_t, 2 * 8> m_GIBrickSum{};
         xgpu::texture               m_ContactTex;                   // R32_SFLOAT, sun_mask_w_v x sun_mask_h_v
+        bool                        m_bSkin = false;                // a skin material was made: the skin pass runs from then on
+        xgpu::shader                m_SkinShader;                   // light inside the skin, blurred on the screen (XLION_SKIN; xlionrender_skin_comp.glsl)
+        xgpu::compute               m_SkinCompute;
+        xgpu::timestamps            m_SkinTimes;
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)

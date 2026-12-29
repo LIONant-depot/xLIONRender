@@ -3,6 +3,9 @@
 // builds them with the same face basis and projection as LocalShadow below). Included by mb_standard_pbr*.frag after the BRDF functions.
 // ponytail: a plain loop over at most 32 lights; a clustered (froxel) light list when scenes have many.
 
+#ifdef XMAT_SKIN
+float g_SpecShare = 0.0, g_LocalSpec = 0.0;      // (skin: the shine's share of the last lamp's light, and all lamps' shine: SkinAlpha)
+#endif
 // One light's direct contribution for a unit radiance from direction L (towards the light)
 vec3 PBRDirect(in const vec3 N, in const vec3 V, in const float NdotV, in const vec3 Albedo, in const vec3 F0, in const float PerceptualRoughness, in const float Metallic, in const vec3 L)
 {
@@ -14,6 +17,9 @@ vec3 PBRDirect(in const vec3 N, in const vec3 V, in const float NdotV, in const 
     const vec3  Spec  = DistributionGGX(saturate(dot(N, H)), alpha) * F * VisibilitySmithCorrelated(NdotV, NdotL, alpha);
     const vec3  kD    = (vec3(1.0) - F) * (1.0 - Metallic);
     const vec3  Diff  = kD * DiffuseEON(Albedo, PerceptualRoughness, NdotL, NdotV, dot(L, V) - NdotL * NdotV);
+#ifdef XMAT_SKIN
+    g_SpecShare = dot(Spec, vec3(0.2126, 0.7152, 0.0722)) / max(dot(Diff + Spec, vec3(0.2126, 0.7152, 0.0722)), 1e-9);
+#endif
     return (Diff + Spec) * NdotL;
 }
 
@@ -735,7 +741,11 @@ vec3 LocalLights(in const vec3 N, in const vec3 V, in const float NdotV, in cons
         }
         else if (Tail == 2) { i = Pick; w = PickW; Tail = 0; }
         else break;
+#ifdef XMAT_SKIN
+        { const vec3 Lamp = LocalLight(i, N, V, NdotV, Albedo, F0, PerceptualRoughness, Metallic) * w; Sum += Lamp; g_LocalSpec += g_SpecShare * dot(Lamp, vec3(0.2126, 0.7152, 0.0722)); }
+#else
         Sum += LocalLight(i, N, V, NdotV, Albedo, F0, PerceptualRoughness, Metallic) * w;     // (x 1.0 for the list: exact)
+#endif
     }
     return Sum;
 }

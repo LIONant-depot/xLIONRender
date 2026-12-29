@@ -569,4 +569,15 @@ vec3 PBRLighting
 
 	return GIDebugOr(ReflDebugOr(VSMDebugOr(ambient + directLighting + Local + emissive)));     // (the GI's debug and capture outputs last: a capture under the reflection debug view is still the material's)
 }
+#if defined(XMAT_SKIN) && !defined(XLION_LDR_OUTPUT) && !defined(XLION_GBUFFER_OUTPUT)
+// Skin says so in the lit image's alpha, which is coverage (0 to 1) for all others: a negative half float whose bits hold the root of the colour map's
+// brightness (128 steps) and the shine's share of the light (239 steps). xlionrender_skin_comp.glsl reads it and puts 1 back
+float SkinAlpha(in const vec3 Albedo, in const vec3 Lit)
+{
+	if (GIDebugCode(InGIRef.y) == 3u) return 1.0;      // (a capture: the material's values)
+	const vec3  W     = vec3(0.2126, 0.7152, 0.0722);
+	const float Share = clamp((dot(g_SpecLit, W) + g_LocalSpec) / max(dot(Lit, W), 1e-6), 0.0, 1.0);
+	return unpackHalf2x16(0x8000u | (0x400u + uint(sqrt(clamp(dot(Albedo, W), 0.0, 1.0)) * 127.0 + 0.5) * 239u + uint(Share * 238.0 + 0.5))).x;
+}
+#endif
 #endif   // XLION_TAIL_SCREEN

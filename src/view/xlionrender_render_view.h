@@ -31,6 +31,7 @@ namespace xlionrender
         xmath::fvec4            m_Background{ 0, 0, 0, 0 };     // display-encoded color of m_Output where nothing was drawn (alpha 0: transparent)
 
         xgpu::texture           m_HDR;                  // R16G16B16A16_SFLOAT, scene-linear
+        xgpu::texture           m_Skin;                 // the lit image with the skin's light spread, copied back into m_HDR; made the first time the skin pass runs
         xgpu::texture           m_HDRPrev;              // last frame's m_HDR (the G-buffer prepass clears m_HDR before anything reads it): the screen trace's and XLION_SSGI's light; made when first needed
         bool                    m_bHDRPrev = false;     // m_HDRPrev holds a frame
         int                     m_HDRPrevPendingW = 0, m_HDRPrevPendingH = 0;     // (the async voxel rays read m_HDRPrev beside the frame's end: its copy waits for the next Render)
@@ -162,7 +163,7 @@ namespace xlionrender
         // only for some switches are listed even when not made (m_Private null: "not made")
         template< typename T_FN > void ForEachImage( T_FN&& Fn ) noexcept
         {
-            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);
+            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);      Fn("Render target: skin", m_Skin);
             Fn("Render target: overlay source", m_OverlaySource);
             Fn("Render target: depth", m_Depth);                  Fn("Render target: prepass normals", m_GPreNormal);
             Fn("Render target: prepass ids", m_GPreId);           Fn("Render target: tile attributes", m_TileColor);
