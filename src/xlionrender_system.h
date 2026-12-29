@@ -2876,7 +2876,10 @@ namespace xlionrender
                 const auto Fw = pT ? pT->m_Rotation * xmath::fvec3(0, 0, 1) : xmath::fvec3(0, 0, 1); const float Body = std::atan2(Fw.m_X, Fw.m_Z), Turned = A.m_bWarpEased ? std::remainder(Body - A.m_WarpBody, 6.2831853f) : 0.0f; A.m_WarpBody = Body;
                 static const bool s_bPast = [] { const char* e = xlionrender::Env("XLION_ANIM_BENDPAST"); return e && *e == '1'; }();      // (1: the bend goes past the way asked, as before 2026-12-25)
                 const auto TrackAt = m_Poser.m_Tracks.find(Ent.m_Value); auto* pTrack = TrackAt != m_Poser.m_Tracks.end() ? &TrackAt->second : nullptr;
-                A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K, pBody && pBody->m_Warp.m_Level > 0 && xlionrender::SoftFront() && pTrack ? &pTrack->m_WarpAngleV : nullptr, pGame->m_Time.m_DeltaTime); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
+                // (an animal that has stopped goes nowhere, and nowhere has no direction: its last steps go on the way they went while they get short. Straight ahead at once, a hind foot was swept 25 cm in the middle of a step aside and the hips jumped 3 cm, 12 g)
+                const bool bLast = bWas && pBody && pBody->m_Warp.m_Level > 0 && !A.m_bOneShot && xlionrender::LastSteps() && std::hypot(A.m_Move.m_X, A.m_Move.m_Z) < 1e-3f && A.m_WarpStrideEased > 0.17f && A.m_WarpStrideEased < 1.0f;
+                if (bLast) { if (pTrack) pTrack->m_WarpAngleV = 0; }
+                else A.m_WarpAngleEased = xanimation::EaseBend(A.m_WarpAngleEased, Wp.m_Angle, s_bPast ? 0.0f : Turned, K, pBody && pBody->m_Warp.m_Level > 0 && xlionrender::SoftFront() && pTrack ? &pTrack->m_WarpAngleV : nullptr, pGame->m_Time.m_DeltaTime); A.m_WarpStrideEased += (Wp.m_Stride - A.m_WarpStrideEased) * K; A.m_bWarpEased = true;
                 Wp.m_Angle = A.m_WarpAngleEased; Wp.m_Stride = A.m_WarpStrideEased;
                 // (the stride's direction turned by the EASED angle, as the legs and the root motion are: from the target angle, during every turn
                 // the feet were stretched along one direction while they travelled along another - SoccerAnim's feet slid 250 cm/s at warp 15-75 deg)
