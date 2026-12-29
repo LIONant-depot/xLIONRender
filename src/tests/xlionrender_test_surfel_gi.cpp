@@ -2834,6 +2834,17 @@ int main()
         std::printf("a pane over the floor: floor light %.3f opaque, %.3f transparent (open sky pi = 3.142); the pane's validity %.2f -> %.2f\n", Opaque, Clear, OpaqueValid, ClearValid);
         CHECK(Clear > 0.95 * pi_v && Opaque < 0.5 * Clear, "the transparent pane still shades the floor (%f vs %f)", Clear, Opaque);
         CHECK(ClearValid < 1e-3, "the transparent pane's surfels are still read (validity %f)", ClearValid);
+        // the sun's and a lamp's shadow rays: a pane passes them, the same pane opaque stops them, and a wall behind the pane stops them still
+        world W; const auto Id = xmath::fmat4::fromIdentity(); W.Add(Floor, Id, { 0.5f, 0.5f, 0.5f }); const int iPane = W.Add(Pane, Id, { 0.5f, 0.5f, 0.5f });
+        lights Sun; Sun.m_SunDirection = { 0, -1, 0 }; Sun.m_SunColor = { 1, 1, 1 }; lights Lamp; Lamp.m_Points.push_back({ .m_Position = { 0, 1, 0 }, .m_Color = { 1, 1, 1 }, .m_Radius = 5 });
+        const v3 P{ 0, 0, 0 }, N{ 0, 1, 0 };
+        const float Shut[2] = { W.Direct(P, N, Sun).m_X, W.Direct(P, N, Lamp).m_X }; W.SetSeeThrough(iPane, { true });
+        const float Glass[2] = { W.Direct(P, N, Sun).m_X, W.Direct(P, N, Lamp).m_X };
+        surfel_mesh Roof; AddQuad(Roof, { -3, 0.6f, -3 }, { 6, 0, 0 }, { 0, 0, 6 }, 0.5f); Roof.Bake(0.2f, 0.6f); W.Add(Roof, Id, { 0.5f, 0.5f, 0.5f });
+        const float Behind = W.Direct(P, N, Sun).m_X;
+        std::printf("the sun and a lamp on the floor: under an opaque pane %.3f %.3f, under glass %.3f %.3f, under glass and a roof %.3f\n", Shut[0], Shut[1], Glass[0], Glass[1], Behind);
+        CHECK(Shut[0] == 0 && Shut[1] == 0 && Behind == 0, "an opaque pane or a roof lets the light pass (%f %f %f)", Shut[0], Shut[1], Behind);
+        CHECK(Glass[0] > 0.99f && Glass[1] > 0.1f, "glass stops the sun or a lamp (%f %f)", Glass[0], Glass[1]);
     }
 
     // 8. An unsupported solver query (world::Indirect: the hit's vertices read no surfel) is not dark: a floor next to a sunlit wall whose

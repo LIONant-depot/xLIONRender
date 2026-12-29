@@ -83,6 +83,27 @@ int main()
             const auto C = pages::FaceProjection(Wide, 0) * xmath::fvec4(xmath::fvec3(0, 3, 0) + xmath::fvec3(std::sin(1.2f), -std::cos(1.2f), 0) * 2.0f, 1);
             CHECK(C.m_W > 0 && std::abs(C.m_X / C.m_W) < 1 && std::abs(C.m_Y / C.m_W) < 1, "a 1.3 rad spot's frustum misses a point 1.2 rad off its axis (%f, %f)", C.m_X / C.m_W, C.m_Y / C.m_W);
         }
+        // Who gets the light slots: the lights that cast, not the first of the list; more than there are slots: those that matter most from the eye, and they don't swap for nothing
+        {
+            constexpr int n = xlionrender::max_local_lights_v;
+            pages S; S.Init({ .m_PoolTexels = 4096, .m_Budget = 0 });
+            const xmath::fvec3 Eye{ 0, 0, 0 };
+            std::vector<xlionrender::local_light> L;
+            for (int i = 0; i < 40; ++i) L.push_back({ .m_Position = { float(i), 0, 5 }, .m_Radius = 3, .m_bCastShadows = false, .m_Handle = std::uint64_t(i + 1) });
+            L.push_back({ .m_Position = { 0, 0, 3 }, .m_Radius = 9, .m_Intensity = 12, .m_Handle = 100 });
+            S.Update(L, {}, true, {}, 1, {}, &Eye);
+            CHECK(S.SlotOfLight(40) >= 0 && S.m_Stats.m_Lights == 1, "a lamp behind 40 that cast nothing has no slot (%d lights have one)", S.m_Stats.m_Lights);
+            for (int i = 0; i < 40; ++i) L[std::size_t(i)] = { .m_Position = { 0, 0, 10.0f + float(i) }, .m_Radius = 3, .m_Handle = std::uint64_t(i + 1) };
+            S.Update(L, {}, true, {}, 2, {}, &Eye);
+            CHECK(S.SlotOfLight(40) >= 0 && S.m_Stats.m_Lights == n && S.SlotOfLight(n - 2) >= 0 && S.SlotOfLight(n - 1) < 0 && S.SlotOfLight(39) < 0, "41 casting: the strong one and the %d nearest (%d have one)", n - 1, S.m_Stats.m_Lights);
+            const int Slot0 = S.SlotOfLight(0);
+            L[std::size_t(n - 1)].m_Position = { 1, 0, 10.0f + float(n - 2) - 0.5f };      // (a little nearer than the last that has one)
+            S.Update(L, {}, true, {}, 3, {}, &Eye);
+            CHECK(S.SlotOfLight(n - 1) < 0 && S.SlotOfLight(n - 2) >= 0 && S.SlotOfLight(0) == Slot0, "two alike took the slot from each other");
+            L[std::size_t(n - 1)].m_Position = { 1, 0, 10 };
+            S.Update(L, {}, true, {}, 4, {}, &Eye);
+            CHECK(S.SlotOfLight(n - 1) >= 0 && S.SlotOfLight(n - 2) < 0 && S.SlotOfLight(0) == Slot0 && S.m_Stats.m_Lights == n, "one that came near has no slot");
+        }
         const auto Table = [](const pages& S) { std::vector<std::uint32_t> T; S.BuildTable(T); return T; };
         pages S;
         S.Init({ .m_PoolTexels = 512, .m_Budget = 2 });        // 16 slots

@@ -141,16 +141,43 @@ namespace xlionrender::shadows
             }
         }
 
+        // Who gets the light slots: every light that casts, while they are enough. With more, those that matter most from the eye: brightness x reach^2 / distance^2; one that has a slot keeps it
+        // until another matters 1.5 times as much (so two alike don't take it from each other). Until 2026-12-29 it was the first 32 of the scene's list, whether they cast or not: a strong lamp
+        // made after 40 that cast nothing shone through the walls (tools/many_lamps.py --late)
+        void PickCasting(const std::vector<local_light>& Lights, const xmath::fvec3* pEye) noexcept
+        {
+            m_Casting.assign(Lights.size(), 0);
+            m_CastingOrder.clear();
+            for (int i = 0; i < int(Lights.size()); ++i)
+            {
+                const auto& L = Lights[std::size_t(i)];
+                if (!L.m_bCastShadows || L.m_Radius <= 0) continue;
+                const xmath::fvec3 D = pEye ? L.m_Position - *pEye : xmath::fvec3(0, 0, 0);
+                const float R2 = L.m_Radius * L.m_Radius, Bright = L.m_Intensity * (0.2126f * L.m_Color.m_X + 0.7152f * L.m_Color.m_Y + 0.0722f * L.m_Color.m_Z);
+                m_CastingOrder.push_back({ Bright * R2 / std::max(D.Dot(D), R2), i });
+            }
+            if (int(m_CastingOrder.size()) > max_local_lights_v)
+            {
+                for (auto& [W, i] : m_CastingOrder)
+                    for (const auto& S : m_Lights)
+                        if (S.m_bUsed && (S.m_Handle != 0 ? S.m_Handle == Lights[std::size_t(i)].m_Handle : S.m_Key == LightKey(Lights[std::size_t(i)]))) { W *= 1.5f; break; }
+                std::nth_element(m_CastingOrder.begin(), m_CastingOrder.begin() + max_local_lights_v, m_CastingOrder.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+                m_CastingOrder.resize(max_local_lights_v);
+            }
+            for (const auto& C : m_CastingOrder) m_Casting[std::size_t(C.second)] = 1;
+        }
+
         // The frame: the lights matched to their slots (a new or changed light: a new slot, its old pages freed), the pages a changed caster
         // touches dirtied, the pinned pages, then the requested ones within the budget (bCache false: every resident page again, no budget)
         void Update(const std::vector<local_light>& Lights, std::span<const xmath::fbbox> Changed, bool bCache, std::span<const key> Requests, std::uint64_t Frame
-                   , std::span<const xmath::fbbox> Movers = {}) noexcept
+                   , std::span<const xmath::fbbox> Movers = {}, const xmath::fvec3* pEye = nullptr) noexcept
         {
             m_ToRender.clear();
             m_Stats = {};
             m_Frame = Frame;
             for (int s = 0; s < int(m_Slots.size()); ++s) if (m_Slots[s].m_bMover) FreeMover(s);      // (last frame's mover pages: this frame makes its own)
-            const int nLights = std::min(int(Lights.size()), max_local_lights_v);
+            const int nLights = int(Lights.size());
+            PickCasting(Lights, pEye);
             m_SlotOf.assign(Lights.size(), -1);
 
             // Match: a slot keeps its light while the key is the same; then a slot whose scene light only moved or turned keeps it (moved);
@@ -159,7 +186,7 @@ namespace xlionrender::shadows
             for (int i = 0; i < nLights; ++i)
             {
                 const auto& L = Lights[i];
-                if (!L.m_bCastShadows || L.m_Radius <= 0) continue;
+                if (!m_Casting[std::size_t(i)]) continue;
                 const std::uint64_t K = LightKey(L);
                 for (int s = 0; s < max_local_lights_v; ++s)
                     if (m_Lights[s].m_bUsed && !m_Lights[s].m_bSeen && m_Lights[s].m_Key == K) { m_Lights[s].m_bSeen = true; m_Lights[s].m_iLight = i; m_SlotOf[i] = s; break; }
@@ -174,7 +201,7 @@ namespace xlionrender::shadows
                     i = -1;
                     for (int k = 0; k < nLights && i < 0; ++k) if (Lights[k].m_Handle == LS.m_Handle) i = k;
                 }
-                if (i >= 0 && i < nLights && m_SlotOf[i] < 0 && Lights[i].m_bCastShadows && Lights[i].m_Radius > 0 && ShapeKey(Lights[i]) == LS.m_Shape)
+                if (i >= 0 && i < nLights && m_SlotOf[i] < 0 && m_Casting[std::size_t(i)] && ShapeKey(Lights[i]) == LS.m_Shape)
                 {
                     LS.m_Key = LightKey(Lights[i]);
                     LS.m_bSeen = LS.m_bMoved = true;
@@ -186,7 +213,7 @@ namespace xlionrender::shadows
             for (int i = 0; i < nLights; ++i)
             {
                 const auto& L = Lights[i];
-                if (!L.m_bCastShadows || L.m_Radius <= 0 || m_SlotOf[i] >= 0) continue;
+                if (!m_Casting[std::size_t(i)] || m_SlotOf[i] >= 0) continue;
                 for (int s = 0; s < max_local_lights_v; ++s)
                     if (!m_Lights[s].m_bUsed)
                     {
@@ -543,6 +570,8 @@ namespace xlionrender::shadows
         std::unordered_map<int, int>                m_Map;          // table entry -> slot
         std::unordered_map<int, int>                m_DynMap;       // table entry -> its mover page's slot (this frame)
         std::array<light_slot, max_local_lights_v>  m_Lights{};
+        std::vector<std::uint8_t>                   m_Casting;      // the lights that get a slot this frame (PickCasting)
+        std::vector<std::pair<float, int>>          m_CastingOrder;
         std::vector<int>                            m_SlotOf;       // scene light -> light slot (-1: none)
         std::unordered_map<int, std::uint64_t>      m_Waiting;      // a wanted page not rendered yet: the frame it was first wanted
         std::uint64_t                               m_Frame = 0;
