@@ -110,6 +110,8 @@ namespace xlionrender
     inline bool StepsAsLong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The last steps of an animal that stops keep the way they went (diag, XLION_ANIM_LASTSTEPS=0: straight ahead at once, as before 2026-12-29)
     inline bool LastSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LASTSTEPS"); return !(e && *e == '0'); }(); return s_On; }
+    // A long body is moved out of a wall softly (diag, XLION_ANIM_SOFTOUT=0: at 2 m/s from one picture to the next, as before 2026-12-29)
+    inline bool SoftOut() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTOUT"); return !(e && *e == '0'); }(); return s_On; }
     // An animal that slows down takes shorter steps, down to none (diag, XLION_ANIM_SHORTSTEP=0: never shorter than three quarters, as a person. It has no clip that stops: its last step went 30 cm past where it stands, and it stepped back)
     inline bool ShortSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SHORTSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The front of an animal starts and stops turning at its own speed (diag, XLION_ANIM_SOFTFRONT=0: at its fastest in the first frame, as before 2026-12-26)

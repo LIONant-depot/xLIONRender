@@ -940,9 +940,9 @@ namespace xlionrender
             }
             A.m_RootOff = A.m_RootOff + (Step - Asked); return (Step - Asked).LengthSq() > 1e-8f;      // (did it hold it back)
         }
-        void KeepOffWalls(animation& A, const xmath::fvec3& Capsule, const xecs::component::entity Self, float Sc, float Dt, const anim_poser::anim_track* pTr = nullptr, const xmath::fquat& Q = xmath::fquat::fromIdentity(), const xmath::fvec3& Off = xmath::fvec3(0, 0, 0)) noexcept
+        void KeepOffWalls(animation& A, const xmath::fvec3& Capsule, const xecs::component::entity Self, float Sc, float Dt, anim_poser::anim_track* pTr = nullptr, const xmath::fquat& Q = xmath::fquat::fromIdentity(), const xmath::fvec3& Off = xmath::fvec3(0, 0, 0)) noexcept
         {
-            xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0;
+            xlioncore::locomotion::solid_part Long[4]; const int nLong = pTr ? SolidParts(*pTr, Q, Off, Sc, Long) : 0; const float OutWas = pTr ? std::exchange(pTr->m_OutV, 0.0f) : 0.0f;
             auto Go = A.m_RootOff; Go.m_Y = 0; if (Go.LengthSq() < 1e-6f) return;
             const float Tall = pTr && pTr->m_Size > 0 ? std::min(Sc, pTr->m_Size) : Sc;      // (a small animal's own upright part, not a person's: it goes under what a person walks into)
             const auto Shape = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.75f * Tall, 0), xmath::fvec3(0, 1.4f * Tall, 0), 0.28f * Tall);     // (from 0.47 m up: what is lower he steps on)
@@ -965,7 +965,9 @@ namespace xlionrender
                 if (const float In = Go.Dot(N); In < 0) Go = Go - N * In; else break;
             }
             // (what it must come back: at once while it walks in, since that is no more than its own step; a wall it finds itself in, at 2 m/s)
-            auto Back = At - A.m_RootOff; Back.m_Y = 0; const float L = Back.Length(), Most = std::max(2.0f, A.m_ClipVel.Length()) * Sc * Dt;
+            auto Back = At - A.m_RootOff; Back.m_Y = 0; const float L = Back.Length(); float Most = std::max(2.0f, A.m_ClipVel.Length()) * Sc * Dt;
+            // (a long body's parts get into something by a turn of the neck too, while it stands: more than its own step begins and ends softly, at 1 g. A horse that drew its head back from a post was moved 6 cm in two pictures on standing feet, 12 g)
+            if (pTr && Dt > 0 && xlionrender::SoftOut()) { const float a = 10.0f * Sc; Most = std::min(Most, std::max(A.m_ClipVel.Length() * Sc, std::min(OutWas + a * Dt, std::sqrt(2 * a * L))) * Dt); pTr->m_OutV = std::min(L, Most) / Dt; }
             if (L > Most) Back = Back * (Most / L);
             A.m_RootOff = A.m_RootOff + Back;
         }
