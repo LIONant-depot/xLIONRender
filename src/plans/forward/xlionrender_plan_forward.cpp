@@ -903,13 +903,13 @@ namespace xlionrender
         if( m_LocalTableFrame == Frame ) return m_LocalTableBase;
         m_LocalPages.BuildTables(m_LocalTable);       // ([mover offset][static][mover]: xlionrender_local_lights.glsl LocalTexel)
         {   // the lamps' maps of the skinned movers (LocalLampMaps): a light slot's first map and count, then the maps (sorted by slot)
-            std::stable_sort(m_LampMaps.begin(), m_LampMaps.end(), [](const lamp_map& a, const lamp_map& b) { return a.m_Slot < b.m_Slot; });
+            std::stable_sort(m_LampMaps.begin(), m_LampMaps.end(), [](const lamp_map& a, const lamp_map& b) { return (a.m_Slot & 0xffffu) < (b.m_Slot & 0xffffu); });      // (stable: a near mover's sharp maps come before the others)
             const std::size_t Hd = m_LocalTable.size();
             m_LocalTable.push_back(std::uint32_t(max_local_lights_v));
             m_LocalTable.resize(Hd + 1 + 2 * max_local_lights_v, 0u);
             for( std::size_t k = 0; k < m_LampMaps.size(); ++k )
             {
-                const auto s = m_LampMaps[k].m_Slot;
+                const auto s = m_LampMaps[k].m_Slot & 0xffffu;
                 if( s >= std::uint32_t(max_local_lights_v) ) continue;
                 if( m_LocalTable[Hd + 2 + 2 * s] == 0 ) m_LocalTable[Hd + 1 + 2 * s] = std::uint32_t(k);
                 ++m_LocalTable[Hd + 2 + 2 * s];
@@ -1603,7 +1603,7 @@ namespace xlionrender
     //    octahedral for point lights)
     //  - the clipmap tiles straight into the atlas (each cleared and drawn with the casters over it)
     // Before the scene pass, which samples the atlas.
-    void instance::renderShadows( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fvec3& Eye, float ProjScale ) noexcept
+    void instance::renderShadows( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fvec3& Eye, const xmath::fmat4& W2C, float ProjScale ) noexcept
     {
         m_MoverMaps.clear(); m_LampMaps.clear();      // (this frame's, if any: none read last frame's)
         // Measurement only (XLION_GPU_TIMES): its CPU time by part - the pages' choice, the casters (light bounds, pairs), the recording -
@@ -2282,6 +2282,24 @@ namespace xlionrender
             m_MoverMaps.clear();
             std::vector<std::uint32_t> MapOfDraw(Draws.size(), ~0u);
             std::vector<std::vector<std::uint32_t>> LampPagesOfDraw(Draws.size());      // (the lamps' maps of a skinned mover: their places in SkinPages)
+            std::vector<std::vector<std::uint32_t>> FinePagesOfDraw(Draws.size());      // (the sharp ones of a near one)
+            std::vector<float>                      FineTexel(Draws.size(), 1e30f);
+            // A lamp's map of a skinned mover: a square perspective tile of T texels along Ax, Tan its half side at 1, from Nr to Fr; its place in SkinPages goes to Out
+            const auto AddLampMap = [&]( const local_light& L, int Slot, std::uint32_t iDraw, const xmath::fvec3& Ax, const xmath::fvec3& Rt, const xmath::fvec3& Uv, float Tan, float Nr, float Fr, int T, int X, int Y, std::vector<std::uint32_t>& Out )
+            {
+                const float A = Fr / (Fr - Nr), B = -Fr * Nr / (Fr - Nr), Tl = float(T);
+                const lamp_map LM{ { Ax.m_X, Ax.m_Y, Ax.m_Z }, { Rt.m_X, Rt.m_Y, Rt.m_Z }, { Uv.m_X, Uv.m_Y, Uv.m_Z }, Tan, A, B, Nr, float(X), float(Y)
+                                 , std::uint32_t(Slot) | ((iDraw & 0x7fffu) << 16) | (T == fine_lamp_texels_v ? 0x80000000u : 0u) };
+                xmath::fmat4 W = xmath::fmat4::fromZero();
+                const float lR = L.m_Position.Dot(Rt), lU = L.m_Position.Dot(Uv), lA = L.m_Position.Dot(Ax);
+                W(0, 0) = Rt.m_X / Tan; W(0, 1) = Rt.m_Y / Tan; W(0, 2) = Rt.m_Z / Tan; W(0, 3) = -lR / Tan;
+                W(1, 0) = Uv.m_X / Tan; W(1, 1) = Uv.m_Y / Tan; W(1, 2) = Uv.m_Z / Tan; W(1, 3) = -lU / Tan;
+                W(2, 0) = Ax.m_X * A;   W(2, 1) = Ax.m_Y * A;   W(2, 2) = Ax.m_Z * A;   W(2, 3) = -lA * A + B;
+                W(3, 0) = Ax.m_X;       W(3, 1) = Ax.m_Y;       W(3, 2) = Ax.m_Z;       W(3, 3) = -lA;
+                Out.push_back(std::uint32_t(SkinPages.size()));
+                SkinPages.push_back({ W, { Tl / AW, Tl / AH, (Tl + 2.0f * LM.m_AtlasX) / AW - 1.0f, (Tl + 2.0f * LM.m_AtlasY) / AH - 1.0f }, {} });
+                m_LampMaps.push_back(LM);
+            };
             if( bMoverMaps )
             {
                 const int nMaps = sunAtlasWidth() / mover_map_texels_v;
@@ -2305,16 +2323,99 @@ namespace xlionrender
                     SkinPages.push_back({ W, { TM / AW, TM / AH, (TM + 2.0f * M.m_AtlasX) / AW - 1.0f, (TM + 2.0f * M.m_AtlasY) / AH - 1.0f }, {} });
                     m_MoverMaps.push_back(M);
                 }
+                // The characters near the camera get a second, sharp map a lamp, of the part of them that is in the picture: the first is 128 texels a body, 1.6 cm a texel, so a lamp behind a
+                // head shone through it onto the hair, and it cannot tell how thick an ear is. Near: the body's box taller than half the view, until under 0.8 of that; the two tallest,
+                // each with the four lamps nearest for their reach (XLION_SH_NEAR_SKIN: that height in views, 0 none, for comparison). The first stays for all that is outside
+                static const float s_Near = [] { const char* p = xlionrender::Env("XLION_SH_NEAR_SKIN"); return p ? float(std::atof(p)) : 0.5f; }();
+                const int nFineTiles = fineLampRows() > 0 && s_Near > 0 ? sunAtlasWidth() / fine_lamp_texels_v : 0;
+                std::vector<std::pair<float, std::uint32_t>> Tall;
+                for( std::uint32_t i = 0; i < Draws.size() && nFineTiles > 0; ++i )
+                {
+                    if( MapOfDraw[i] == ~0u ) continue;
+                    const auto& Bx = Draws[i].m_World;
+                    const auto  Off = Eye - xmath::fvec3::Max(Bx.m_Min, xmath::fvec3::Min(Eye, Bx.m_Max));
+                    const float Tl  = (Bx.m_Max.m_Y - Bx.m_Min.m_Y) * ProjScale / (std::max(Off.Length(), 0.1f) * float(std::max(View.m_Height, 1)));
+                    if( Tl > s_Near * (std::ranges::find(m_NearSkins, Draws[i].m_Slot) != m_NearSkins.end() ? 0.8f : 1.0f) ) Tall.push_back({ Tl, i });
+                }
+                std::ranges::sort(Tall, std::greater{});
+                m_NearSkins.clear();
+                std::vector<std::pair<std::uint32_t, xmath::fbbox>> Near;       // (the draw, its visible part's box)
+                for( std::size_t k = 0; k < Tall.size() && k < 2; ++k )
+                {
+                    const auto i = Tall[k].second;
+                    m_NearSkins.push_back(Draws[i].m_Slot);
+                    // its box's rectangle in the picture and its depths, back to the world, within its box
+                    const auto& Bx = Draws[i].m_World;
+                    const xmath::fvec3 X{ W2C(0, 0), W2C(0, 1), W2C(0, 2) }, Y{ W2C(1, 0), W2C(1, 1), W2C(1, 2) }, Z{ W2C(3, 0), W2C(3, 1), W2C(3, 2) };
+                    float Lo[2] = { 1, 1 }, Hi[2] = { -1, -1 }, D0 = 1e30f, D1 = 0;
+                    bool  bAcross = false;
+                    const auto Corner = [](const xmath::fbbox& B, int c) { return xmath::fvec3{ c & 1 ? B.m_Max.m_X : B.m_Min.m_X, c & 2 ? B.m_Max.m_Y : B.m_Min.m_Y, c & 4 ? B.m_Max.m_Z : B.m_Min.m_Z }; };
+                    for( int c = 0; c < 8; ++c )
+                    {
+                        const auto  P = Corner(Bx, c) - Eye;
+                        const float w = Z.Dot(P) + W2C(3, 3), x = X.Dot(P) + W2C(0, 3), y = Y.Dot(P) + W2C(1, 3);
+                        D0 = std::min(D0, w); D1 = std::max(D1, w);
+                        if( w < 0.05f ) { bAcross = true; continue; }
+                        Lo[0] = std::min(Lo[0], x / w); Hi[0] = std::max(Hi[0], x / w); Lo[1] = std::min(Lo[1], y / w); Hi[1] = std::max(Hi[1], y / w);
+                    }
+                    const float Det = X.Dot(Y.Cross(Z));
+                    if( D1 < 0.05f || std::abs(Det) < 1e-12f ) continue;
+                    for( int a = 0; a < 2; ++a ) { Lo[a] = bAcross ? -1.0f : std::max(Lo[a], -1.0f); Hi[a] = bAcross ? 1.0f : std::min(Hi[a], 1.0f); }
+                    if( Lo[0] >= Hi[0] || Lo[1] >= Hi[1] ) continue;            // (out of the picture)
+                    xmath::fbbox Vis{ xmath::fvec3(1e30f), xmath::fvec3(-1e30f) };
+                    for( int c = 0; c < 8; ++c )
+                    {
+                        const float w = c & 4 ? D1 : std::max(D0, 0.05f), x = (c & 1 ? Hi[0] : Lo[0]) * w - W2C(0, 3), y = (c & 2 ? Hi[1] : Lo[1]) * w - W2C(1, 3);
+                        const auto  P = Eye + (Y.Cross(Z) * x + Z.Cross(X) * y + X.Cross(Y) * (w - W2C(3, 3))) * (1.0f / Det);
+                        Vis.m_Min = xmath::fvec3::Min(Vis.m_Min, P); Vis.m_Max = xmath::fvec3::Max(Vis.m_Max, P);
+                    }
+                    Vis.m_Min = xmath::fvec3::Max(Vis.m_Min, Bx.m_Min); Vis.m_Max = xmath::fvec3::Min(Vis.m_Max, Bx.m_Max);
+                    if( Vis.m_Min.m_X < Vis.m_Max.m_X && Vis.m_Min.m_Y < Vis.m_Max.m_Y && Vis.m_Min.m_Z < Vis.m_Max.m_Z ) Near.push_back({ i, Vis });
+                }
+                int nFine = 0;
+                for( const auto& [i, Vis] : Near )
+                {
+                    const auto& Bx = Draws[i].m_World;
+                    const auto  Cn = (Vis.m_Min + Vis.m_Max) * 0.5f;
+                    std::vector<std::pair<float, std::size_t>> Lamps;
+                    for( std::size_t li = 0; li < Scene.m_LocalLights.size(); ++li )
+                    {
+                        const auto& L = Scene.m_LocalLights[li];
+                        if( L.m_bCastShadows && m_LocalPages.SlotOfLight(int(li)) >= 0 && shadows::Overlaps(Vis, L.m_Position, L.m_Radius) ) Lamps.push_back({ (Cn - L.m_Position).Length() / L.m_Radius, li });
+                    }
+                    std::ranges::sort(Lamps);
+                    for( std::size_t l = 0; l < Lamps.size() && l < 4 && nFine < nFineTiles; ++l )
+                    {
+                        const auto& L = Scene.m_LocalLights[Lamps[l].second];
+                        const auto  Ax = (Cn - L.m_Position).NormalizeSafeCopy();
+                        const xmath::fvec3 Up = std::abs(Ax.m_Y) < 0.99f ? xmath::fvec3{ 0, 1, 0 } : xmath::fvec3{ 1, 0, 0 };
+                        const xmath::fvec3 Rt = Up.Cross(Ax).NormalizeCopy(), Uv = Ax.Cross(Rt);
+                        float Tan = 0, Nr = 1e30f, Fr = 0;
+                        for( int c = 0; c < 8; ++c )
+                        {
+                            const auto P = xmath::fvec3{ c & 1 ? Vis.m_Max.m_X : Vis.m_Min.m_X, c & 2 ? Vis.m_Max.m_Y : Vis.m_Min.m_Y, c & 4 ? Vis.m_Max.m_Z : Vis.m_Min.m_Z } - L.m_Position;
+                            const auto Q = xmath::fvec3{ c & 1 ? Bx.m_Max.m_X : Bx.m_Min.m_X, c & 2 ? Bx.m_Max.m_Y : Bx.m_Min.m_Y, c & 4 ? Bx.m_Max.m_Z : Bx.m_Min.m_Z } - L.m_Position;
+                            const float d = P.Dot(Ax);
+                            Tan = d > 0.02f ? std::max({ Tan, std::abs(P.Dot(Rt)) / d, std::abs(P.Dot(Uv)) / d }) : 1e30f;
+                            Nr  = std::min(Nr, Q.Dot(Ax)); Fr = std::max(Fr, d);
+                        }
+                        Tan *= 1.0f + 8.0f / float(fine_lamp_texels_v);         // (4 texels each side: the filter's reach)
+                        if( Tan > 2.0f ) continue;                              // (the lamp at the skin: the first map alone)
+                        Nr = std::max(Nr - 0.02f, 0.02f); Fr += 0.05f;
+                        AddLampMap(L, m_LocalPages.SlotOfLight(int(Lamps[l].second)), i, Ax, Rt, Uv, Tan, Nr, Fr, fine_lamp_texels_v, nFine * fine_lamp_texels_v, sunAtlasHeight() - MoverMapRows(), FinePagesOfDraw[i]);
+                        FineTexel[i] = std::min(FineTexel[i], 2.0f * Nr * Tan / float(fine_lamp_texels_v));
+                        ++nFine;
+                    }
+                }
                 // The lamps' maps: each shadowed lamp with a light slot whose sphere reaches a skinned mover, a perspective tile toward the mover's box
                 const int nLampTiles = 2 * (sunAtlasWidth() / lamp_map_texels_v);
-                const float TLm = float(lamp_map_texels_v);
                 for( std::uint32_t i = 0; i < Draws.size(); ++i )
                 {
                     if( MapOfDraw[i] == ~0u ) continue;
                     const auto& Bx = Draws[i].m_World;
                     const xmath::fvec3 Cn = (Bx.m_Min + Bx.m_Max) * 0.5f;
                     const float Rr = (Bx.m_Max - Bx.m_Min).Length() * 0.5f * 1.05f;
-                    for( std::size_t li = 0; li < Scene.m_LocalLights.size() && int(m_LampMaps.size()) < nLampTiles; ++li )
+                    for( std::size_t li = 0; li < Scene.m_LocalLights.size() && int(m_LampMaps.size()) - nFine < nLampTiles; ++li )
                     {
                         const auto& L = Scene.m_LocalLights[li];
                         const int Slot = m_LocalPages.SlotOfLight(int(li));
@@ -2326,19 +2427,8 @@ namespace xlionrender
                         const xmath::fvec3 Up = std::abs(Ax.m_Y) < 0.99f ? xmath::fvec3{ 0, 1, 0 } : xmath::fvec3{ 1, 0, 0 };
                         const xmath::fvec3 Rt = Up.Cross(Ax).NormalizeCopy(), Uv = Ax.Cross(Rt);
                         const float Tan = Rr / std::sqrt(Dist * Dist - Rr * Rr), Nr = Dist - Rr, Fr = Dist + Rr;
-                        const float A = Fr / (Fr - Nr), B = -Fr * Nr / (Fr - Nr);
-                        const int k = int(m_LampMaps.size()), PerRow = sunAtlasWidth() / lamp_map_texels_v;
-                        lamp_map LM{ { Ax.m_X, Ax.m_Y, Ax.m_Z }, { Rt.m_X, Rt.m_Y, Rt.m_Z }, { Uv.m_X, Uv.m_Y, Uv.m_Z }, Tan, A, B, Nr
-                                   , float((k % PerRow) * lamp_map_texels_v), float(sunAtlasHeight() - MoverMapRows() + (k / PerRow) * lamp_map_texels_v), std::uint32_t(Slot) };
-                        xmath::fmat4 W = xmath::fmat4::fromZero();
-                        const float lR = L.m_Position.Dot(Rt), lU = L.m_Position.Dot(Uv), lA = L.m_Position.Dot(Ax);
-                        W(0, 0) = Rt.m_X / Tan; W(0, 1) = Rt.m_Y / Tan; W(0, 2) = Rt.m_Z / Tan; W(0, 3) = -lR / Tan;
-                        W(1, 0) = Uv.m_X / Tan; W(1, 1) = Uv.m_Y / Tan; W(1, 2) = Uv.m_Z / Tan; W(1, 3) = -lU / Tan;
-                        W(2, 0) = Ax.m_X * A;   W(2, 1) = Ax.m_Y * A;   W(2, 2) = Ax.m_Z * A;   W(2, 3) = -lA * A + B;
-                        W(3, 0) = Ax.m_X;       W(3, 1) = Ax.m_Y;       W(3, 2) = Ax.m_Z;       W(3, 3) = -lA;
-                        LampPagesOfDraw[i].push_back(std::uint32_t(SkinPages.size()));
-                        SkinPages.push_back({ W, { TLm / AW, TLm / AH, (TLm + 2.0f * LM.m_AtlasX) / AW - 1.0f, (TLm + 2.0f * LM.m_AtlasY) / AH - 1.0f }, {} });
-                        m_LampMaps.push_back(LM);
+                        const int k = int(m_LampMaps.size()) - nFine, PerRow = sunAtlasWidth() / lamp_map_texels_v;
+                        AddLampMap(L, Slot, i, Ax, Rt, Uv, Tan, Nr, Fr, lamp_map_texels_v, (k % PerRow) * lamp_map_texels_v, sunAtlasHeight() - MoverMapRows() + fineLampRows() + (k / PerRow) * lamp_map_texels_v, LampPagesOfDraw[i]);
                     }
                 }
             }
@@ -2366,6 +2456,11 @@ namespace xlionrender
                 }
                 Run.m_Count = std::uint32_t(SkinList.size()) - Run.m_First;
                 if( Run.m_Count ) SkinSun.push_back(Run);
+                if( !FinePagesOfDraw[i].empty() )       // (the sharp maps: a run of their own, at their own LOD)
+                {
+                    SkinSun.push_back({ i, std::uint32_t(SkinList.size()), std::uint32_t(FinePagesOfDraw[i].size()), FineTexel[i] });
+                    for( const auto p : FinePagesOfDraw[i] ) SkinList.push_back(SunBase + p);
+                }
                 Run = { i, std::uint32_t(SkinList.size()), 0 };
                 for( std::uint32_t p = 0; p < m_LocalPages.m_ToRender.size() && MapOfDraw[i] == ~0u; ++p )      // (a mover with maps: none - its lamps' maps are in its sun run)
                 {
@@ -2491,7 +2586,7 @@ namespace xlionrender
             if( bShTS ) Cmd.WriteTimestamp(s_ShTS, 1);
             for( const auto& M : m_LampMaps )
             {
-                Viewport(Cmd, int(M.m_AtlasX), int(M.m_AtlasY), lamp_map_texels_v);
+                Viewport(Cmd, int(M.m_AtlasX), int(M.m_AtlasY), M.m_Slot & 0x80000000u ? fine_lamp_texels_v : lamp_map_texels_v);
                 Cmd.setPipelineInstance(m_ShadowClearInstance);
                 Cmd.setBuffer(m_FullscreenVB);
                 Cmd.setBuffer(m_FullscreenIB);
@@ -3416,7 +3511,9 @@ namespace xlionrender
                 auto&       Light = m_LightUBO.allocEntry<details::ubo_lighting>();
                 pLight = &Light;
                 Light.m_LightColor        = xmath::fvec4(L.m_Color * L.m_Intensity, 1);
-                Light.m_AmbientLightColor = xmath::fvec4(Scene.m_Ambient, 0);
+                // (its w: how far light goes through skin, times what was measured on faces - XLION_SKIN_THROUGH, 0: none; xlionrender_local_lights.glsl SkinThrough)
+                static const float s_Through = [] { const char* p = xlionrender::Env("XLION_SKIN_THROUGH"); return p ? float(std::atof(p)) : 1.0f; }();
+                Light.m_AmbientLightColor = xmath::fvec4(Scene.m_Ambient, s_Through);
                 Light.m_wSpaceLightPos    = xmath::fvec4(-L.m_Direction.NormalizeCopy(), 0);
                 Light.m_wSpaceEyePos      = xmath::fvec4(0, 0, 0, 1);       // camera-centered
                 // (.w below 0: TAA's frame, for a material whose cut changes each frame - Hair_Common.glsl XMAT_CUT; without TAA the cut holds still. XLION_SOFT_CUT=0: it always does)
@@ -5995,7 +6092,7 @@ namespace xlionrender
         xgpu::timestamps* pSplit = nullptr;
         if( pTS ) { auto [It, bNew] = s_SplitTS.try_emplace(this); if( bNew && m_Device.Create(It->second, { .m_Count = 3 }) ) s_SplitTS.erase(It); else pSplit = &It->second; }
         if( pSplit ) Window.WriteTimestamp(*pSplit, 0);
-        { XPROFILE_SCOPE("Render: shadows"); XPROFILE_GPU_SCOPE(Window, "Render: shadows"); renderShadows(Window, Scene, View, Eye, ProjScale); vsmBounds(Window); }      // (it declares the shadow pages: its stage's, or the code's)
+        { XPROFILE_SCOPE("Render: shadows"); XPROFILE_GPU_SCOPE(Window, "Render: shadows"); renderShadows(Window, Scene, View, Eye, W2CNoJitter, ProjScale); vsmBounds(Window); }      // (it declares the shadow pages: its stage's, or the code's)
         if( pSplit ) Window.WriteTimestamp(*pSplit, 1);
         { XPROFILE_SCOPE("Render: probes"); XPROFILE_GPU_SCOPE(Window, "Render: probes"); updateProbes(Window, Scene, Eye); }
         { XPROFILE_SCOPE("Render: planar"); XPROFILE_GPU_SCOPE(Window, "Render: planar"); renderPlanar(Window, Scene, View, Camera); }

@@ -257,11 +257,10 @@ float LocalBlocker(in const local_face F, in const vec3 Receiver, in const int l
 // A light with a source radius (Ld.Shadow.y, world units; 0: hard) hardens at the contact as the sun does: a blocker search (the coarsest of
 // kLocalSoftLevels levels up, then finer), the penumbra's half-width at the receiver - radius x (receiver - blocker) / blocker, similar
 // triangles - and the filter at the level whose taps span it (two levels blended)
-float LocalShadow(in const LocalLightData Ld, in const vec3 Receiver, in const vec3 N)
+// (the face, and the level that fits the pixel. False: nearer than the near plane)
+bool LocalFace(in const LocalLightData Ld, in const vec3 Receiver, out local_face F, out int Level)
 {
-    if (Ld.Shadow.z <= 0.0 || UBOLight.ShadowParams.x <= 0.0) return 1.0;
-
-    local_face F;
+    Level = 0;
     F.bPoint  = Ld.DirCosOuter.w < -1.5;
     F.TanHalf = F.bPoint ? 1.0 : Ld.Shadow.w;
     const float Radius  = Ld.PosRadius.w;
@@ -279,11 +278,19 @@ float LocalShadow(in const LocalLightData Ld, in const vec3 Receiver, in const v
     F.R = normalize(cross(Up, F.Axis));
     F.U = cross(F.Axis, F.R);
     const float d0 = dot(Receiver, F.Axis);
-    if (d0 <= F.Near) return 1.0;
+    if (d0 <= F.Near) return false;
     F.Texel0   = 2.0 * d0 * F.TanHalf / float(kLocalLevel0Pages * kLocalPageTexels);
-    const int Level = clamp(int(floor(log2(max(g_LocalFoot, 1e-9) / F.Texel0) + UBOLight.ShadowParams.w)), 0, kLocalLevels - 1);
+    Level = clamp(int(floor(log2(max(g_LocalFoot, 1e-9) / F.Texel0) + UBOLight.ShadowParams.w)), 0, kLocalLevels - 1);
     F.FaceBase = uint(Ld.Shadow.x) + uint(Face * kLocalFaceEntries);
     F.A = Radius / (Radius - F.Near); F.B = -Radius * F.Near / (Radius - F.Near);     // shadows::FaceW2C's depth
+    return true;
+}
+float LocalShadow(in const LocalLightData Ld, in const vec3 Receiver, in const vec3 N)
+{
+    if (Ld.Shadow.z <= 0.0 || UBOLight.ShadowParams.x <= 0.0) return 1.0;
+
+    local_face F; int Level;
+    if (!LocalFace(Ld, Receiver, F, Level)) return 1.0;
 
     float Lf = float(Level);
     if (Ld.Shadow.y > 0.0 && g_LocalTaps != 0 && !LOCAL_ABLATE(16u))
@@ -354,47 +361,70 @@ vec3 LocalLightUnshadowed(in const int i, in const vec3 N, in const vec3 V, in c
 
 // The lamps' maps of the skinned movers (instance::m_LampMaps, the mover maps' prototype): after the local tables (LightCells at
 // ShadowParams.y: [W][static W][mover W]), [max slots][first, count a slot], then 16 uints a map - axis, right, up, tan half, A, B, near,
-// its tile's atlas x, y, slot. The light's maps whose tile holds the receiver: a 4 x 4 PCF, the darkest kept. 1: none
-const int kLampMapTexels = 128;     // (instance::lamp_map_texels_v)
-float LocalLampMaps(in const LocalLightData Ld, in const vec3 Receiver)
+// its tile's atlas x, y, slot | the mover << 16 | 1 << 31 a sharp one. A mover near the camera has a sharp map of what the picture shows of it, before its other one; where it holds
+// the receiver the other is not read
+const int kLampMapTexels = 128, kFineLampTexels = 512;     // (instance::lamp_map_texels_v, fine_lamp_texels_v)
+struct lamp_map { vec3 Ax, Rt, Up; float Tn, A, B, Nr; ivec2 At; int Texels; uint Mover; bool bFine; };
+lamp_map LampMap(in const uint e)
 {
-    if (Ld.Shadow.z <= 0.0 || UBOLight.ShadowParams.x <= 0.0) return 1.0;
+    lamp_map M;
+    M.Ax = vec3(uintBitsToFloat(LightCells[e]), uintBitsToFloat(LightCells[e + 1u]), uintBitsToFloat(LightCells[e + 2u]));
+    M.Rt = vec3(uintBitsToFloat(LightCells[e + 3u]), uintBitsToFloat(LightCells[e + 4u]), uintBitsToFloat(LightCells[e + 5u]));
+    M.Up = vec3(uintBitsToFloat(LightCells[e + 6u]), uintBitsToFloat(LightCells[e + 7u]), uintBitsToFloat(LightCells[e + 8u]));
+    M.Tn = uintBitsToFloat(LightCells[e + 9u]); M.A = uintBitsToFloat(LightCells[e + 10u]); M.B = uintBitsToFloat(LightCells[e + 11u]); M.Nr = uintBitsToFloat(LightCells[e + 12u]);
+    M.At = ivec2(uintBitsToFloat(LightCells[e + 13u]), uintBitsToFloat(LightCells[e + 14u]));
+    const uint w = LightCells[e + 15u];
+    M.bFine  = (w & 0x80000000u) != 0u;
+    M.Texels = M.bFine ? kFineLampTexels : kLampMapTexels;
+    M.Mover  = (w >> 16) & 0x7fffu;
+    return M;
+}
+// The light's maps: the first's place and their count (0: none)
+uint LampMapsOf(in const LocalLightData Ld, out uint Count)
+{
+    Count = 0u;
+    if (Ld.Shadow.z <= 0.0 || UBOLight.ShadowParams.x <= 0.0) return 0u;
     const uint T0 = uint(UBOLight.ShadowParams.y), MW = LightCells[T0];
     const uint H  = T0 + 1u + 2u * MW, nSlots = LightCells[H];
     const uint Slot = uint(Ld.Shadow.x) / uint(6 * kLocalFaceEntries);
-    if (Slot >= nSlots) return 1.0;
-    const uint First = LightCells[H + 1u + 2u * Slot], Count = LightCells[H + 2u + 2u * Slot];
-    const uint Base  = H + 1u + 2u * nSlots;
+    if (Slot >= nSlots) return 0u;
+    Count = LightCells[H + 2u + 2u * Slot];
+    return H + 1u + 2u * nSlots + 16u * LightCells[H + 1u + 2u * Slot];
+}
+// The maps whose tile holds the receiver: a 4 x 4 PCF, the darkest kept. 1: none. bNotSharp: without the movers that have a sharp map there (LocalThrough reads those itself)
+float LocalLampMaps(in const LocalLightData Ld, in const vec3 Receiver, in const bool bNotSharp)
+{
+    uint Count;
+    const uint First = LampMapsOf(Ld, Count);
+    uvec2 Had = uvec2(~0u);      // (the movers whose sharp map held it: two at most)
     float S = 1.0;
-    for (uint k = First; k < First + Count; ++k)
+    for (uint k = 0u; k < Count; ++k)
     {
-        const uint  e  = Base + 16u * k;
-        const vec3  Ax = vec3(uintBitsToFloat(LightCells[e]), uintBitsToFloat(LightCells[e + 1u]), uintBitsToFloat(LightCells[e + 2u]));
-        const vec3  Rt = vec3(uintBitsToFloat(LightCells[e + 3u]), uintBitsToFloat(LightCells[e + 4u]), uintBitsToFloat(LightCells[e + 5u]));
-        const vec3  Up = vec3(uintBitsToFloat(LightCells[e + 6u]), uintBitsToFloat(LightCells[e + 7u]), uintBitsToFloat(LightCells[e + 8u]));
-        const float Tn = uintBitsToFloat(LightCells[e + 9u]), A = uintBitsToFloat(LightCells[e + 10u]), B = uintBitsToFloat(LightCells[e + 11u]), Nr = uintBitsToFloat(LightCells[e + 12u]);
-        const ivec2 At = ivec2(uintBitsToFloat(LightCells[e + 13u]), uintBitsToFloat(LightCells[e + 14u]));
-        const float d0 = dot(Receiver, Ax);
-        if (d0 <= Nr) continue;                                                      // (nearer the lamp than the mover)
-        const float TexelW = 2.0 * d0 * Tn / float(kLampMapTexels);
+        const lamp_map M = LampMap(First + 16u * k);
+        if (!M.bFine && any(equal(Had, uvec2(M.Mover)))) continue;
+        const float d0 = dot(Receiver, M.Ax);
+        if (d0 <= M.Nr) continue;                                                    // (nearer the lamp than the mover)
+        const float TexelW = 2.0 * d0 * M.Tn / float(M.Texels);
         const vec3  P  = Receiver + g_LocalFaceN * (1.5 * TexelW);
-        const float d  = dot(P, Ax);
-        const vec2  UV = vec2(dot(P, Rt), dot(P, Up)) / (d * Tn);
-        const vec2  U  = (UV * 0.5 + 0.5) * float(kLampMapTexels) - 0.5;
-        if (any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(float(kLampMapTexels) - 3.0)))) continue;
-        const float Ref  = A + B / d;
-        const float Bias = 2.0 * TexelW * (-B) / (d * d);
+        const float d  = dot(P, M.Ax);
+        const vec2  UV = vec2(dot(P, M.Rt), dot(P, M.Up)) / (d * M.Tn);
+        const vec2  U  = (UV * 0.5 + 0.5) * float(M.Texels) - 0.5;
+        if (any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(float(M.Texels) - 3.0)))) continue;
+        if (M.bFine) { Had = uvec2(M.Mover, Had.x); if (bNotSharp) continue; }
+        const float Ref  = M.A + M.B / d;
+        const float Bias = 2.0 * TexelW * (-M.B) / (d * d);
         const ivec2 Lo = ivec2(floor(U)) - 1;
         const vec2  f  = U - floor(U);
         const vec4  Wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), Wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
         float Lit = 0.0;
         for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x)
-            Lit += Wx[x] * Wy[y] * (texelFetch(SamplerShadowMap, At + Lo + ivec2(x, y), 0).r < min(Ref, 1.0) - Bias ? 0.0 : 1.0);
+            Lit += Wx[x] * Wy[y] * (texelFetch(SamplerShadowMap, M.At + Lo + ivec2(x, y), 0).r < min(Ref, 1.0) - Bias ? 0.0 : 1.0);
         S = min(S, Lit / 9.0);
     }
     return S;
 }
+float LocalLampMaps(in const LocalLightData Ld, in const vec3 Receiver) { return LocalLampMaps(Ld, Receiver, false); }
 
 // Its shadow at the surface (1 lit .. 0 shadowed)
 #ifdef XLION_TILE_PIXEL
@@ -414,10 +444,106 @@ float LocalLightShadow(in const int i, in const vec3 N)
 #endif
 }
 
+#ifdef XMAT_SKIN
+// Light through thin skin (an ear, a finger: xLION_Docs areas/lighting_shadows/plans/ears_plan_2026-12-29.md): the side away from a lamp gets what is left of the light that fell on the lamp's
+// side, 0.69 exp(-0.85 thickness / spread) (the walk of tools/skin_truth.py slab, two skins, three colours). The thickness is from where the lamp's map was hit to here, each texel its own, by
+// the shadow's tent. What stands before the skin (hair) counts as thickness: dark, as without this; so is what the map does not have (nothing before the skin, by 3 mm). AmbientLightColor.w: how far the light goes, times the face's (0: none)
+vec3 SkinThrough(in const float Thick) { return Thick < -0.003 ? vec3(0.0) : 0.69 * exp(-0.85 * max(Thick, 0.0) / (UBOLight.AmbientLightColor.w * vec3(1.41e-3, 0.97e-3, 0.63e-3))); }
+// (skin darker than the measured one lets less through, the root of it not known: by its brightness)
+float SkinThroughTint(in const vec3 Albedo) { return min(dot(Albedo, vec3(0.2126, 0.7152, 0.0722)) / 0.288, 1.0) / PI; }
+// The tent of 4 x 4 thicknesses from the depths z of a map (its a + b / d): the pages and the lamps' maps of the skinned movers are drawn deeper than the surface is, against false shadows: 2 steps of the
+// depth and 4 times the slope (instance: m_DepthBias..). Millimetres here, so it is taken back. A step is 2 of the 16 bits' on this laptop's card (measured on flat pieces, 2026-12-29; other cards may
+// take 1: half a millimetre at 1.5 m of a lamp that reaches 6 m). Clear: the share of it with nothing before the skin
+float SkinSlope(in const float a, in const float b, in const float c, in const float d);
+vec3 SkinTent(in const float z[16], in const vec2 f, in const float A, in const float B, in const float d0, in const float Along, out float Clear)
+{
+    const vec4 Wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), Wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
+    vec3 Sum = vec3(0.0);
+    Clear = 0.0;
+    for (int k = 0; k < 16; ++k)
+    {
+        const int x = k & 3, y = k >> 2, r = 4 * y;
+        const float S = max(SkinSlope(z[r], z[r + 1], z[r + 2], z[r + 3]), SkinSlope(z[x], z[x + 4], z[x + 8], z[x + 12])), W = Wx[x] * Wy[y] / 9.0;
+        const float Thick = (d0 - B / (z[k] - 4.0 / 65535.0 - 4.0 * S - A)) * Along;
+        Sum += W * SkinThrough(Thick);
+        if (Thick < -0.003) Clear += W;
+    }
+    return Sum;
+}
+// The slope a texel of four depths in a row: over a plane the mean of its three steps (one alone is rounded to the 16 bits), over an edge the middle one
+float SkinSlope(in const float a, in const float b, in const float c, in const float d)
+{
+    const vec3  D  = abs(vec3(b - a, c - b, d - c));
+    const float Hi = max(max(D.x, D.y), D.z), Lo = min(min(D.x, D.y), D.z);
+    return Hi - Lo < 2.5 / 65535.0 ? (D.x + D.y + D.z) / 3.0 : D.x + D.y + D.z - Hi - Lo;
+}
+// Where the light only grazes the skin a texel's thickness is a guess (the surface runs away under it by TexelW tan of the angle), and little light goes in there: none from 6 mm a texel, all up to 2
+float SkinGraze(in const float TexelW, in const float Cos) { return 1.0 - smoothstep(0.002, 0.006, TexelW * sqrt(max(1.0 - Cos * Cos, 0.0)) / max(Cos, 1e-3)); }
+vec3 LocalThrough(in const int i, in const vec3 N, in const vec3 Albedo)
+{
+    const LocalLightData Ld = LocalLightList[int(UBOLight.LocalBase.x) + i];
+    if (UBOLight.AmbientLightColor.w <= 0.0 || Ld.Shadow.z <= 0.0 || UBOLight.ShadowParams.x <= 0.0) return vec3(0.0);
+    const vec3  Receiver = In.wSpacePosition.xyz - Ld.PosRadius.xyz;
+    const float Dist = length(Receiver), s = Dist / Ld.PosRadius.w;
+    if (s >= 1.0 || Dist < 1e-6) return vec3(0.0);
+    const vec3  L = -Receiver / Dist;
+    float Att = LightDistanceFalloff(s, 1.0);
+    if (Ld.DirCosOuter.w > -1.5) Att *= LightSpotCone(dot(-L, Ld.DirCosOuter.xyz), Ld.DirCosOuter.w, Ld.Color.w);
+    else if (Ld.DirCosOuter.w < -2.5) Att = LocalEmitterAtt(Ld, L, Dist, s);
+    Att *= -dot(N, L);
+    if (Att * LocalAttScale(Ld) < 1e-4) return vec3(0.0);
+    const vec3 Out = Att * SkinThroughTint(Albedo) * Ld.Color.rgb;
+    // A mover near the camera: its sharp map. Two of them hold the skin at most: through the one, where the other leaves it clear; then what stands still, and the movers without a sharp map
+    uint Count;
+    const uint First = LampMapsOf(Ld, Count);
+    vec3  T[2] = vec3[2](vec3(0.0), vec3(0.0));
+    float C[2] = float[2](1.0, 1.0);
+    int   n = 0;
+    for (uint k = 0u; k < Count && n < 2; ++k)
+    {
+        const lamp_map M = LampMap(First + 16u * k);
+        const float d0 = dot(Receiver, M.Ax);
+        if (!M.bFine || d0 <= M.Nr) continue;
+        const vec2 U = (vec2(dot(Receiver, M.Rt), dot(Receiver, M.Up)) / (d0 * M.Tn) * 0.5 + 0.5) * float(M.Texels) - 0.5;
+        if (any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(float(M.Texels) - 3.0)))) continue;
+        float z[16];
+        for (int q = 0; q < 16; ++q) z[q] = texelFetch(SamplerShadowMap, M.At + ivec2(floor(U)) - 1 + ivec2(q & 3, q >> 2), 0).r;
+        T[n] = SkinTent(z, U - floor(U), M.A, M.B, d0, Dist / d0, C[n]) * SkinGraze(2.0 * d0 * M.Tn / float(M.Texels), -dot(N, L));
+        ++n;
+    }
+    if (n > 0)
+    {
+        const vec3 Th = max(T[0] * C[1], T[1] * C[0]);
+        if (all(lessThan(Th, vec3(1e-3)))) return vec3(0.0);
+        return Th * Out * min(LocalShadow(Ld, Receiver, N), LocalLampMaps(Ld, Receiver, true));
+    }
+    local_face F; int Level;
+    if (!LocalFace(Ld, Receiver, F, Level)) return vec3(0.0);
+    const float d0 = dot(Receiver, F.Axis);
+    const vec2  UV = vec2(dot(Receiver, F.R), dot(Receiver, F.U)) / (d0 * F.TanHalf);
+    if (any(greaterThan(abs(UV), vec2(1.0)))) return vec3(0.0);
+    for (int l = Level; l < kLocalLevels; ++l)
+    {
+        const int   NT = (kLocalLevel0Pages >> l) * kLocalPageTexels;
+        const vec2  U  = (UV * 0.5 + 0.5) * float(NT) - 0.5;
+        const ivec2 To = ivec2(floor(U)) - 1;
+        const local_fp P = LocalFootprint(F, l, clamp(To, ivec2(0), ivec2(NT - 1)), clamp(To + ivec2(3), ivec2(0), ivec2(NT - 1)));
+        bool  bAll = true;
+        float z[16], Clear;
+        for (int k = 0; k < 16 && bAll; ++k) { z[k] = LocalTexelFp(F, P, l, clamp(To + ivec2(k & 3, k >> 2), ivec2(0), ivec2(NT - 1))); bAll = z[k] >= 0.0; }
+        if (bAll) return SkinTent(z, U - floor(U), F.A, F.B, d0, Dist / d0, Clear) * SkinGraze(2.0 * d0 * F.TanHalf / float(NT), -dot(N, L)) * Out;
+    }
+    return vec3(0.0);
+}
+#endif
+
 // One light's contribution at the surface (0 outside its radius)
 vec3 LocalLight(in const int i, in const vec3 N, in const vec3 V, in const float NdotV, in const vec3 Albedo, in const vec3 F0, in const float PerceptualRoughness, in const float Metallic)
 {
     LOCAL_COUNT(2u)
+#ifdef XMAT_SKIN
+    if (dot(N, LocalLightList[int(UBOLight.LocalBase.x) + i].PosRadius.xyz - In.wSpacePosition.xyz) < 0.0) { g_SpecShare = 0.0; return LocalThrough(i, N, Albedo); }
+#endif
     const vec3 Direct = LocalLightUnshadowed(i, N, V, NdotV, Albedo, F0, PerceptualRoughness, Metallic);
     if (all(equal(Direct, vec3(0.0)))) return vec3(0.0);                       // (facing away: no shadow lookups)
     LOCAL_COUNT(5u)

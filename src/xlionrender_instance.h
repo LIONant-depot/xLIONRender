@@ -427,7 +427,7 @@ namespace xlionrender
 
         const mesh_slot*            findMesh        ( mesh_id Id ) const                                        noexcept;
         material_slot*              findMaterial    ( material_id Id )                                          noexcept;
-        void                        renderShadows   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fvec3& Eye, float ProjScale ) noexcept;
+        void                        renderShadows   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fvec3& Eye, const xmath::fmat4& W2C, float ProjScale ) noexcept;
         void                        updateInstances ( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye ) noexcept;
         void                        writeLocalLights( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye, details::ubo_lighting& Light ) noexcept;
         void                        updateEnvironment( xgpu::window& Window, const scene& Scene )               noexcept;
@@ -898,9 +898,13 @@ namespace xlionrender
         // (the lamps' likewise: a skinned mover and a shadowed lamp reaching it, a perspective tile of lamp_map_texels_v toward it in the two rows above the
         // sun's maps; the shading reads them by the lamp's light slot - xlionrender_local_lights.glsl LocalLampMaps)
         static constexpr int                    lamp_map_texels_v  = 128;
-        struct lamp_map { float m_Axis[3], m_R[3], m_U[3], m_TanHalf, m_A, m_B, m_Near, m_AtlasX, m_AtlasY; std::uint32_t m_Slot; };
+        struct lamp_map { float m_Axis[3], m_R[3], m_U[3], m_TanHalf, m_A, m_B, m_Near, m_AtlasX, m_AtlasY; std::uint32_t m_Slot; };        // (m_Slot: the light slot, << 16 the draw, the top bit a sharp one)
+        // (a sharp one a lamp for the characters near the camera, of what the picture shows of them, in a row above the others - none in a small atlas)
+        static constexpr int                    fine_lamp_texels_v = 512;
+        int                                     fineLampRows( void ) const noexcept { return sunAtlasHeight() >= 4096 ? fine_lamp_texels_v : 0; }
+        std::vector<std::uint32_t>              m_NearSkins;        // the characters near the camera last frame (their instance slots)
         std::vector<lamp_map>                   m_LampMaps;         // this frame's, sorted by light slot (localTableBase)
-        int                                     MoverMapRows( void ) const noexcept { return m_bMoverMaps ? mover_map_texels_v + 2 * lamp_map_texels_v : 0; }
+        int                                     MoverMapRows( void ) const noexcept { return m_bMoverMaps ? mover_map_texels_v + 2 * lamp_map_texels_v + fineLampRows() : 0; }
         bool                                    m_bMoverMaps = xlionrender::Env("XLION_SH_MOVER_MAPS") != nullptr;     // (tests: set it, then configureVSM with a pool short of the atlas by mover_map_texels_v)
         static constexpr int                    skin_page_list_v  = 65536;  // list entries a frame
         std::unique_ptr<shadow_pairs>           m_pShadowPairs;             // null: not supported (drawIndirectCount)
