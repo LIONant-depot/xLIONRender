@@ -96,6 +96,10 @@ namespace xlionrender
     inline bool PartPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTPACE"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }
+    // An animal steered at a wall aslant turns alongside it (diag, XLION_ANIM_WALLALONG=0: it goes along it sideways, its nose on the wall, as before 2026-12-29)
+    inline bool WallAlong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLALONG"); return !(e && *e == '0'); }(); return s_On; }
+    // Whoever a wall stops, stands (diag, XLION_ANIM_WALLSTAND=0: held against it, it goes on stepping on the spot, as before 2026-12-29)
+    inline bool WallStands() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLSTAND"); return !(e && *e == '0'); }(); return s_On; }
     // What a wall takes from a body's speed is not asked again (diag, XLION_ANIM_WALLHOLD=0: along a wall the speed into it goes up to 0.8 m/s and back to nothing, five times a second, as before 2026-12-26)
     inline bool WallHolds() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLHOLD"); return !(e && *e == '0'); }(); return s_On; }
     // How softly a long body ends its turn, seconds, for one as long as a horse (knob, XLION_ANIM_TURNEASE): at a person's 0.05 its front swung at full rate until it was there and stopped in a tenth of a second, a push of 0.9 g
