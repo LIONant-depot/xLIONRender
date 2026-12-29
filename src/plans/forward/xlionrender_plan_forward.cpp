@@ -3350,6 +3350,40 @@ namespace xlionrender
         }
     }
 
+    //------------------------------------------------------------------------------------------------
+
+    // Skin (xLION_Docs areas/lighting_shadows/plans/skin_plan_2026-12-29.md): its soft light spread as inside real skin, on the lit opaque image, before the blended draws, which would mix its marks away.
+    // XLION_SKIN=0: only the marks in the alpha put back (the comparison); XLION_SKIN_MM "r g b": how far the light goes on average (mm; default: measured on faces, Weyrich and others 2006, table 1, forehead and cheek)
+    void instance::skinPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, bool bMain ) noexcept
+    {
+        static const int s_Skin = [] { const char* p = xlionrender::Env("XLION_SKIN"); return p ? std::atoi(p) : 1; }();
+        auto& G = View.m_Graph; const int rgHDR = G.Resource("Render target: HDR colour", rg::lifetime::FRAME), rgDepth = G.Resource("Render target: depth", rg::lifetime::FRAME);
+        static const std::array<float, 3> s_MM = [] { std::array<float, 3> M{ 1.41f, 0.97f, 0.63f }; if( const char* p = xlionrender::Env("XLION_SKIN_MM") ) (void)xlionrender::Scan(p, "%f %f %f", &M[0], &M[1], &M[2]); return M; }();
+        if( View.m_Skin.m_Private && (View.m_Skin.getTextureDimensions()[0] != View.m_Width || View.m_Skin.getTextureDimensions()[1] != View.m_Height) ) m_Device.Destroy(std::move(View.m_Skin));
+        if( !View.m_Skin.m_Private ) (void)m_Device.Create(View.m_Skin, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = View.m_Width, .m_Height = View.m_Height, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: skin" });
+        if( View.m_Skin.m_Private )
+        {
+            static const bool s_bEnvTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr; const bool bTimes = bMain && s_bEnvTimes;
+            static double s_SkinSum = 0.0; static int s_nSkin = 0;
+            if( std::vector<std::uint64_t> Ns; bTimes && m_SkinTimes.getResults(Ns) && Ns.size() >= 2 && Ns[1] > Ns[0] )
+            {
+                s_SkinSum += double(Ns[1] - Ns[0]) * 1e-6;
+                if( ++s_nSkin == 120 ) { std::printf("SKINMS %.3f ms\n", s_SkinSum / 120.0); std::fflush(stdout); s_SkinSum = 0.0; s_nSkin = 0; }
+            }
+            struct { xmath::fmat4 m_C2W; float m_Spread[4]; std::int32_t m_Size[4]; } Push{ W2C.Inverse(), { s_MM[0] * 0.0004f, s_MM[1] * 0.0004f, s_MM[2] * 0.0004f, 0.0f }, { View.m_Width, View.m_Height, s_Skin, 0 } };      // (mm to metres, / 2.5: the curve's d)
+            static_assert(sizeof(Push) == 96);
+            auto Textures = std::array<const xgpu::texture*, 2>{ &View.m_HDR, &View.m_Depth };
+            auto Images   = std::array<const xgpu::texture*, 1>{ &View.m_Skin };
+            if( bTimes ) Window.WriteTimestamp(m_SkinTimes, 0);
+            Window.Dispatch(m_SkinCompute, std::span<xgpu::buffer* const>{}, Textures, Images, &Push, sizeof(Push), (View.m_Width + 7) / 8, (View.m_Height + 7) / 8);
+            Window.CopyTexture(View.m_Skin, View.m_HDR, View.m_Width, View.m_Height);
+            if( bTimes ) Window.WriteTimestamp(m_SkinTimes, 1);
+            const int rgSkin = G.Resource("Render target: skin", rg::lifetime::FRAME);
+            { const int S = G.Begin("skin", "instance: m_SkinCompute"); G.Read(S, rgHDR, rg::usage::SAMPLED); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, rgSkin, rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("skin: back into the lit image", "copy Render target: skin"); G.Read(S, rgSkin, rg::usage::TRANSFER_SRC); G.Write(S, rgHDR, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
+        }
+    }
+
     void instance::renderScenePass( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
     {
         m_pTailRecords = nullptr;
@@ -5205,6 +5239,7 @@ namespace xlionrender
             }
 
             if( pSplit ) Cmd.WriteTimestamp(*pSplit, 3);
+            if( m_bSkin && createCullTargets(View) == nullptr ) { CmdPass.reset(); skinPass(Window, View, W2C, bMain); CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); if( !Blended.empty() ) DeclareBlended(View.m_Graph); }      // (the scene pass ends for it, then goes on)
             // The blended ones, over everything (ponytail: sorted per submesh by its draw's box center; per-pixel order would need OIT)
             std::sort(Blended.begin(), Blended.end(), [](const blended_draw& a, const blended_draw& b) { return a.m_Priority != b.m_Priority ? a.m_Priority < b.m_Priority : a.m_Distance > b.m_Distance; });
             pBound = nullptr;
@@ -5994,36 +6029,6 @@ namespace xlionrender
                 const int S = G.Begin("scene (imported)", "", false);
                 if( !G.WrittenThisFrame(rgHDR) )   G.Write(S, rgHDR, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE);
                 if( !G.WrittenThisFrame(rgDepth) ) G.Write(S, rgDepth, rg::usage::DEPTH_ATTACHMENT, rg::policy::FULL_OVERWRITE);
-            }
-            // Skin (xLION_Docs areas/lighting_shadows/plans/skin_plan_2026-12-29.md): its soft light spread as inside real skin, on the lit image before anything reads it.
-            // XLION_SKIN=0: only the marks in the alpha put back (the comparison); XLION_SKIN_MM "r g b": how far the light goes on average (mm; default: measured on faces, Weyrich and others 2006, table 1, forehead and cheek)
-            static const int s_Skin = [] { const char* p = xlionrender::Env("XLION_SKIN"); return p ? std::atoi(p) : 1; }();
-            if( m_bSkin )
-            {
-                static const std::array<float, 3> s_MM = [] { std::array<float, 3> M{ 1.41f, 0.97f, 0.63f }; if( const char* p = xlionrender::Env("XLION_SKIN_MM") ) (void)xlionrender::Scan(p, "%f %f %f", &M[0], &M[1], &M[2]); return M; }();
-                if( View.m_Skin.m_Private && (View.m_Skin.getTextureDimensions()[0] != View.m_Width || View.m_Skin.getTextureDimensions()[1] != View.m_Height) ) m_Device.Destroy(std::move(View.m_Skin));
-                if( !View.m_Skin.m_Private ) (void)m_Device.Create(View.m_Skin, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = View.m_Width, .m_Height = View.m_Height, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: skin" });
-                if( View.m_Skin.m_Private )
-                {
-                    static const bool s_bSkinTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr;
-                    static double s_SkinSum = 0.0; static int s_nSkin = 0;
-                    if( std::vector<std::uint64_t> Ns; s_bSkinTimes && m_SkinTimes.getResults(Ns) && Ns.size() >= 2 && Ns[1] > Ns[0] )
-                    {
-                        s_SkinSum += double(Ns[1] - Ns[0]) * 1e-6;
-                        if( ++s_nSkin == 120 ) { std::printf("SKINMS %.3f ms\n", s_SkinSum / 120.0); std::fflush(stdout); s_SkinSum = 0.0; s_nSkin = 0; }
-                    }
-                    struct { xmath::fmat4 m_C2W; float m_Spread[4]; std::int32_t m_Size[4]; } Push{ W2C.Inverse(), { s_MM[0] * 0.0004f, s_MM[1] * 0.0004f, s_MM[2] * 0.0004f, 0.0f }, { View.m_Width, View.m_Height, s_Skin, 0 } };      // (mm to metres, / 2.5: the curve's d)
-                    static_assert(sizeof(Push) == 96);
-                    auto Textures = std::array<const xgpu::texture*, 2>{ &View.m_HDR, &View.m_Depth };
-                    auto Images   = std::array<const xgpu::texture*, 1>{ &View.m_Skin };
-                    if( s_bSkinTimes ) Window.WriteTimestamp(m_SkinTimes, 0);
-                    Window.Dispatch(m_SkinCompute, std::span<xgpu::buffer* const>{}, Textures, Images, &Push, sizeof(Push), (View.m_Width + 7) / 8, (View.m_Height + 7) / 8);
-                    Window.CopyTexture(View.m_Skin, View.m_HDR, View.m_Width, View.m_Height);
-                    if( s_bSkinTimes ) Window.WriteTimestamp(m_SkinTimes, 1);
-                    const int rgSkin = G.Resource("Render target: skin", rg::lifetime::FRAME);
-                    { const int S = G.Begin("skin", "instance: m_SkinCompute"); G.Read(S, rgHDR, rg::usage::SAMPLED); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, rgSkin, rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
-                    { const int S = G.Begin("skin: back into the lit image", "copy Render target: skin"); G.Read(S, rgSkin, rg::usage::TRANSFER_SRC); G.Write(S, rgHDR, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
-                }
             }
             if( s_bSSGIPrev || ReflectionScreen(Scene) )
             {

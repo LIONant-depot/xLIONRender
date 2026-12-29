@@ -432,6 +432,7 @@ namespace xlionrender
         void                        writeLocalLights( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye, details::ubo_lighting& Light ) noexcept;
         void                        updateEnvironment( xgpu::window& Window, const scene& Scene )               noexcept;
         void                        renderScenePass ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
+        void                        skinPass        ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, bool bMain ) noexcept;
         // The selection's outline (Scene.m_SelectedUser's draw): its triangles into the view's mask, then the outline over m_Output (before the overlays)
         void                        renderOutline   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye ) noexcept;
         void                        renderDebugView ( xgpu::window& Window, render_view& View, bool bAutoExposure ) noexcept;      // View.m_DebugImage over m_Output (before the overlays)
