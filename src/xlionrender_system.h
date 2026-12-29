@@ -646,7 +646,7 @@ namespace xlionrender
         struct match_db { std::vector<xanimation::matching_clip> m_Clips; xanimation::clip_map m_Map;       // (what each clip is for, and the set's gaits)
                           std::vector<int> m_Breaks;      // (its idle variations)
                           xanimation::mouth_habit m_Mouth;      // (an animal's: how it brings its mouth to the ground)
-                          std::vector<xanimation::reversal> m_Flips; float m_CurveAccel = 0; std::array<float, 8> m_Ways[3]{};       // (its reversals made facing one way; how fast it goes in each direction: walk, run, low)
+                          std::vector<xanimation::reversal> m_Flips; float m_CurveAccel = 0; std::vector<float> m_Longest; std::array<float, 8> m_Ways[3]{};       // (its reversals made facing one way; how fast it goes in each direction: walk, run, low)
                           xanimation::matching_db m_Db; xanimation::vehicle_limits m_Limits;
                           int m_nPkg = -1; const void* m_pOf = nullptr; int m_SpA = -1, m_SpB = -1, m_SpN = 0; float m_SpOff = 0;
                           std::vector<int> m_MirSrc, m_MirOf; float m_SideOn = 0; };      // (mirrored entries: entry clip -> its source clip; source clip -> its mirrored entry, -1: none)      // (a motion space: clips SpA..SpB, SpN samples after the package's clips)
@@ -2856,6 +2856,7 @@ namespace xlionrender
                 auto CV = (A.m_bMatching ? (bSpace ? xanimation::ClipVelocityAt(*pPkg, A.m_Clip, Before) * (1 - A.m_SpaceW) + xanimation::ClipVelocityAt(*pPkg, A.m_SpaceB, TimeB(Before)) * A.m_SpaceW : xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_AirPart == animation::air_part::LAND ? xanimation::GroundTime(A.m_AirClip, Before) : Before)) : xanimation::ClipVelocity(*pPkg, A.m_Clip)) * (A.m_Speed * pT->m_Scale.m_X);      // (matching: around the frame playing - starts and stops do not walk evenly)      // ponytail: a uniform scale (X) for the clip's world speed
                 if (pSD) { const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip); CV = CV - N * (2.0f * CV.Dot(N)); }
                 xanimation::warp_limits Lim; if (bAside) Lim.m_MaxAngle = 3.14159265f; if (pBody && pBody->m_Warp.m_Level > 0 && xlionrender::ShortSteps()) { Lim.m_MinStride = 0.15f; Lim.m_Share = 0.6f; }
+                if (pBody && pBody->m_Warp.m_Level > 0 && xlionrender::StepsAsLong()) if (const auto It = m_Match.find(pPkg); It != m_Match.end() && A.m_Clip >= 0 && A.m_Clip < int(It->second.m_Longest.size()) && It->second.m_Longest[std::size_t(A.m_Clip)] > 0) Lim.m_MaxStride = It->second.m_Longest[std::size_t(A.m_Clip)];      // (the rest of its speed is the pace)
                 Wp = xanimation::WarpFor(CV, Move, Lim, SideOf(A));
                 // (an animal that turns: its clip and its pace by how fast its feet go, its stride by how fast its body does. What each foot goes aside, StepsInTurn)
                 if (const auto Ft = m_Poser.m_Tracks.find(Ent.m_Value); Ft != m_Poser.m_Tracks.end() && !A.m_bOneShot) if (const float Go = std::hypot(Move.m_X, Move.m_Z), Fg = Ft->second.m_FeetGo; Go > 1e-3f && Fg > 1.001f * Go)
@@ -3392,6 +3393,13 @@ namespace xlionrender
                     for (const auto& S : M.m_Map.m_Spots)      // (an idle variation: it stands at both ends, on the spot, and is not marked for anything)
                         if (auto& C = M.m_Clips[std::size_t(S.m_Clip)]; xanimation::isIdleVariation(S, C.m_Length, C.m_bLoop, M.m_Map.gait(0))) { M.m_Breaks.push_back(S.m_Clip); C.m_bTurns = true; }
                     if (!M.m_Breaks.empty()) std::printf("[ClipMap] %d idle variations\n", int(M.m_Breaks.size()));
+                    // (an animal: how much longer the steps of each loop can get before its hips come down for them)
+                    if (SD.m_Warp.m_Level > 0) for (const auto& S : M.m_Map.m_Spots) if (S.m_Kind == xanimation::clip_kind::MOVE && S.m_Clip >= 0)
+                    {
+                        const float Len = M.m_Clips[std::size_t(S.m_Clip)].m_Length; const auto V = xanimation::ClipVelocity(Pkg, S.m_Clip); if (Len <= 0 || V.Length() < 1e-3f) continue;
+                        std::vector<xanimation::pose> Loop(24); xanimation::pose Scr; bool bAll = true; for (std::size_t i = 0; i < Loop.size(); ++i) bAll = bAll && xanimation::SampleClip(SD, Pkg, S.m_Clip, Len * float(i) / float(Loop.size()), false, Loop[i], Scr); if (!bAll) continue;
+                        M.m_Longest.resize(std::size_t(M.m_nPkg), 0.0f); auto& Lg = M.m_Longest[std::size_t(S.m_Clip)]; Lg = xanimation::LongestStride(SD.view(), SD.m_Warp, Loop, xmath::fvec3(V.m_X, 0, V.m_Z).NormalizeSafeCopy()); std::printf("[ClipMap] clip %d at %.2f units/s: its steps can get %.2f times as long\n", S.m_Clip, S.m_Speed, Lg);
+                    }
                     for (int g = 0; g < 3; ++g) M.m_Ways[g] = xanimation::GaitSpeeds(M.m_Map, g, g == 2);
                     for (const auto& S : M.m_Map.m_Spots) if (S.m_Kind == xanimation::clip_kind::MOVE && std::fabs(S.m_Turn) > 0.35f) M.m_CurveAccel = std::max(M.m_CurveAccel, S.m_Speed * std::fabs(S.m_Turn) / std::max(0.1f, M.m_Clips[std::size_t(S.m_Clip)].m_Length));
                     if (M.m_CurveAccel > 0) std::printf("[ClipMap] its tightest curve pulls %.1f units/s2 to the side\n", M.m_CurveAccel);

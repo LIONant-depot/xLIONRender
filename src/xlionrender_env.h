@@ -106,6 +106,8 @@ namespace xlionrender
     inline float TurnEaseOf(float Long) noexcept { static const float s_T = [] { const char* e = Env("XLION_ANIM_TURNEASE"); return e ? std::max(0.01f, float(std::atof(e))) : 0.2f; }(); return s_T * std::sqrt(std::clamp(Long / 1.1f, 0.1f, 2.0f)); }
     // How fast its feet go as it turns about at a walk: this share of the way from its walk to its trot (knob, XLION_ANIM_TURNPACE; asked to trot it is the trot)
     inline float TurnFeet(float Walk, float Trot) noexcept { static const float s_P = [] { const char* e = Env("XLION_ANIM_TURNPACE"); return e ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 1.0f; }(); return Walk + (std::max(Walk, Trot) - Walk) * s_P; }
+    // An animal that goes faster than its clip takes longer steps only as far as its legs reach in that clip, and quicker ones for the rest (diag, XLION_ANIM_LONGSTEP=0: longer up to a third, as before 2026-12-29)
+    inline bool StepsAsLong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // An animal that slows down takes shorter steps, down to none (diag, XLION_ANIM_SHORTSTEP=0: never shorter than three quarters, as a person. It has no clip that stops: its last step went 30 cm past where it stands, and it stepped back)
     inline bool ShortSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SHORTSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The front of an animal starts and stops turning at its own speed (diag, XLION_ANIM_SOFTFRONT=0: at its fastest in the first frame, as before 2026-12-26)
