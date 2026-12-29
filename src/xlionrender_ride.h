@@ -66,13 +66,14 @@ namespace xlionrender
         std::unordered_map<std::uint64_t, back_of> m_Backs; std::unordered_map<const xskeleton::skeleton*, rider_of> m_Riders;       // (by seat; by skeleton)
 
         // nullptr: no level back to sit on
+        static bool Lacks(const seat& X, const xskeleton::skeleton& Skel) noexcept { return !X.m_Joint.empty() && Skel.findBoneIndex(xstrtool::CRC32(X.m_Joint)) < 0; }      // (a name the skeleton does not have)
         template <class T_GEOM> const xanimation::back_shape* Back(std::uint64_t Seat, const seat& X, const T_GEOM& G, const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S)
         {
             auto& B = m_Backs[Seat]; const void* pSkin = G.getVertices().data();
             if (B.m_pSkin != pSkin || B.m_pSkel != &Skel || B.m_Along != X.m_Along || B.m_Joint != X.m_Joint)
             {
                 B.m_pSkin = pSkin; B.m_pSkel = &Skel; B.m_Along = X.m_Along; B.m_Joint = X.m_Joint; B.m_Back = xanimation::MeasureBack(S.view(), S.m_Warp, S.m_Rest, SkinAtRest(G, Skel, S), std::clamp(X.m_Along, 0.0f, 1.0f), X.m_Joint.empty() ? -1 : Skel.findBoneIndex(xstrtool::CRC32(X.m_Joint)));
-                std::printf("[AnimRide] seat 0x%llX: %s, joint %d, %.1f cm wide 10 cm down and %.1f at most\n", (unsigned long long)Seat, B.m_Back.valid() ? "on its back" : "there is no level back", B.m_Back.m_Bone, 200 * B.m_Back.HalfAt(0.1f), 200 * B.m_Back.WidestTo(1e3f)); std::fflush(stdout);
+                std::printf("[AnimRide] seat 0x%llX: %s, joint %d, %.1f cm wide 10 cm down and %.1f at most\n", (unsigned long long)Seat, B.m_Back.valid() ? "on its back" : "there is no level back", B.m_Back.m_Bone, 200 * B.m_Back.HalfAt(0.1f), 200 * B.m_Back.WidestTo(1e3f)); if (Lacks(X, Skel)) std::printf("[AnimRide] seat 0x%llX: there is no joint \"%s\" (upper and lower case count), it goes with the one it is over\n", (unsigned long long)Seat, X.m_Joint.c_str()); std::fflush(stdout);
             }
             return B.m_Back.valid() ? &B.m_Back : nullptr;
         }

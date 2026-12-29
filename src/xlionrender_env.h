@@ -96,12 +96,22 @@ namespace xlionrender
     inline bool PartPaced() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTPACE"); return !(e && *e == '0'); }(); return s_On; }
     // The two legs of an animal's pair give way to each other (diag, XLION_ANIM_PARTLEGS=0: they go through each other where the steps cross)
     inline bool LegsPart() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_PARTLEGS"); return !(e && *e == '0'); }(); return s_On; }
+    // An animal steered at a wall aslant turns alongside it (diag, XLION_ANIM_WALLALONG=0: it goes along it sideways, its nose on the wall, as before 2026-12-29)
+    inline bool WallAlong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLALONG"); return !(e && *e == '0'); }(); return s_On; }
+    // Whoever a wall stops, stands (diag, XLION_ANIM_WALLSTAND=0: held against it, it goes on stepping on the spot, as before 2026-12-29)
+    inline bool WallStands() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLSTAND"); return !(e && *e == '0'); }(); return s_On; }
     // What a wall takes from a body's speed is not asked again (diag, XLION_ANIM_WALLHOLD=0: along a wall the speed into it goes up to 0.8 m/s and back to nothing, five times a second, as before 2026-12-26)
     inline bool WallHolds() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_WALLHOLD"); return !(e && *e == '0'); }(); return s_On; }
     // How softly a long body ends its turn, seconds, for one as long as a horse (knob, XLION_ANIM_TURNEASE): at a person's 0.05 its front swung at full rate until it was there and stopped in a tenth of a second, a push of 0.9 g
     inline float TurnEaseOf(float Long) noexcept { static const float s_T = [] { const char* e = Env("XLION_ANIM_TURNEASE"); return e ? std::max(0.01f, float(std::atof(e))) : 0.2f; }(); return s_T * std::sqrt(std::clamp(Long / 1.1f, 0.1f, 2.0f)); }
     // How fast its feet go as it turns about at a walk: this share of the way from its walk to its trot (knob, XLION_ANIM_TURNPACE; asked to trot it is the trot)
     inline float TurnFeet(float Walk, float Trot) noexcept { static const float s_P = [] { const char* e = Env("XLION_ANIM_TURNPACE"); return e ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 1.0f; }(); return Walk + (std::max(Walk, Trot) - Walk) * s_P; }
+    // An animal that goes faster than its clip takes longer steps only as far as its legs reach in that clip, and quicker ones for the rest (diag, XLION_ANIM_LONGSTEP=0: longer up to a third, as before 2026-12-29)
+    inline bool StepsAsLong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGSTEP"); return !(e && *e == '0'); }(); return s_On; }
+    // The last steps of an animal that stops keep the way they went (diag, XLION_ANIM_LASTSTEPS=0: straight ahead at once, as before 2026-12-29)
+    inline bool LastSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LASTSTEPS"); return !(e && *e == '0'); }(); return s_On; }
+    // A long body is moved out of a wall softly (diag, XLION_ANIM_SOFTOUT=0: at 2 m/s from one picture to the next, as before 2026-12-29)
+    inline bool SoftOut() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTOUT"); return !(e && *e == '0'); }(); return s_On; }
     // An animal that slows down takes shorter steps, down to none (diag, XLION_ANIM_SHORTSTEP=0: never shorter than three quarters, as a person. It has no clip that stops: its last step went 30 cm past where it stands, and it stepped back)
     inline bool ShortSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SHORTSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The front of an animal starts and stops turning at its own speed (diag, XLION_ANIM_SOFTFRONT=0: at its fastest in the first frame, as before 2026-12-26)

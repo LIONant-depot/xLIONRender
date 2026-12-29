@@ -601,7 +601,7 @@ namespace xlionrender
             using namespace xlioncore::resources; X.m_bSee = false; if (!X.m_pSeen) X.m_pSeen = std::make_shared<seat::seen>(); auto& Out = *X.m_pSeen; Out.m_P = Where; Out.m_bBack = Out.m_bSides = false; Out.m_Joints.clear(); const auto Who = Out.m_iShown >= 0 && Out.m_iShown < int(Out.m_Riders.size()) ? Out.m_Riders[std::size_t(Out.m_iShown)].m_Who : 0; Out.m_Riders.clear(); Out.m_iShown = 0;
             const auto GeomOf = [](const skinned_mesh& S) { return S.m_Geom.empty() ? nullptr : static_cast<xgeom_skin::xgpu::geom*>(GetResource(geom_skin_type_guid_v.m_Value, S.m_Geom.m_Instance.m_Value)); };
             const auto SkelOf = [](const xgeom_skin::xgpu::geom& Ge) { return static_cast<xskeleton::skeleton*>(GetResource(skeleton_type_guid_v.m_Value, Ge.getSkeletonRef().m_Instance.m_Value)); };
-            auto* pG = pMount ? GeomOf(*pMount) : nullptr; auto* pSk = pG ? SkelOf(*pG) : nullptr; if (!pSk || Worlds.size() != pSk->getBones().size()) return; const auto* pB = m_RideMeasures.Back(Id, X, *pG, *pSk, SkeletonOf(*pSk)); if (!pB) return;
+            auto* pG = pMount ? GeomOf(*pMount) : nullptr; auto* pSk = pG ? SkelOf(*pG) : nullptr; if (!pSk || Worlds.size() != pSk->getBones().size()) return; const auto* pB = m_RideMeasures.Back(Id, X, *pG, *pSk, SkeletonOf(*pSk)); Out.m_bNoJoint = m_RideMeasures.Lacks(X, *pSk); if (!pB) return;
             const auto P = SeatPlace(*pB, X.m_Offset, X.m_Turn, Worlds, L2W); Out.m_bBack = true; Out.m_P = P.m_At; Out.m_Q = P.m_Tilt; Out.m_Scale = P.m_Scale;
             const onlooker* pShown = nullptr; for (const auto& O : All)
             {

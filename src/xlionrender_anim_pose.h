@@ -1292,6 +1292,7 @@ namespace xlionrender
             std::array<over_slot, xanimation::layer_slots_v - 1> m_MoreOv;      // (the other layers)
             xanimation::action_weight_result        m_OvWeight;         // (the layer's weight on the body this frame: the pelvis' shift, the hips' turn)
             xanimation::spring_state                m_Spring;       // N1: the secondary-motion chain (its bones by name, its points)
+            xanimation::wall_stand                  m_WallStand; float m_OutV = 0, m_DrawnV = 0, m_HeldGone = 0, m_HeldInto = 0, m_HeldYaw2 = 0; bool m_bCorner = false;      // (the update's: a wall holds it back from all it was asked; how fast the drawn body goes, level; how far it has come toward the wall that holds it, since it holds; an animal's: what of its ask went into that wall; in a corner, the wall it met before)
             float                                   m_WarpAngleV = 0, m_HeldT = 0, m_HeldYaw = 0;       // (the update's: how fast an animal's bend toward a new way changes; how long the world has held the body back, s, and which way, world. The component is full)
             xanimation::turn_steps_state            m_TurnSteps;    // an animal's steps in a turn
             std::vector<std::array<float, 11>> m_Near;      // (for a recording alone: what is solid round it, as seen from above: entity, kind, x, z, half x, half z, yaw, low, high, tilt; the kind: 0 stands, 1 loose, 2 its own capsule, 3 its own long parts, 4 the mount it rides, whose shapes are wider than its skin)
