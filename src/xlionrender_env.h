@@ -110,6 +110,10 @@ namespace xlionrender
     inline bool StepsAsLong() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LONGSTEP"); return !(e && *e == '0'); }(); return s_On; }
     // The last steps of an animal that stops keep the way they went (diag, XLION_ANIM_LASTSTEPS=0: straight ahead at once, as before 2026-12-29)
     inline bool LastSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LASTSTEPS"); return !(e && *e == '0'); }(); return s_On; }
+    // Who swings a door stands so far off it that its head and knees have room too (diag, XLION_ANIM_DOORROOM=0: room for an upright pillar of 32 cm, as before 2026-12-30)
+    inline bool DoorRoom() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_DOORROOM"); return !(e && *e == '0'); }(); return s_On; }
+    // The toes bend where the tip of the shoe would be under the ground (diag, XLION_ANIM_TOES=0: through it, as before 2026-12-30)
+    inline bool ToesBend() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TOES"); return !(e && *e == '0'); }(); return s_On; }
     // A long body is moved out of a wall softly (diag, XLION_ANIM_SOFTOUT=0: at 2 m/s from one picture to the next, as before 2026-12-29)
     inline bool SoftOut() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_SOFTOUT"); return !(e && *e == '0'); }(); return s_On; }
     // An animal that slows down takes shorter steps, down to none (diag, XLION_ANIM_SHORTSTEP=0: never shorter than three quarters, as a person. It has no clip that stops: its last step went 30 cm past where it stands, and it stepped back)

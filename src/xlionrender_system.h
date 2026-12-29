@@ -595,7 +595,7 @@ namespace xlionrender
                 if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && !Gives(Ent.m_Value) && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && !Fr.m_Past.empty() && Fr.m_Past.back().m_Worlds.size() == Pi->second.m_Worlds.size())
                 { ++m_nHeld; m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, 0, 0, true }); return; }
                 m_Poser.Feel(Ent.m_Value, pFeel);
-                m_Poser.Prepare(*pSkel, pPkg, bClip, A, Ent.m_Value);
+                m_Poser.Prepare(*pSkel, pPkg, bClip, A, Ent.m_Value); if (A.m_bFootIK && xlionrender::ToesBend()) m_Poser.m_Tracks[Ent.m_Value].m_pToes = &ToesOf(*pSkel, *pGeom);
                 if (bLead) { auto& Ld = m_LeadDrawn[Ent.m_Value]; m_Poser.PoseEntity(*pSkel, pPkg, bClip, &A, L2W, Ent.m_Value, Ld.second); Ld.first = m_Poser.m_Update; return; }     // (kept apart: the renderer draws her bodies)
                 (m_Rides.contains(Ent.m_Value) ? m_RiderJobs : m_Jobs).push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, pParent ? pParent->m_Value.m_Value : 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, Fr.m_Wait, Fr.m_Steps, false });
             });
@@ -890,6 +890,20 @@ namespace xlionrender
         // ponytail: 28 cm (the character's own capsule less 2 cm of touch); the collider's radius when characters come in other builds
         // (pTr: an animal, whose trunk, neck and head must stay outside too: at a trot its head went 14 cm into a post before the capsule was pushed back)
         // Where the solid parts of an animal are as last drawn, from its capsule: Q turns its body, Off is how far the drawn one is off its capsule
+        // The toes of a mesh's shoes (or its hooves, its paws), found once: the points of its soles (xanimation_sole.h) that hang mostly on the joint a leg stands on, or on one after it
+        std::unordered_map<const void*, anim_poser::toe_pads> m_Toes;
+        const anim_poser::toe_pads& ToesOf(const xskeleton::skeleton& Skel, const xgeom_skin::xgpu::geom& Geom)
+        {
+            auto [It, bNew] = m_Toes.try_emplace(&Geom); auto& Out = It->second; if (!bNew) return Out;
+            const auto& S = m_Poser.SkeletonOf(Skel); const auto Bones = Skel.getBones(); const int nB = int(Bones.size()); Out.m_Legs.resize(S.m_Warp.m_Legs.size());
+            for (const auto& Foot : scene_renderer::MakeSoles(Skel, Geom)) for (const auto& P : Foot) for (std::size_t l = 0; l < Out.m_Legs.size(); ++l)
+            {
+                const int Ball = S.m_Warp.m_Legs[l].m_Ball; if (Ball < 0) continue; float W = 0;
+                for (std::size_t j = 0; j < 4; ++j) if (P.m_W[j] > 0) { int b = P.m_Bone[j]; while (b > Ball && b < nB) b = Bones[std::size_t(b)].m_iParent; if (b == Ball) W += P.m_W[j]; }
+                if (W < 0.5f) continue; auto& Pd = Out.m_Legs[l]; Pd.m_Rest = Pd.m_At.empty() ? P.m_Rest : std::min(Pd.m_Rest, P.m_Rest); Pd.m_At.push_back(Bones[std::size_t(Ball)].m_InvBindPose.TransformPosition(P.m_At));
+            }
+            std::string T; for (const auto& L : Out.m_Legs) T += std::format(" {} ({:.1f} mm)", L.m_At.size(), 1000 * L.m_Rest); std::printf("[AnimToes] points of the soles on what each leg stands on:%s\n", T.c_str()); std::fflush(stdout); return Out;
+        }
         static int SolidParts(const anim_poser::anim_track& Tr, const xmath::fquat& Q, const xmath::fvec3& Off, float Sc, std::span<xlioncore::locomotion::solid_part> Out) noexcept
         {
             const int n = std::min(Tr.m_nSolid, int(Out.size()));
@@ -1104,7 +1118,7 @@ namespace xlionrender
         struct handle_seen { xanimation::reach_place m_At; handle_kind m_Kind = handle_kind::PRESS; std::string m_Name; xmath::fquat m_Q = xmath::fquat::fromIdentity(); std::uint64_t m_Thing = 0; };      // (m_Thing: what it is a handle of: ThingOf)
         std::unordered_map<std::uint64_t, handle_seen> m_Handles; std::unordered_set<std::uint64_t> m_Rested;      // (the doors that have been shut once: as they come into the world)
         struct use_now { std::string m_Ask; std::uint64_t m_Of = 0; enum : std::uint8_t { NONE, WALK, REACH, ON } m_Phase = NONE; float m_T = 0, m_Near = 1e9f, m_Still = 0, m_Away = 0, m_Yaw = 0, m_Side = 0, m_Rest = -1, m_Ahead = 9; int m_Hand = -1; bool m_bTurnFirst = false, m_bStep = false, m_bLook = false, m_bButton = false, m_bSeen = true;
-                         bool m_bPut = false, m_bHinge = false; bool m_bLatch = false; bool m_bTail = false; float m_Aside = 0; float m_Back = 0, m_BackThing = 0; xmath::fvec3 m_BackAt{ 1e9f, 0, 0 }; handle_seen m_Put; float m_To = 0, m_Least = 1e9f, m_Stuck = 0; float m_Late = 0; bool m_bAside = false; float m_Off = 1e9f; bool m_bRound = false; float m_WayT = 0, m_WayLeft = 0, m_WayPace = 0; xanimation::flat m_WayAt, m_WayTo; };       // (putting down what it carries, and where; opening: where to on the hinge, the least left so far, how long it has not come further)
+                         bool m_bPut = false, m_bHinge = false; float m_HingeAt = 1e9f, m_HingeV = 0, m_Behind = 0; bool m_bNarrow = false, m_bThrough = false, m_bGoes = false; bool m_bLatch = false; bool m_bTail = false; float m_Aside = 0; float m_Back = 0, m_BackThing = 0; xmath::fvec3 m_BackAt{ 1e9f, 0, 0 }; handle_seen m_Put; float m_To = 0, m_Least = 1e9f, m_Stuck = 0; float m_Late = 0; bool m_bAside = false; float m_Off = 1e9f; bool m_bRound = false; float m_WayT = 0, m_WayLeft = 0, m_WayPace = 0; xanimation::flat m_WayAt, m_WayTo; };       // (putting down what it carries, and where; opening: where to on the hinge, the least left so far, how long it has not come further)
         std::unordered_map<std::uint64_t, use_now> m_Uses;
         // HANGING from a branch by its tail (a Handle of the kind HANG). It stands before the branch with its back to it, leaps up and back (the capsule guided along a throw's path) while its tail sets off, and where the leap is
         // over the tail is round the branch; from there its body is real, loose, and hangs by the tail (the Ragdoll system: Fall with this), until it is asked anything else. Then it turns upright as it falls
@@ -1302,13 +1316,25 @@ namespace xlionrender
         }
         bool Shut(std::uint64_t Thing, float More = 1) noexcept { if (!m_Rested.contains(Thing) || !Alive(Thing)) return false; const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ Thing }); return J.m_bThere && std::fabs(J.m_At) <= (J.m_bSlide ? 0.02f : 0.04f) * More; }
         // Is what is held a door or a drawer? Then to where it goes: closed when it is open; else open, away from the one who opens it when it goes both ways
+        // A doorway? Beside the leaf, somewhere on its way round (all of it, however far it is open now), there is the doorpost or the wall: who goes round with the door is led into it. At: where the feet are beside it now
+        bool Doorway(const xlioncore::physics::hinge_now& J, const xmath::fvec3& At, float Sc, std::uint64_t Me) noexcept
+        {
+            const float Low = J.m_bLimit ? J.m_Low : J.m_bSlide ? -0.5f : -1.5708f, High = J.m_bLimit ? J.m_High : J.m_bSlide ? 0.5f : 1.5708f; for (int k = 0; k <= 16; ++k)
+            {
+                const float a = Low + (High - Low) * float(k) / 16 - J.m_At; const auto P = J.m_bSlide ? At + J.m_Axis * a : J.m_Anchor + xanimation::details::AxisAngle(J.m_Axis, a) * (At - J.m_Anchor);
+                std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), xmath::fvec3(P.m_X, At.m_Y, P.m_Z), xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, 0.46f * Sc), In, 8, true));
+                for (int i = 0; i < n; ++i) if (Stands(In[i], Me, 0)) return true;
+            }
+            return false;
+        }
         void HingeAsked(use_now& U, const handle_seen& H, const xmath::fvec3& Body) noexcept
         {
             const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); if (!J.m_bThere) return; const float Some = J.m_bSlide ? 0.03f : 0.1f; const float Low = J.m_bLimit ? J.m_Low : J.m_bSlide ? -0.5f : -1.5708f, High = J.m_bLimit ? J.m_High : J.m_bSlide ? 0.5f : 1.5708f;
             if (High - Low < Some) return; const auto Way = J.m_bSlide ? J.m_Axis : J.m_Axis.Cross(HingeArm(J, H.m_At.m_At)); const bool bAway = Way.Dot(H.m_At.m_At - Body) > 0;
             if (std::fabs(J.m_At) > 0.15f * std::max(std::fabs(Low), std::fabs(High))) U.m_To = std::clamp(0.0f, Low, High); else U.m_To = High < Some ? Low : Low > -Some ? High : bAway ? High : Low;
             U.m_bStep = true;      // (the feet come along, also of one that had it in reach where it stood: with its feet planted, a fox pulled a door 25 degrees and its tail was at its end)
-            U.m_bHinge = true; U.m_Least = 1e9f; U.m_Stuck = 0; std::printf("[AnimUse] a %s at %.2f of %.2f to %.2f: to %.2f\n", J.m_bSlide ? "slide" : "hinge", J.m_At, Low, High, U.m_To); std::fflush(stdout);
+            if (xlionrender::DoorRoom() && !U.m_bNarrow) U.m_BackAt = xmath::fvec3(1e9f, 0, 0);       // (the room it needs is another now that the thing will move)
+            U.m_bHinge = true; U.m_HingeAt = 1e9f; U.m_HingeV = 0; U.m_Behind = 0; U.m_Least = 1e9f; U.m_Stuck = 0; std::printf("[AnimUse] a %s at %.2f of %.2f to %.2f: to %.2f\n", J.m_bSlide ? "slide" : "hinge", J.m_At, Low, High, U.m_To); std::fflush(stdout);
         }
         // Can it hang there, and from where does it leap? The words why not, or none. (How big it is, from its ragdoll's shapes: worked out as it is asked)
         std::string PlanFor(const xecs::component::entity& Ent, const xanimation::skeleton_data& Body, const xanimation::reach_place& G, float Ground, float Sc, hang_now& N, bool bFirst) noexcept
@@ -1428,7 +1454,9 @@ namespace xlionrender
             if (A.m_bDown || A.m_bTrav || A.m_bPair || A.m_Fight != animation::fight::NONE || pLoco->m_bAir) { Stop("lets go: the body has something else to do", 0); return; }
             // (the side it comes from is chosen once, as it sets off: chosen again on the way, from a body that is beside its own shoulder, it went round a thing on the floor. It turns with the handle, as a door does)
             const bool bSide = std::hypot(H.m_At.m_Out.m_X, H.m_At.m_Out.m_Z) > 0.5f; const float Turned = bSide ? std::atan2(-H.m_At.m_Out.m_X, -H.m_At.m_Out.m_Z) : 0.0f; auto From = H.m_At;
-            if (H.m_Thing && !U.m_bPut && (H.m_At.m_At - Body).Length() < 2.0f * Sc) Handles(Ent, H.m_Thing, 0.5);
+            // (behind the door its handle is on: the door is as solid as any, and the way goes round it. It gave way to its user from 2 m on, and who came from behind walked through it, shut, 2026-12-30)
+            const bool bBehind = !U.m_bPut && !U.m_bThrough && bSide && H.m_Kind == handle_kind::HOLD && U.m_Phase == use_now::WALK && (Body - H.m_At.m_At).Dot(H.m_At.m_Out) < 0 && xlionrender::DoorRoom();
+            if (H.m_Thing && !U.m_bPut && !bBehind && (H.m_At.m_At - Body).Length() < 2.0f * Sc) Handles(Ent, H.m_Thing, 0.5);
             if (U.m_bHinge && U.m_Phase == use_now::ON) if (const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); J.m_bThere)
             {   // (the feet go to where the handle will be: a drawer that comes to it needs the room it stands in)
                 const auto Arm = HingeArm(J, H.m_At.m_At); const float r = J.m_bSlide ? 1.0f : std::max(0.05f, Arm.Length()), Left = (U.m_To - J.m_At) * r; const auto Way = J.m_bSlide ? J.m_Axis : J.m_Axis.Cross(Arm) * (1 / r); From.m_At = From.m_At + Way * std::clamp(Left, -0.15f * Sc, 0.15f * Sc);
@@ -1444,23 +1472,30 @@ namespace xlionrender
             { Stop("there is no room for its tail under it", Under); return; }       // (a tail goes round the under side of what is offered upward: a bucket's handle, not a stick that lies on the floor)
             if (U.m_Hand < 0) { U.m_Hand = X.m_Hand; U.m_bStep = bHang || !X.m_bHere; U.m_Side = X.m_Faces - Turned; U.m_Aside = X.m_Aside; Say(U.m_bStep ? "walks to a handle" : "a handle is in reach", X.m_Way); }
             if (U.m_bPut && bFirst) { U.m_bStep = !X.m_bHere || std::hypot(H.m_At.m_At.m_X - Body.m_X, H.m_At.m_At.m_Z - Body.m_Z) < (Front - 0.02f) * Sc + std::max(pC->m_Half.m_X, pC->m_Half.m_Z); Say(U.m_bStep ? "walks to put it down" : "puts it down here", X.m_Way); }
+            // (a doorway is known as one before it comes up to it: it stands there as near as ever, and the door does not wait)
+            if (bFirst && !bTail && !U.m_bPut && !pBody->m_Mouth.valid() && H.m_Kind == handle_kind::HOLD && xlionrender::DoorRoom()) if (const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); J.m_bThere)
+            U.m_bNarrow = Doorway(J, X.m_At - xmath::fvec3(std::sin(X.m_Yaw), 0, std::cos(X.m_Yaw)) * (0.14f * Sc), Sc, Ent.m_Value);
             if (U.m_bStep)
             {   // (it stands where there is room for its body: before a table, not in it; off the door it opens; not where it puts the thing. The side it comes from is chosen for that as it sets off; how far off it stands, again when the handle has moved)
-                if ((H.m_At.m_At - U.m_BackAt).Length() > 0.05f * Sc)
+                const bool bLeaf = !bTail && !pBody->m_Mouth.valid() && !U.m_bPut && !U.m_bNarrow && H.m_Kind == handle_kind::HOLD && xlionrender::DoorRoom() && (U.m_bHinge || xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }).m_bThere);      // (from the first step on: come up as near as to a wall, it had the door in its knee as it began to move)
+                if ((H.m_At.m_At - U.m_BackAt).Length() > (bLeaf ? 0.02f : 0.05f) * Sc)
                 {
                     std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const bool bHand = !pBody->m_Mouth.valid(); const float Hip = pBody->m_Mouth.m_Body.m_Hip * Sc, Long = FrontOf(*pBody) * Sc, Off = bTail ? 1.0f : -1.0f;
-                    const auto Man = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, 0.32f * Sc);        // (an animal: a box from its hips to its front, over what it steps on)
+                    // (Wide: a person who walks carries the skull 25 cm ahead of its middle, and a knee swings as far. Beside a door that swings with it, 32 cm put the head 2 cm and the knee 8 cm into the leaf, 2026-12-29)
+                    // (the door itself moves, so it is not among what stands: it is asked for by name)
+                    float Wide = bLeaf ? 0.46f : 0.32f;        // (an animal: a box from its hips to its front, over what it steps on)
                     const bool bComing = U.m_Phase != use_now::ON; const std::uint64_t Its = bComing && !U.m_bPut ? H.m_Thing : 0;
                     const auto Room = [&](const xanimation::reach_stand& Y, float& Back)
                     {
+                        const auto Man = xlioncore::physics::query_shape::Capsule(xmath::fvec3(0, 0.7f, 0) * Sc, xmath::fvec3(0, 1.3f, 0) * Sc, Wide * Sc);
                         const auto D = H.m_At.m_At - Y.m_At; const float Least = U.m_bPut ? std::max(0.0f, Front * Sc + std::max(pC->m_Half.m_X, pC->m_Half.m_Z) - std::hypot(D.m_X, D.m_Z)) : bComing ? 0.0f : U.m_BackThing;
                         // (an animal's head as it carries it wants room too: a fox stood where its bowed neck reached a button on a post, and as the neck straightened its nose went 5 cm into the post and the whole body was
                         //  pushed back 8 cm. No farther than its neck reaches well: where there is no such place, the nearest one with room for its trunk)
                         const auto Tk = m_Poser.m_Tracks.find(Ent.m_Value); const bool bNose = !bHand && !bTail && !bHang && Tk != m_Poser.m_Tracks.end() && Tk->second.m_nSolid == int(xanimation::long_part::COUNT); float Near = -1;
-                        for (float s = Least; s <= Least + 0.6f * Sc && (Near < 0 || s <= Near + 0.3f * pBody->m_Mouth.m_Length * Sc); s += 0.05f * Sc)
+                        for (float s = Least; s <= Least + 0.6f * Sc && (Near < 0 || s <= Near + 0.3f * pBody->m_Mouth.m_Length * Sc); s += (bLeaf ? 0.01f : 0.05f) * Sc)
                         {
                             const auto Trunk = bHand ? Man : xlioncore::physics::query_shape::Box(xmath::fvec3(0.17f * Hip, 0.35f * Hip, 0.5f * Long), Spun(Y.m_Yaw)); const auto Mid = bHand ? xmath::fvec3(0, 0, Off * s) : xmath::fvec3(0, 0.7f * Hip, 0.5f * Long + Off * s);
-                            std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), Y.m_At + Spun(Y.m_Yaw) * Mid, Trunk, In, 8, true)); bool bRoom = true; for (int i = 0; i < n; ++i) bRoom = bRoom && !Stands(In[i], Ent.m_Value, Own) && (!Its || In[i] != Its);
+                            std::uint64_t In[8]; const int n = std::min(8, xlioncore::physics::OverlapShape(getGameMgr(), Y.m_At + Spun(Y.m_Yaw) * Mid, Trunk, In, 8, true)); bool bRoom = true; for (int i = 0; i < n; ++i) bRoom = bRoom && !Stands(In[i], Ent.m_Value, Own) && (!Its || In[i] != Its) && !(bLeaf && In[i] == H.m_Thing);
                             if (bRoom && Near < 0) Near = s;
                             if (bRoom && !(bNose && HeadMeets(Tk->second, Y.m_At + Spun(Y.m_Yaw) * xmath::fvec3(0, 0, Off * s), Spun(Y.m_Yaw), xmath::fvec3(0, 0, 0), Sc, 0, 0, 0, Ent.m_Value, Own))) { Back = s; return true; }
                         }
@@ -1474,13 +1509,17 @@ namespace xlionrender
                     else if (bFirst && !U.m_bPut)
                     {
                         float Best = 1e9f; const float Was = U.m_Side;
+                        for (;; Wide = 0.32f)
+                        {
                         for (const float a : { 0.0f, 0.26f, -0.26f, 0.52f, -0.52f, 0.79f, -0.79f, 1.05f, -1.05f, 1.57f, -1.57f, 2.1f, -2.1f })
                         {
                             const float Side = Was + a; if ((bSide && a != 0 && std::fabs(std::remainder(Side, 6.2831853f)) > 0.7f) || 0.25f * Sc * std::fabs(a) >= Best) continue; const float At = Side + Turned; float Back = 0;
                             const auto Y = StandAt(From, ~(1u << U.m_Hand), &At); if (Y.m_Hand < 0 || !Room(Y, Back)) continue; if (const float c = Back + 0.25f * Sc * std::fabs(a); c < Best) { Best = c; U.m_Side = Side; U.m_Back = Back; U.m_Aside = Y.m_Aside; X = Y; }
                         }
+                        if (Best < 1e8f || Wide < 0.33f) break;
+                        }
                     }
-                    else (void)Room(X, U.m_Back);
+                    else if (!Room(X, U.m_Back) && bLeaf && U.m_Phase == use_now::ON) { U.m_bNarrow = true; U.m_BackThing = U.m_Back = 0; U.m_BackAt = xmath::fvec3(1e9f, 0, 0); }      // (in a doorway there is no such room: it goes along as near as an upright body fits, and the door does not wait)
                     if (bComing) U.m_BackThing = U.m_Back;
                 }
                 X.m_At = X.m_At + xmath::fvec3(std::sin(X.m_Yaw), 0, std::cos(X.m_Yaw)) * (bTail ? U.m_Back : -U.m_Back); X.m_Way = std::hypot(X.m_At.m_X - Body.m_X, X.m_At.m_Z - Body.m_Z);
@@ -1509,8 +1548,9 @@ namespace xlionrender
                     if ((U.m_WayT -= Dt) <= 0 || (U.m_bRound && Off2() < 0.15f * Sz))
                     {
                         std::uint64_t Own = 0; (void)findEntity(Ent, [&](const xlioncore::transform&, const xecs::component::parent* p) noexcept { if (p) Own = p->m_Value.m_Value; }); const bool bWas = U.m_bRound; U.m_WayT = 0.1f;
-                        const auto W = WayTo({ pBody, Ent.m_Value, Own, U.m_bPut ? 0 : H.m_Thing, pC ? pC->m_Thing : 0, Body, Yaw, Sc, Walk }, X.m_At, bWas ? &U.m_WayTo : nullptr); const auto& P = W.m_Points;
-                        if (P.empty() && X.m_Way > 0.6f * Sz) { Stop("there is no way to it", X.m_Way); return; }
+                        const auto W = WayTo({ pBody, Ent.m_Value, Own, U.m_bPut || bBehind ? 0 : H.m_Thing, pC ? pC->m_Thing : 0, Body, Yaw, Sc, Walk }, X.m_At, bWas ? &U.m_WayTo : nullptr); const auto& P = W.m_Points;
+                        if (P.empty() && bBehind) { U.m_bThrough = true; U.m_WayT = 0; }      // (in a wall, its only handle on the far side: no way round. It gives way, as it did)
+                        else if (P.empty() && X.m_Way > 0.6f * Sz) { Stop("there is no way to it", X.m_Way); return; }
                         if (U.m_bRound = P.size() > 2; U.m_bRound)
                         {
                             std::size_t i = 1; while (i + 1 < P.size() && xanimation::details::FlatDist(P[0], P[i]) < 0.02f * Sz) ++i; U.m_WayTo = P[i]; if (!bWas) U.m_WayAt = P[i]; U.m_WayPace = W.m_Speed; U.m_WayLeft = 0; for (++i; i < P.size(); ++i) U.m_WayLeft += xanimation::details::FlatDist(P[i - 1], P[i]);
@@ -1540,6 +1580,19 @@ namespace xlionrender
                     // (and while it comes round to its way it gets on, though not nearer)
                     if (Ahead > 0.3f && Ahead < U.m_Ahead - 0.02f) { U.m_Ahead = Ahead; U.m_Near = Long; U.m_Still = 0; } else if (Ahead > U.m_Ahead + 0.3f) U.m_Ahead = Ahead;
                 }
+            }
+            // (its place goes round with the door: that speed first, and what is left on top. By what is left alone the body trailed its place by 17 cm, and the door it pulled shut went into its head and its knee)
+            const bool bWith = !bTail && !U.m_bNarrow && !pBody->m_Mouth.valid() && U.m_Phase == use_now::ON && U.m_bHinge && xlionrender::DoorRoom();
+            if (bWith) if (const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); J.m_bThere)
+            {
+                if (U.m_HingeAt < 1e8f) U.m_HingeV += ((J.m_At - U.m_HingeAt) / Dt - U.m_HingeV) * (1.0f - std::exp(-Dt / 0.05f)); U.m_HingeAt = J.m_At; auto Pv = J.m_bSlide ? J.m_Axis * U.m_HingeV : J.m_Axis.Cross(HingeArm(J, X.m_At)) * U.m_HingeV; Pv.m_Y = 0;
+                // (the place is where the handle will be, 15 cm ahead of it: over the last 15 it stands still already. With the thing's speed to its end the body went past it, and came back)
+                Pv = Pv * std::clamp((std::fabs(U.m_To - J.m_At) * (J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length())) - 0.12f * Sc) / (0.06f * Sc), 0.0f, 1.0f);
+                // (there is such a place, but it does not get there (0.6 s: it has to set off, and the door waits for it. After 0.25 the door it shut was in its head): then as in a doorway, straight on, as near as an upright body fits, and the door does not wait)
+                U.m_Behind = X.m_Way > 0.2f * Sc ? U.m_Behind + Dt : 0.0f; if (U.m_bRound || U.m_Behind > 0.6f) { U.m_bNarrow = true; U.m_BackThing = U.m_Back = 0; U.m_BackAt = xmath::fvec3(1e9f, 0, 0); }
+                V = V + Pv; const float Most = pLoco->m_ClipWalk > 0 ? pLoco->m_ClipWalk : 1.2f * Sc; if (const float l = V.Length(); l > Most) V = V * (Most / l);
+                // (it steps or it stands. Led on at 6 to 10 cm a second, in a direction that wandered, the foot in the air swung round with it, 18 cm in one picture)
+                U.m_bGoes = V.Length() > (U.m_bGoes ? 0.15f : 0.3f) * Sc; if (!U.m_bGoes) V = xmath::fvec3(0, 0, 0);
             }
             pLoco->m_Steer = V; pLoco->m_SteerFace = Face; pLoco->m_SteerT = 0.1f; U.m_bAside = (!bWay || U.m_Phase == use_now::REACH) && X.m_Way <= 0.9f * Sz && V.LengthSq() > 0 && (U.m_bAside || V.Dot(Fw) < 0.9f * V.Length());      // (a small step back or to the side, to the end of it. At 60 degrees and more only, a fox came up to a stick at 47, its front swung round as it bowed, and its chest went 20 cm lower than for the same stick straight ahead)
             if (Long < U.m_Near - 0.01f * Sz) { U.m_Near = Long; U.m_Still = 0; } else U.m_Still += Dt;
@@ -1580,7 +1633,7 @@ namespace xlionrender
                 const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); const float Left = U.m_To - J.m_At, Far = std::fabs(Left), r = J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length()), Done = J.m_bSlide ? 0.01f : 0.03f;
                 U.m_Rest = -1; if (Far < U.m_Least - 0.2f * Done) { U.m_Least = Far; U.m_Stuck = 0; } else U.m_Stuck += Dt;
                 if (!J.m_bThere) Stop("it came off", 0); else if (Far < Done) Stop("has moved it", J.m_At); else if (U.m_Stuck > 0.8f) Stop("it does not move further", J.m_At);
-                else (void)xlioncore::physics::DriveHinge(getGameMgr(), xecs::component::entity{ H.m_Thing }, std::copysign(std::min({ 0.8f * std::sqrt(Sc) / r, 3.0f * Far + 0.1f * Done, (0.05f + 3.0f * U.m_T) / r }) * std::clamp(1.0f - (X.m_Way - 0.15f * Sc) / (0.35f * Sc), 0.0f, 1.0f) * std::clamp(1.0f - (bTail ? Tr.m_TailOut : Tr.m_ReachOut).m_Miss / ((bTail ? 0.008f : 0.03f) * Sc), 0.0f, 1.0f), Left), 200.0f * Sc * Sc * Sc * r);
+                else (void)xlioncore::physics::DriveHinge(getGameMgr(), xecs::component::entity{ H.m_Thing }, std::copysign(std::min({ 0.8f * std::sqrt(Sc) / r, 3.0f * Far + 0.1f * Done, (0.05f + 3.0f * U.m_T) / r }) * std::clamp(1.0f - (X.m_Way - (bWith && !U.m_bNarrow ? 0.06f : 0.15f) * Sc) / ((bWith && !U.m_bNarrow ? 0.16f : 0.35f) * Sc), 0.0f, 1.0f) * std::clamp(1.0f - (bTail ? Tr.m_TailOut : Tr.m_ReachOut).m_Miss / ((bTail ? 0.008f : 0.03f) * Sc), 0.0f, 1.0f), Left), 200.0f * Sc * Sc * Sc * r);
             }
             else if (U.m_Phase == use_now::ON && (H.m_Kind == handle_kind::PRESS ? U.m_T > 0.15f : U.m_T > 0.3f && pLoco->m_Action.empty())) Stop("lets go", X.m_Way);
         }
