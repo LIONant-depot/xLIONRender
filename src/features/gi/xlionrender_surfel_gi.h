@@ -2496,11 +2496,11 @@ namespace xlionrender::gi
 
         int Add(const surfel_mesh& Mesh, const xmath::fmat4& L2W, const v3& Albedo) noexcept
         {
-            ++m_GPUGen;                                    // G3: the GPU's copy of the scene is packed again (GPUGen)
+            ++m_GPUGen; ++m_SceneGen;                      // G3: the GPU's copy of the scene is packed again (GPUGen)
             m_Instances.push_back({ &Mesh });
             auto& I = m_Instances.back();
             I.m_Albedo = Albedo;
-            Place(I, L2W);
+            Place(I, L2W); I.m_SceneL2W = L2W;
             Resize(I);
             m_bTlasDirty = true;
             const int Id = int(m_Instances.size()) - 1;
@@ -2794,7 +2794,7 @@ namespace xlionrender::gi
             const std::size_t n = I.m_pMesh->m_Tris.size();
             if (I.m_TriAlbedo.size() != n) I.m_TriAlbedo.assign(n, I.m_Albedo);
             for (std::size_t k = 0; k < Albedo.size() && First + k < n; ++k) I.m_TriAlbedo[First + k] = Albedo[k];
-            AffectNear(I.m_Lo, I.m_Hi, Id);
+            ++m_SceneGen; AffectNear(I.m_Lo, I.m_Hi, Id);
         }
         const std::vector<v3>& TriangleAlbedo( int Id ) const noexcept { return m_Instances[Id].m_TriAlbedo; }
 
@@ -2832,7 +2832,7 @@ namespace xlionrender::gi
             // the first mask (or the last one gone) changes word 49's size: the in place update would write past its room (it overwrote the
             // GI data after it - the Bistro Game's lit image went black, 2026-11-07): the GPU's copy packed again
             if (AnyMask() != bHad) ++m_GPUGen;
-            AffectNear(I.m_Lo, I.m_Hi, Id);
+            ++m_SceneGen; AffectNear(I.m_Lo, I.m_Hi, Id);
         }
         void SetSeeThrough(int Id, const std::vector<bool>& SlotSeeThrough) noexcept
         {
@@ -2845,7 +2845,7 @@ namespace xlionrender::gi
             I.m_SurfSeeThrough.assign(M.m_Levels[0].size(), 0);
             for (std::size_t s = 0; s < I.m_SurfSeeThrough.size(); ++s) I.m_SurfSeeThrough[s] = Slot(s < M.m_SurfelMaterial.size() ? M.m_SurfelMaterial[s].m_iMaterial : 0u);
             if (std::find(I.m_SeeThrough.begin(), I.m_SeeThrough.end(), 1) == I.m_SeeThrough.end()) { I.m_SeeThrough.clear(); I.m_SurfSeeThrough.clear(); }
-            AffectNear(I.m_Lo, I.m_Hi, Id);
+            ++m_SceneGen; AffectNear(I.m_Lo, I.m_Hi, Id);
         }
 
         // 7a (gi_dynamic_master_plan.md): an instance whose material is not captured yet (the host's capture queued, SetSurfelMaterial and
@@ -2920,7 +2920,7 @@ namespace xlionrender::gi
             if (!I.m_bAlive) return;
             if (I.m_bProvisional) SetProvisional(Id, false);     // (7a: the count of those not captured yet)
             I.m_bAlive = false;
-            if (Transports(I)) AffectNear(I.m_Lo, I.m_Hi);
+            if (Transports(I)) { AffectNear(I.m_Lo, I.m_Hi); ++m_SceneGen; }
             I.m_E.clear(); I.m_Acc.clear(); I.m_Valid.clear(); I.m_AccValid.clear();
             I.m_Links.clear(); I.m_LinkFirst.clear(); I.m_EmitB.clear(); I.m_bLinkHull = false; I.m_SurfLinkLo.clear(); I.m_SurfLinkHi.clear();
             m_bTlasDirty = true;
@@ -2952,7 +2952,7 @@ namespace xlionrender::gi
             const bool bWas = Transports(I);
             I.m_Role = Role;
             if (!I.m_bAlive || bWas == Transports(I)) return;
-            m_bTlasDirty = true;
+            m_bTlasDirty = true; ++m_SceneGen;
             AffectNear(I.m_Lo, I.m_Hi, Id);
             MarkLinksCrossing(I.m_Lo, I.m_Hi);
             if (!I.m_EmitSurfs.empty()) { m_bEmittersDirty = true; ++m_EmitterGen; MarkAllLinks(); }
@@ -2972,6 +2972,7 @@ namespace xlionrender::gi
             const float SelfA = std::max(0.5f, std::clamp(RotationAngle(Old, L2W) / (0.5f * pi_v), 0.0f, 1.0f));
             if (Transports(I))
             {
+                SceneMoved(I);
                 m_MoveMarked += AffectNear(OldLo, OldHi, Id, SelfA);
                 m_MoveMarked += AffectNear(I.m_Lo, I.m_Hi, Id, SelfA);
                 m_bTlasDirty = true;
@@ -3479,6 +3480,10 @@ namespace xlionrender::gi
             }
             return B.m_Root >= 0 ? B.m_Root + NodeBase : ~(~B.m_Root + LeafBase);
         }
+        // The version of what the light of the whole scene goes through: an object that comes, goes or gets another material, and a large one's
+        // move. A store that keeps light (the voxels, the path traced view) starts over by it, as by a changed light: a window that a wall closed
+        // kept 24 % of the room's bounce until the sun moved (2026-12-29). The characters' pieces are not in it (the host's m_GICharacterGen)
+        std::uint64_t SceneGen() const noexcept { return m_SceneGen; }
         std::uint64_t GPUXformGen() const noexcept { return m_GPUXformGen; }      // G4c: the instances' placements' version (PackGPUTlas)
         // G4c: an instance's placement words as the GPU's record has them (15 mean scale, 16..27 L2W rows, 28..39 W2L rows)
         void GPUPlacement(int Id, std::uint32_t (&W)[25]) const noexcept
@@ -5107,6 +5112,7 @@ namespace xlionrender::gi
         {
             const surfel_mesh*      m_pMesh = nullptr;
             xmath::fmat4            m_L2W, m_W2L;
+            xmath::fmat4            m_SceneL2W;                 // where it last counted as moved (SceneMoved)
             v3                      m_Albedo, m_Lo, m_Hi;
             std::vector<v3>         m_E, m_Acc;                 // per surfel of the active level
             std::vector<float>      m_Valid, m_AccValid;
@@ -5507,6 +5513,18 @@ namespace xlionrender::gi
             return d < far_tier_radii_v[0] ? 1 : d < far_tier_radii_v[1] ? 2 : d < far_tier_radii_v[2] ? 4 : 8;
         }
 
+        // A move counts for SceneGen once a corner of the object's box is 5 cm from where it last counted, and only for a box of a metre or more
+        // across: a door, a wall. ponytail: a bottle that rolls would keep every voxel ray awake for light it changes by next to nothing
+        void SceneMoved(instance& I) noexcept
+        {
+            const v3 Lo = I.m_pMesh->m_Lo, Hi = I.m_pMesh->m_Hi;
+            if ((I.m_Hi - I.m_Lo).Length() < 1.0f) return;
+            for (int c = 0; c < 8; ++c)
+            {
+                const v3 P{ (c & 1) ? Hi.m_X : Lo.m_X, (c & 2) ? Hi.m_Y : Lo.m_Y, (c & 4) ? Hi.m_Z : Lo.m_Z };
+                if ((I.m_L2W * P - I.m_SceneL2W * P).Length() > 0.05f) { I.m_SceneL2W = I.m_L2W; ++m_SceneGen; return; }
+            }
+        }
         static bool Transports(const instance& I) noexcept           // it blocks, bounces and emits for the others
         {
             return I.m_Role == role::FULL || (I.m_Role == role::ASSET && I.m_pMesh->m_bBounce);
@@ -5596,6 +5614,7 @@ namespace xlionrender::gi
         void EmittersChanged(int Id) noexcept
         {
             auto& I = m_Instances[Id];
+            ++m_SceneGen;
             I.m_AlbedoSum = v3{ 0, 0, 0 }; I.m_nAlbedo = I.m_SurfAlbedo.size(); I.m_nEmissiveSurf = 0;       // (the diagnostics)
             for (const auto& a : I.m_SurfAlbedo) I.m_AlbedoSum = I.m_AlbedoSum + a;
             for (const auto& e : I.m_SurfEmission) I.m_nEmissiveSurf += (e.m_X + e.m_Y + e.m_Z) > 0.01f;
@@ -5973,6 +5992,7 @@ namespace xlionrender::gi
         double                                  m_MovesMsAcc = 0;
         std::vector<work_item>                  m_Pending;              // Phase 1: the surfels picked and not finished
         std::uint64_t                           m_GPUGen = 1;           // G3: the structure's version (what PackGPU and PackGPUSurfels write)
+        std::uint64_t                           m_SceneGen = 1;         // (SceneGen)
         std::uint64_t                           m_GPULevelGen = 1;      // the instances' levels' version (gpu_trace::Relevel: no repack)
         std::uint64_t                           m_GPUXformGen = 0;      // G4c: the placements' version (PackGPUTlas, the records' rows)
         std::vector<gpu_item>                   m_GPUOut;               // G3: GPUWork's list
