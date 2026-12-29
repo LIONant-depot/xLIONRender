@@ -119,6 +119,7 @@ namespace xlionrender
         };
         std::unordered_map<std::uint64_t, skinned_entity> m_Skinned;
         std::unordered_map<const void*, std::shared_ptr<gi::character_load>> m_GIPieces;     // per skinned geometry (XLION_GI_CHARACTERS); let go with its last user (Begin)
+        std::unordered_map<const void*, std::vector<std::vector<xanimation::sole_point>>> m_Soles;      // per skinned geometry: the undersides of its feet (recordings only)
         std::vector<xmath::fmat4>                       m_PoseWorlds, m_SkinMatrices, m_CheckWorlds;
         xanimation::pose                                m_RdPose;                       // (scratch: a ragdoll's local pose)
         std::vector<xanimation::rigid>                  m_RdAnim, m_RdOut;
@@ -673,7 +674,7 @@ namespace xlionrender
                     if ((m_AnimChecked & 0x3FFF) == 1) std::fprintf(stderr, "ANIMCHECK %llu poses checked, %llu mismatches\n", (unsigned long long)m_AnimChecked, (unsigned long long)m_AnimMismatch);
                 }
             }
-            if (pAnim) TraceAnimation(Entity, *pSkel, *pAnim, L2W);
+            if (pAnim) TraceAnimation(Entity, *pSkel, *pAnim, L2W, pGeom);
             if (pAnim && pAnim->m_bSeeBones) SeeBones(*pSkel, *pAnim, L2W);
             DrawSkin(Skin, *pGeom, *pSkel, L2W, Entity, Entity);
         }
@@ -790,7 +791,29 @@ namespace xlionrender
         // the worlds apart, "e" is the entity's handle in its world.
         struct anim_trace { std::mutex m_Lock; std::FILE* m_pFile = nullptr; bool m_bTried = false; std::unordered_map<const void*, int> m_Skeletons; std::unordered_map<std::uint64_t, int> m_Worlds; std::chrono::steady_clock::time_point m_T0; std::uint64_t m_Lines = 0; std::unordered_map<std::uint64_t, double> m_Ahead; };
         static anim_trace& AnimTrace() noexcept { static anim_trace T; return T; }
-        void TraceAnimation(std::uint64_t Entity, const xskeleton::skeleton& Skel, const animation& A, const xmath::fmat4& L2W) noexcept
+        // The soles of a skinned mesh (xanimation_sole.h), a list for each foot: its vertices are those that hang most on a foot's bone or on one after it. Found once, for the recordings
+        const std::vector<std::vector<xanimation::sole_point>>& SolesOf(const xskeleton::skeleton& Skel, const xgeom_skin::xgpu::geom& Geom)
+        {
+            auto [It, bNew] = m_Soles.try_emplace(&Geom); auto& Out = It->second; if (!bNew) return Out;
+            const auto Bones = Skel.getBones(); const auto Roles = Skel.getRoles(); const int nB = int(Bones.size()); if (int(Roles.size()) != nB) return Out;
+            std::vector<int> FootOf(std::size_t(nB), -1); int nFeet = 0;
+            for (int b = 0; b < nB; ++b) if (Roles[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::FOOT)) FootOf[std::size_t(b)] = nFeet++; else if (const int p = Bones[std::size_t(b)].m_iParent; p >= 0 && p < b) FootOf[std::size_t(b)] = FootOf[std::size_t(p)];
+            std::vector<xmath::fmat4> Rest; xgpu::tools::editors::ComputeRestBoneWorlds(Skel, Rest); if (int(Rest.size()) < nB) return Out;
+            for (int b = 0; b < nB; ++b) Rest[std::size_t(b)] = Rest[std::size_t(b)] * Bones[std::size_t(b)].m_InvBindPose;
+            std::vector<std::vector<xanimation::sole_point>> All{ std::size_t(nFeet) }; std::vector<std::vector<xmath::fvec3>> Stand{ std::size_t(nFeet) }; const auto V = Geom.getVertices(); const auto CDs = Geom.getClusterData(); const auto Cs = Geom.getClusters();
+            for (std::size_t c = 0; c < Cs.size(); ++c) for (std::uint32_t i = 0; i < Cs[c].m_nVertices; ++i)
+            {
+                const auto& Vx = V[Cs[c].m_iVertex + i]; const auto W = Vx.getWeights(); const int b0 = int(Geom.getVertexBone(c, Vx, 0)); if (b0 < 0 || b0 >= nB || FootOf[std::size_t(b0)] < 0) continue;
+                const auto& S = CDs[c].m_PosScaleAndBaseBoneIndex; const auto& T = CDs[c].m_PosTrasnlationAndWPADDING; const auto N = [](auto v) { return (float(v) + 32768.0f) / 32767.5f - 1.0f; };
+                xanimation::sole_point P; P.m_At = xmath::fvec3(N(Vx.m_XPos) * S.m_X + T.m_X, N(Vx.m_YPos) * S.m_Y + T.m_Y, N(Vx.m_ZPos) * S.m_Z + T.m_Z);
+                for (int j = 0; j < 4; ++j) if (W[std::size_t(j)] > 0.0005f) { P.m_W[std::size_t(j)] = W[std::size_t(j)]; P.m_Bone[std::size_t(j)] = std::uint16_t(Geom.getVertexBone(c, Vx, j)); }
+                const std::size_t f = std::size_t(FootOf[std::size_t(b0)]); Stand[f].push_back(xanimation::SoleAt<xmath::fmat4>(P, Rest)); All[f].push_back(P);
+            }
+            Out.resize(std::size_t(nFeet)); for (std::size_t f = 0; f < All.size(); ++f) for (const int i : xanimation::PickSole(Stand[f])) { Out[f].push_back(All[f][std::size_t(i)]); Out[f].back().m_Rest = Stand[f][std::size_t(i)].m_Y; }
+            return Out;
+        }
+
+        void TraceAnimation(std::uint64_t Entity, const xskeleton::skeleton& Skel, const animation& A, const xmath::fmat4& L2W, const xgeom_skin::xgpu::geom* pGeom = nullptr) noexcept
         {
             auto& m_Trace = AnimTrace();
             if (m_Trace.m_bTried && !m_Trace.m_pFile) return;
@@ -942,6 +965,11 @@ namespace xlionrender
                     }
                     std::fprintf(&F, "]");
                 }
+            if (pGeom && m_PoseWorlds.size() >= Bones.size())
+            {   // ("sole": the underside of each foot as it is drawn, in the world, in the order of the skeleton's FOOT bones: x, y, z of its points; "sole0": how high each foot's lowest one is in the body as it was made, before its size. A joint says nothing of a heel in the floor)
+                const auto& So = SolesOf(Skel, *pGeom); thread_local std::vector<xmath::fmat4> Sm; Sm.resize(Bones.size()); for (const auto& f : So) for (const auto& p : f) for (std::size_t j = 0; j < 4; ++j) if (p.m_W[j] > 0) Sm[p.m_Bone[j]] = m_PoseWorlds[p.m_Bone[j]] * Bones[p.m_Bone[j]].m_InvBindPose;
+                if (!So.empty()) { std::fprintf(&F, ",\"sole0\":["); for (std::size_t f = 0; f < So.size(); ++f) { float Low = So[f].empty() ? 0.0f : 1e30f; for (const auto& p : So[f]) Low = std::min(Low, p.m_Rest); std::fprintf(&F, f ? ",%.5f" : "%.5f", Low); } std::fprintf(&F, "],\"sole\":["); for (std::size_t f = 0; f < So.size(); ++f) { std::fprintf(&F, f ? ",[" : "["); for (std::size_t i = 0; i < So[f].size(); ++i) { const auto At = L2W.TransformPosition(xanimation::SoleAt<xmath::fmat4>(So[f][i], Sm)); std::fprintf(&F, "%s%.5f,%.5f,%.5f", i ? "," : "", At.m_X, At.m_Y, At.m_Z); } std::fprintf(&F, "]"); } std::fprintf(&F, "]"); }
+            }
             std::fprintf(&F, ",\"b\":[");
             for (std::size_t i = 0; i < m_PoseWorlds.size(); ++i) { const auto W = L2W * m_PoseWorlds[i].ExtractPosition(); std::fprintf(&F, i ? ",%.4f,%.4f,%.4f" : "%.4f,%.4f,%.4f", W.m_X, W.m_Y, W.m_Z); }
             std::fprintf(&F, "]}\n");
