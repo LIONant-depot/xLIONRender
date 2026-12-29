@@ -794,7 +794,11 @@ namespace xlionrender
         // The soles of a skinned mesh (xanimation_sole.h), a list for each foot: its vertices are those that hang most on a foot's bone or on one after it. Found once, for the recordings
         const std::vector<std::vector<xanimation::sole_point>>& SolesOf(const xskeleton::skeleton& Skel, const xgeom_skin::xgpu::geom& Geom)
         {
-            auto [It, bNew] = m_Soles.try_emplace(&Geom); auto& Out = It->second; if (!bNew) return Out;
+            auto [It, bNew] = m_Soles.try_emplace(&Geom); if (bNew) It->second = MakeSoles(Skel, Geom); return It->second;
+        }
+        static std::vector<std::vector<xanimation::sole_point>> MakeSoles(const xskeleton::skeleton& Skel, const xgeom_skin::xgpu::geom& Geom)
+        {
+            std::vector<std::vector<xanimation::sole_point>> Out;
             const auto Bones = Skel.getBones(); const auto Roles = Skel.getRoles(); const int nB = int(Bones.size()); if (int(Roles.size()) != nB) return Out;
             std::vector<int> FootOf(std::size_t(nB), -1); int nFeet = 0;
             for (int b = 0; b < nB; ++b) if (Roles[std::size_t(b)] == std::uint8_t(xanimation::bone_slot::FOOT)) FootOf[std::size_t(b)] = nFeet++; else if (const int p = Bones[std::size_t(b)].m_iParent; p >= 0 && p < b) FootOf[std::size_t(b)] = FootOf[std::size_t(p)];

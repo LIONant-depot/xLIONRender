@@ -656,6 +656,7 @@ namespace xlionrender
             if (bDown) { auto& Tr = m_Tracks[Entity]; Tr.m_Reach = {}; Tr.m_Hold = {}; Tr.m_ReachOut = {}; Tr.m_HoldOut = {}; Tr.m_Mouth = {}; if (!Hangs(Entity)) { Tr.m_TailHold = {}; Tr.m_TailOut = {}; } }      // (fallen: up again, its hand does not come from where it was)
             if (pL2W && (S.m_Reach.valid() || S.m_Mouth.valid()) && !bDown) ReachOut(S, Entity, *pL2W);       // (a hand or a mouth that uses a thing: on whatever the body does)
             if (pL2W && S.m_TailHold.valid() && !bDown) TailOut(S, Entity, *pL2W);       // (after them: a mouth that bows moves the hips)
+            const bool bToes = Entity && xlionrender::ToesBend(), bToesOn = bClip && m_pSpringAnim && m_pSpringAnim->m_bFootIK && !m_pSpringAnim->m_bTrav && !m_pSpringAnim->m_bAirNow && !bDown;      // (in the air and on a wall there is no floor: what they were bent goes softly)
             m_pOverlayAnim = nullptr; m_Stack.clear();
             m_pSpringAnim = nullptr;
             if (!S.m_Wrists.empty() && xlionrender::WristAmount() > 0) xanimation::ShareWristTwist(S.view(), S.m_Wrists, S.m_Rest, m_AnimPose, xlionrender::WristAmount());      // (after everything that turns a hand; the hands stay where they are)
@@ -664,6 +665,15 @@ namespace xlionrender
                 thread_local xanimation::details::rigid_worlds Wl; xanimation::details::Worlds(S.view(), m_AnimPose, Wl); auto& Tr = m_Tracks[Entity]; const int Hd = S.m_Mouth.valid() ? S.m_Mouth.m_Head : -1; const float Sc = pL2W ? std::max(1e-6f, pL2W->ExtractScale().m_X) : 1.0f;
                 Tr.m_Size = S.m_Warp.m_Base.m_Y * Sc;      // (what was measured on people and on a horse is that long; an animal with its hips lower than 1 m has its share of it)
                 Tr.m_nSolid = xanimation::LongBody(S.m_Warp, Wl.m_P, Hd, Hd >= 0 ? Wl.m_P[std::size_t(Hd)] + Wl.m_R[std::size_t(Hd)] * S.m_Mouth.m_Mouth : xmath::fvec3(0, 0, 0), 0.4f * std::min(1.0f, Tr.m_Size) / Sc, Tr.m_Solid);
+            }
+            if (bToes) if (auto& Tt = m_Tracks[Entity]; Tt.m_pToes) if (const auto* pToes = Tt.m_pToes;  pToes->m_Legs.size() == S.m_Warp.m_Legs.size())
+            {   // (last of all, for the feet are where they will be drawn: the ball stays, what is ahead of it comes up out of the ground. A shoe made lower than its body's floor stands as low as it was made)
+                thread_local xanimation::details::rigid_worlds Wt; xanimation::details::Worlds(S.view(), m_AnimPose, Wt);
+                for (std::size_t l = 0; l < pToes->m_Legs.size(); ++l)
+                {
+                    const auto& Pd = pToes->m_Legs[l]; const int b = S.m_Warp.m_Legs[l].m_Ball; if (b < 0 || Pd.m_At.empty()) continue; const bool bHit = l < Ground.size() && Ground[l].m_bHit; const auto& At = Wt.m_P[std::size_t(b)];
+                    (void)xanimation::BendToes(S.view(), b, Pd.m_At, xmath::fvec3(At.m_X, bHit ? Ground[l].m_Height : 0.0f, At.m_Z), bHit ? Ground[l].m_Normal : xmath::fvec3(0, 1, 0), Wt, m_AnimPose, { .m_Over = bToesOn ? std::min(0.0f, Pd.m_Rest) : -1e3f }, l < Tt.m_ToeBent.size() ? &Tt.m_ToeBent[l] : nullptr, Tt.m_PoseDt < 0 ? 1.0f : Tt.m_PoseDt);
+                }
             }
             xanimation::ComputeBoneWorlds(S.view(), m_AnimPose, Out); m_pAnimUsed = &m_AnimPose;
         }
@@ -1254,6 +1264,8 @@ namespace xlionrender
             float                                   m_OvPeak = 0;
             bool                                    m_bOvAdd = false;
         };
+        // What of a mesh's soles hangs on the joints its feet stand on, a list for each leg in that joint's own frame, and how high the lowest of it is in the body as it was made
+        struct toe_pads { struct pad { std::vector<xmath::fvec3> m_At; float m_Rest = 0; }; std::vector<pad> m_Legs; };
         struct anim_track : over_slot
         {
             std::uint64_t                           m_Source = 0;
@@ -1264,6 +1276,7 @@ namespace xlionrender
             xanimation::inertializer                m_In;
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
+            const toe_pads*                         m_pToes = nullptr; std::array<xanimation::toe_state, 4> m_ToeBent{};      // (its shoes' soles, from its mesh: the Animation system's)
             xanimation::ground_hips                 m_GroundHips;   // (GROUND: how far the hips went after the ground)
             float                                   m_GroundAt = 1e30f; // (GROUND: the height in the world the ground under the feet was measured from; 1e30: not known)
             xanimation::rise_carry                  m_GroundTilt;   // (GROUND: the same for the tilt of a back that lies level)
