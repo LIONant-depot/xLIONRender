@@ -151,9 +151,11 @@ vec3 SkyAt(vec3 D)
     const vec3 T00 = GV(O + 3u * uint(iy * 4 + ix)), T10 = GV(O + 3u * uint(iy * 4 + ix + 1)), T01 = GV(O + 3u * uint((iy + 1) * 4 + ix)), T11 = GV(O + 3u * uint((iy + 1) * 4 + ix + 1));
     return (T00 * (1.0 - tx) + T10 * tx) * (1.0 - ty) + (T01 * (1.0 - tx) + T11 * tx) * ty;
 }
-bool Occluded(vec3 O, vec3 D, float TMax)       // world::Occluded: the first hit ends it (see-through triangles block: as the CPU's shadow rays)
+// Glass lets the light pass, as it lets the GI's other rays and the picture's own sun and lamps pass (XLION_GI_GLASS=0: it stops the shadow rays, as until 2026-12-29: a room behind closed windows got no bounce of its sunlight)
+bool GlassPasses() { return (GD[11] & 4194304u) != 0u; }
+bool Occluded(vec3 O, vec3 D, float TMax)       // world::Occluded: the first hit ends it
 {
-    g_GIBvhSeeThrough = false; g_GIBvhAnyHit = true; ++g_Shadows;
+    g_GIBvhSeeThrough = GlassPasses(); g_GIBvhAnyHit = true; ++g_Shadows;
     const gi_hit H = GICast(O, D, TMax);
     g_GIBvhSeeThrough = true; g_GIBvhAnyHit = false;
     return H.m_Inst >= 0;
@@ -504,7 +506,7 @@ bool GlowHidden(in const vec3 P, in const vec3 N, in const vec3 D, in const uint
 {
     const float d = length(D);
     const bool bAny = (GD[11] & 65536u) == 0u;      // (one cast for both lists: each place that casts is the whole tree walk again)
-    g_GIBvhSeeThrough = false; g_GIBvhAnyHit = bAny; ++g_Shadows;
+    g_GIBvhSeeThrough = GlassPasses(); g_GIBvhAnyHit = bAny; ++g_Shadows;
     const gi_hit H = GICast(P + N * 1e-3, D * (1.0 / d), d * 0.98);
     g_GIBvhSeeThrough = true; g_GIBvhAnyHit = false;
     if (H.m_Inst < 0) return false;

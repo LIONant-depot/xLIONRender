@@ -2132,10 +2132,11 @@ namespace xlionrender::gi
         // triangle, not only the chunk's); cleared after the build, so the runtime world's rays stay per instance
         const surfel_mesh*                  m_pOccluder = nullptr;
 
-        // Is anything between O and O + D TMax (mesh space)? Stops at the first hit
-        bool Occluded(const v3& O, const v3& D, float TMax) const noexcept
+        // Is anything between O and O + D TMax (mesh space)? Stops at the first hit (SeeThrough: as Cast's)
+        bool Occluded(const v3& O, const v3& D, float TMax, std::span<const std::uint8_t> SeeThrough = {}) const noexcept
         {
             if (m_pOccluder) return m_pOccluder->Occluded(O, D, TMax);
+            if (!SeeThrough.empty()) { int Tri; float U, V; return Cast(O, D, TMax, Tri, U, V, SeeThrough); }
             bool bHit = false;
             m_Bvh.TraverseLeaves(ray4(O, D), TMax, [&](int l, float& TBest)
             {
@@ -3790,7 +3791,7 @@ namespace xlionrender::gi
                                                  | [] { const char* p = xlionrender::Env("XLION_VOX_CUT_BACK"); return !p || p[0] == '0' ? 0u : p[0] == '2' ? 3072u : 1024u; }();
             static const std::uint32_t s_MarkShare = xlionrender::Env("XLION_VOX_MARK_SHARE") ? 32768u : 0u;      // (xlionrender_gi_ref.glsl VoxMain: one work group in four marks what its candidates see)
             static const std::uint32_t s_GlowFew = [] { const char* p = xlionrender::Env("XLION_VOX_GLOW_FEW"); return p ? std::uint32_t(std::clamp(std::atoi(p), 1, 31)) << 17 : 0u; }();      // (how many pieces a sample looks at, 8 if not said: 16 cost more and were no calmer)
-            D[11] = (GlowPieces() ? 65536u | s_GlowFew : 0u) | s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
+            D[11] = (GlassPasses() ? 4194304u : 0u) | (GlowPieces() ? 65536u | s_GlowFew : 0u) | s_MarkShare | s_Glow | (m_Setup.m_bAdaptiveRays ? 1u : 0u) | (m_Setup.m_bDistanceTiers ? 2u : 0u) | (m_Setup.m_bAblateHitRead ? 4u : 0u) | (m_Setup.m_bAblateFreeze ? 8u : 0u) | (m_Setup.m_bAblateStats ? 16u : 0u) | (m_Setup.m_bAblateFallback ? 32u : 0u) | (m_Setup.m_bEmitterDirectExternal ? 64u : 0u);
             D[12] = std::bit_cast<std::uint32_t>(m_Setup.m_RayUncertainty);
             D[13] = m_Setup.m_bEmitterSampling ? 1u : 0u;
         }
@@ -4007,7 +4008,8 @@ namespace xlionrender::gi
             return H;
         }
 
-        // Is anything between O and O + D TMax? (shadow rays: the first hit ends it)
+        // Is anything between O and O + D TMax? (shadow rays: the first hit ends it; glass lets them pass, XLION_GI_GLASS)
+        static bool GlassPasses() noexcept { static const bool s = xlionrender::Env("XLION_GI_GLASS") != nullptr; return s; }
         bool Occluded(const v3& O, const v3& D, float TMax = 1e30f) const noexcept
         {
             BuildTlas();
@@ -4016,7 +4018,7 @@ namespace xlionrender::gi
             {
                 if (bHit) return;
                 const auto& I = m_Instances[m_TlasIds[t]];
-                if (I.m_pMesh->Occluded(I.m_W2L * O, I.m_W2L.TransformDirection(D), TBest)) { bHit = true; TBest = -1; }
+                if (I.m_pMesh->Occluded(I.m_W2L * O, I.m_W2L.TransformDirection(D), TBest, GlassPasses() ? std::span<const std::uint8_t>(I.m_SeeThrough) : std::span<const std::uint8_t>{})) { bHit = true; TBest = -1; }
             });
             return bHit;
         }

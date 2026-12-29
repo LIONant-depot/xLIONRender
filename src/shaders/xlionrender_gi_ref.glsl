@@ -751,7 +751,7 @@ void VoxMain()
                 const float z = mix(1.0, Co > -1.5 ? Co : -1.0, u), r = sqrt(max(0.0, 1.0 - z * z));
                 const vec3  Ax = Co > -1.5 ? GV(b + 7u) : vec3(0.0, 1.0, 0.0), T = normalize(abs(Ax.y) < 0.9 ? cross(Ax, vec3(0.0, 1.0, 0.0)) : cross(Ax, vec3(1.0, 0.0, 0.0)));
                 const vec3  D = Ax * z + T * (r * cos(Phi)) + cross(Ax, T) * (r * sin(Phi));
-                g_GIBvhSeeThrough = false;      // (glass stops it, as it stops VoxDirect's shadow rays)
+                g_GIBvhSeeThrough = GlassPasses();      // (as VoxDirect's shadow rays)
                 const gi_hit H = GICast(Lp, D, Reach);
                 g_GIBvhSeeThrough = true;
                 if (H.m_Inst >= 0)

@@ -20,10 +20,10 @@ namespace xlionrender
     #pragma warning(disable: 4996)
 #endif
         const char* p = std::getenv(pName);
-        // The soft light's repairs of December 2026, all eleven, are on (XLION_GI_REPAIRS=0: as it was until 2026-12-29, for comparison). They belong together: without XLION_VOX_GLOW_PIECES a room lit by
+        // The soft light's repairs of December 2026, all twelve, are on (XLION_GI_REPAIRS=0: as it was until 2026-12-29, for comparison). They belong together: without XLION_VOX_GLOW_PIECES a room lit by
         // glowing lamps gets darker, XLION_AO_SPREAD needs XLION_AO_EVEN. One set by itself wins, =0 is off for each of them
         static const bool s_bRepairs = [] { const char* r = std::getenv("XLION_GI_REPAIRS"); return !(r && *r == '0'); }();
-        for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT", "XLION_VOX_START_UP", "XLION_AO_EVEN", "XLION_AO_SPREAD" } )
+        for( const char* pOne : { "XLION_VOX_GLOW_ONCE", "XLION_VOX_CUT_BACK", "XLION_VOX_MARK_SHARE", "XLION_VOX_LANES", "XLION_VOX_KEEP_TIME", "XLION_MOVER_PULL", "XLION_VOX_GLOW_PIECES", "XLION_MOVER_NO_CONTACT", "XLION_VOX_START_UP", "XLION_AO_EVEN", "XLION_AO_SPREAD", "XLION_GI_GLASS" } )
             if( std::strcmp(pName, pOne) == 0 ) return p ? (std::strcmp(p, "0") == 0 ? nullptr : p) : !s_bRepairs ? nullptr : std::strcmp(pOne, "XLION_VOX_LANES") == 0 ? "16" : "1";
         return p;
 #if defined(_MSC_VER)

@@ -80,7 +80,6 @@ int GIIntersectTri4(int Row, int Inst, vec3 O, vec3 D, float TMax, out float Dis
 #ifdef GI_BVH_PIECES
         if (g_GIBvhPiece && det < 0.0) continue;
 #endif
-        if (g_GIBvhSeeThrough && GISeeThrough(Inst, GIBvhTri4[Row].m_Tri[k])) continue;
         const float inv = 1.0 / det;
         const vec3 Tv = O - vec3(GIBvhTri4[Row].m_V0[0][k], GIBvhTri4[Row].m_V0[1][k], GIBvhTri4[Row].m_V0[2][k]);
         const float u = dot(Tv, P) * inv;
@@ -89,6 +88,7 @@ int GIIntersectTri4(int Row, int Inst, vec3 O, vec3 D, float TMax, out float Dis
         const float t = dot(E2, Q) * inv;
         if (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 1e-5 && t < Dist)
         {
+            if (g_GIBvhSeeThrough && GISeeThrough(Inst, GIBvhTri4[Row].m_Tri[k])) continue;     // (asked of a triangle that is hit only: three reads less for each one near the ray)
 #ifdef GI_BVH_ALPHA
             if (g_GIBvhInstMasked && !GIAlphaOpaque(Inst, GIBvhTri4[Row].m_Tri[k], u, v)) continue;     // (a masked triangle's transparent texel: no hit, the walk goes on)
 #endif
