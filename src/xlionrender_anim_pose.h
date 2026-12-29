@@ -296,6 +296,9 @@ namespace xlionrender
             std::array<xanimation::ground_contact, 4> Ground; std::size_t nGround = 0;        // K3: the Animation system's casts this frame
             if (bClip && pAnim->m_bFootIK) for (; nGround < pAnim->m_nGround && nGround < Ground.size(); ++nGround)
                 Ground[nGround] = { pAnim->m_Ground[nGround].m_bHit, pAnim->m_Ground[nGround].m_Height, pAnim->m_Ground[nGround].m_Normal };
+            // (the ground was measured from where the game has the body; it is drawn between two of the game's steps. Up a hill at a gallop that is 2.5 cm, gone from one picture to the next at the top)
+            if (nGround && Entity && xlionrender::DrawnGround()) if (const auto Ti = m_Tracks.find(Entity); Ti != m_Tracks.end() && Ti->second.m_GroundAt < 1e29f)
+            { const float Off = (Ti->second.m_GroundAt - L2W.ExtractPosition().m_Y) / std::max(1e-6f, L2W.ExtractScale().m_Y); if (std::abs(Off) < 0.25f) for (std::size_t i = 0; i < nGround; ++i) Ground[i].m_Height += Off; }
             m_pOverlayAnim = bClip ? pAnim : nullptr; m_pSpringAnim = pAnim;
             m_Stack.clear();
             if (pAnim && !pAnim->m_Stack.empty() && Entity)       // KU3: its own order (parsed when it changes; what it breaks said once)
@@ -438,8 +441,11 @@ namespace xlionrender
                             }
                     break;
                 case fixup::GROUND:
-                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_pLack = Entity && xlionrender::SoftLack() ? &m_Tracks[Entity].m_GroundLack : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f; const auto Gr = xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); if (Entity) m_Tracks[Entity].m_GroundDid = { Gr.m_Hips, Gr.m_LackAsk, Gr.m_Lack }; if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundPitch = Gr.m_Pitch; Tk.m_GroundUnder.clear(); if (Gr.m_Pitch != 0 || Gr.m_Hips != 0) for (std::size_t i = 0; i < Ground.size(); ++i) if (Ground[i].m_bHit) Tk.m_GroundUnder.push_back({ float(S.m_Warp.m_Legs[i].m_Foot), Ground[i].m_Height }); } }
-                            else if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundHips = {}; Tk.m_GroundLack = {}; Tk.m_GroundDid = {}; Tk.m_GroundPitch = 0; Tk.m_GroundUnder.clear(); }
+                            if (bClip && Ground.size() == S.m_Warp.m_Legs.size() && !Ground.empty()) { xanimation::ground_params Gp; Gp.m_pHips = Entity ? &m_Tracks[Entity].m_GroundHips : nullptr; Gp.m_pLack = Entity && xlionrender::SoftLack() ? &m_Tracks[Entity].m_GroundLack : nullptr; Gp.m_pCarry = Entity && xlionrender::CarriesRise() ? &m_Tracks[Entity].m_GroundCarry : nullptr; Gp.m_pTilt = Entity && xlionrender::CarriesRise() ? &m_Tracks[Entity].m_GroundTilt : nullptr; Gp.m_Dt = m_GameDt >= 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
+                                if (Gp.m_pCarry)      // (told the body as it is drawn, in the picture it is drawn in: told the game's own a picture earlier or later, the hips answered the crest a picture late and it kicked twice)
+                                { if (pL2W) Gp.m_Body = pL2W->ExtractPosition().m_Y / std::max(1e-6f, pL2W->ExtractScale().m_Y); if (!pL2W || !m_pSpringAnim || m_pSpringAnim->m_bAirNow || m_pSpringAnim->m_bTrav || m_pSpringAnim->m_bDown) { m_Tracks[Entity].m_GroundCarry.Off(); m_Tracks[Entity].m_GroundTilt.Off(); Gp.m_pCarry = Gp.m_pTilt = nullptr; } }
+                                const auto Gr = xanimation::FitGround(S.view(), S.m_Warp, m_AnimPose, Ground, S.m_FootHeights, Gp); if (Entity) m_Tracks[Entity].m_GroundDid = { Gr.m_Hips, Gr.m_LackAsk, Gr.m_Lack }; if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundPitch = Gr.m_Pitch; Tk.m_GroundUnder.clear(); if (Gr.m_Pitch != 0 || Gr.m_Hips != 0) for (std::size_t i = 0; i < Ground.size(); ++i) if (Ground[i].m_bHit) Tk.m_GroundUnder.push_back({ float(S.m_Warp.m_Legs[i].m_Foot), Ground[i].m_Height }); } }
+                            else if (Entity) { auto& Tk = m_Tracks[Entity]; Tk.m_GroundHips = {}; Tk.m_GroundLack = {}; Tk.m_GroundCarry.Off(); Tk.m_GroundTilt.Off(); Tk.m_GroundDid = {}; Tk.m_GroundPitch = 0; Tk.m_GroundUnder.clear(); }
                     break;
                 case fixup::FOOT_LOCK:
                             if (bClip && pLockL2W)                     // foot locking: last, on the pose as drawn (per entity: its pins and when it was last drawn)
@@ -1259,6 +1265,9 @@ namespace xlionrender
             const void*                             m_pStancePkg = nullptr; int m_StanceClip = -1; std::array<std::array<xmath::fvec3, 8>, 2> m_Stance{};     // (THE STANCE: the package's idle and where its feet are, plain and mirrored)
             xanimation::foot_lock_state             m_Lock;         // (FootLock: the feet's pins)
             xanimation::ground_hips                 m_GroundHips;   // (GROUND: how far the hips went after the ground)
+            float                                   m_GroundAt = 1e30f; // (GROUND: the height in the world the ground under the feet was measured from; 1e30: not known)
+            xanimation::rise_carry                  m_GroundTilt;   // (GROUND: the same for the tilt of a back that lies level)
+            xanimation::rise_carry                  m_GroundCarry;  // (GROUND: the body's own rise, and what of it the hips keep where it changes)
             xanimation::ground_hips                 m_GroundLack;   // (GROUND, on all fours: how far they came down for a standing leg that is too short)
             std::vector<std::array<float, 2>>       m_GroundUnder;          // (GROUND, for a recording: a foot's bone and how high the ground is under it, model units; empty on level ground)
             float                                   m_GroundPitch = 0;      // (GROUND, on all fours: how far the hill tilted the back; rad, the front up)

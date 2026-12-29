@@ -591,7 +591,7 @@ namespace xlionrender
                     Fs.m_At = L2W;
                 }
                 auto& Fr = m_Far[Ent.m_Value]; const float Dt = m_Poser.m_GameDt; Fr.m_Wait += Dt; Fr.m_Steps += m_Poser.m_GameSteps; Fr.m_Pixels = PixelsAt(T.m_Position);
-                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
+                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !(xlionrender::MountNear() && m_MountAt.contains(Ent.m_Value)) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
                 if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && !Gives(Ent.m_Value) && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && !Fr.m_Past.empty() && Fr.m_Past.back().m_Worlds.size() == Pi->second.m_Worlds.size())
                 { ++m_nHeld; m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, 0, 0, true }); return; }
                 m_Poser.Feel(Ent.m_Value, pFeel);
@@ -1176,7 +1176,7 @@ namespace xlionrender
         // The way to a place round what stands between (WayThrough, the same as in the picture of a Handle), over the bodies that are there now
         xanimation::way WayTo(const walker& M, const xmath::fvec3& To, const xanimation::flat* pBefore, const xlioncore::physics::seen_shape& Also = {}) noexcept
         {
-            const auto T0 = std::chrono::steady_clock::now(); xmath::fvec3 Lo, Hi; M.Around(To, Lo, Hi); xlioncore::physics::seen_shape S[65]; int n = std::min(64, xlioncore::physics::ShapesAround(getGameMgr(), Lo, Hi, S, 64)); if (Also.m_HalfZ > 0) S[n++] = Also; 
+            const auto T0 = std::chrono::steady_clock::now(); xmath::fvec3 Lo, Hi; M.Around(To, Lo, Hi); xlioncore::physics::seen_shape S[65]; const int nAll = xlioncore::physics::ShapesAround(getGameMgr(), Lo, Hi, S, 64); int n = std::min(64, nAll); if (static int s_Most = 64; nAll > s_Most) { s_Most = nAll; std::printf("[AnimWay] %d solid shapes round one way, only 64 are looked at: it may walk into one of the others. Give the things there fewer shapes%c", nAll, 10); std::fflush(stdout); } if (Also.m_HalfZ > 0) S[n++] = Also; 
             const auto HeightAt = [&](const xmath::fvec3& P, float Up, float Down) noexcept { const auto H = xlioncore::physics::CastRayClosest(getGameMgr(), xmath::fvec3(P.m_X, P.m_Y + Up, P.m_Z), xmath::fvec3(0, -(Up + Down), 0), true); return H.m_bHit ? H.m_Point.m_Y : P.m_Y; }; auto Way = WayThrough(M, To, { S, std::size_t(n) }, pBefore, HeightAt);
             if (static const bool bSay = xlionrender::Env("XLION_ANIM_WAY_DEBUG") != nullptr; bSay)
             {
@@ -3668,6 +3668,7 @@ namespace xlionrender
             for (const auto& J : m_GroundJobs)
             {
                 if (J.m_bDone && J.m_bLands) m_FromAir.erase(J.m_Entity);
+                m_Poser.m_Tracks[J.m_Entity].m_GroundAt = J.m_bDone && !J.m_bLands ? J.m_T.m_Position.m_Y : 1e30f;
                 if (J.m_bGone) { m_GroundEase.erase(J.m_Entity); continue; }
                 if (static int s_n = 0; J.m_bDone && bLog && (s_n++ % 30) == 0)
                 {
