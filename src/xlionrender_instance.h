@@ -893,7 +893,7 @@ namespace xlionrender
         // (XLION_SH_MOVER_MAPS, G1c prototype - gpu_driven_plan_2026-11-07.md: a skinned mover's sun shadow from a map of its own, one orthographic
         // tile of mover_map_texels_v at the sun pool's bottom, not from mover pages; the shading reads the list after the page tables)
         static constexpr int                    mover_map_texels_v = 256;
-        struct mover_map { float m_X0, m_Y0, m_Size, m_Z0, m_ZRange, m_AtlasX, m_AtlasY, m_Pad; };
+        struct mover_map { float m_X0, m_Y0, m_Size, m_Z0, m_ZRange, m_AtlasX, m_AtlasY, m_Who; bool isFine( void ) const noexcept { return int(m_Who) & 1; } };      // (m_Who: twice its draw, + 1 a sharp one: fine_lamp_texels_v)
         std::vector<mover_map>                  m_MoverMaps;        // this frame's (renderShadows), read by vsmTableBase
         // (the lamps' likewise: a skinned mover and a shadowed lamp reaching it, a perspective tile of lamp_map_texels_v toward it in the two rows above the
         // sun's maps; the shading reads them by the lamp's light slot - xlionrender_local_lights.glsl LocalLampMaps)

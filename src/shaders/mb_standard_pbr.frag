@@ -535,7 +535,11 @@ vec3 PBRLighting
 	}
 	float	NdotL				= saturate(dot(N, L));
 #ifndef XLION_LDR_OUTPUT
-	const vec3 Local = TILE_ABLATE(2u) ? vec3(0.0) : LocalLights(N, V, NdotV, inAlbedo, F0, max(inRoughness, MIN_ROUGHNESS), inMetalic);
+	vec3 Local = TILE_ABLATE(2u) ? vec3(0.0) : LocalLights(N, V, NdotV, inAlbedo, F0, max(inRoughness, MIN_ROUGHNESS), inMetalic);
+#if defined(XMAT_SKIN) && !defined(XLION_GBUFFER_OUTPUT)
+	if (UBOLight.wSpaceLightPos.w == 0.0)      // (the sun through an ear)
+		Local += SunThrough(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, N, -dot(N, L), inAlbedo) * UBOLight.LightColor.rgb * BlackbodyTint(UBOLight.LightParams.y) * UBOLight.LightParams.z;
+#endif
 #else
 	const vec3 Local = vec3(0.0);
 #endif

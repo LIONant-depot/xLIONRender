@@ -19,6 +19,7 @@ const float kVSMDepthBias    = 1.0;
 const float kVSMDepthRange   = 4.0;
 const float kVSMLevelBand    = 0.1;     // the share of a level (in its footprint's log2) that cross-fades into the next (0.4 made the seam longer, not softer: Tomas - the two levels' filters must match, ShadowVSM)
 const int   kVSMMoverMapTexels = 256;     // (instance::mover_map_texels_v)
+const int   kVSMFineMapTexels  = 512;     // (instance::fine_lamp_texels_v)
 const float kVSMMaxSlopeBias = 8.0;     // texels of depth: the receiver plane's bias at most (Unreal clamps it too: flickering lit pixels)     // vsm::depth_range_v: a level's depth half range, in its window's extents
 
 // The pages' debug views (VSMParams2.w): 2 the level per pixel (a colour a level, page borders darker), 3 the footprint against the
@@ -475,7 +476,10 @@ float ShadowVSMPages(in const vec3 World, in const vec3 Ng)
 
 // The mover maps (XLION_SH_MOVER_MAPS, G1c prototype: gpu_driven_plan_2026-11-07.md): a skinned mover's sun shadow from an orthographic map of its own
 // (a tile of the sun's atlas), not mover pages. The list follows the three page tables in LightCells: its count, then 8 floats a map - x0, y0,
-// size (light space), z0, z range, the tile's atlas x, y. Each map whose rect holds the point, a 4 x 4 PCF; the darkest kept. 1: none of them
+// size (light space), z0, z range, the tile's atlas x, y, twice the mover + 1 a sharp one (of what the picture shows of a near mover: first in the list, and where it holds the point the
+// mover's other map is not read). Each map whose rect holds the point, a 4 x 4 PCF; the darkest kept. 1: none of them
+// (g_VSMSkipMover: not this mover's)
+uint g_VSMSkipMover = ~0u;
 float VSMMoverMaps(in const vec3 World, in const vec3 Ng)
 {
     const uint W  = uint(UBOLight.VSMParams2.x);
@@ -483,17 +487,21 @@ float VSMMoverMaps(in const vec3 World, in const vec3 Ng)
     const uint B  = uint(UBOLight.VSMParams.w) + 3u * TU;
     const uint n  = LightCells[B];
     float S = 1.0;
+    uvec2 Had = uvec2(~0u);
     for (uint k = 0u; k < n && k < 32u; ++k)
     {
-        const uint  e  = B + 1u + 8u * k;
+        const uint  e  = B + 1u + 8u * k, Who = uint(uintBitsToFloat(LightCells[e + 7u]));
+        const bool  bFine = (Who & 1u) != 0u;
+        if ((!bFine && any(equal(Had, uvec2(Who >> 1)))) || (Who >> 1) == g_VSMSkipMover) continue;
         const float X0 = uintBitsToFloat(LightCells[e]), Y0 = uintBitsToFloat(LightCells[e + 1u]), Sz = uintBitsToFloat(LightCells[e + 2u]);
         const float Z0 = uintBitsToFloat(LightCells[e + 3u]), Zr = uintBitsToFloat(LightCells[e + 4u]);
         const ivec2 At = ivec2(uintBitsToFloat(LightCells[e + 5u]), uintBitsToFloat(LightCells[e + 6u]));
-        const float T  = float(kVSMMoverMapTexels);
+        const float T  = float(bFine ? kVSMFineMapTexels : kVSMMoverMapTexels);
         const float Texel = Sz / T;
         const vec3  L  = (UBOLight.W2Light * vec4(World + Ng * (kVSMNormalOffset * Texel), 1.0)).xyz;
         const vec2  U  = (L.xy - vec2(X0, Y0)) / Texel - 0.5;
         if (any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(T - 3.0)))) continue;      // (outside its rect, the filter's 4 x 4 inside)
+        if (bFine) Had = uvec2(Who >> 1, Had.x);
         const float Depth = (L.z - Z0) / Zr;
         if (Depth <= 0.0) continue;                                                     // (nearer the light than all of it)
         const float Bias = 2.0 * Texel / Zr;
@@ -533,6 +541,49 @@ float ShadowVSM(in const vec3 World, in const vec3 Ng)
     const float S = ShadowVSMPages(World, Ng);
     return S <= 0.0 ? S : min(S, VSMMoverMaps(World, Ng));
 }
+
+#ifdef XMAT_SKIN
+// The sun through thin skin, times its light: LocalThrough's rule (xlionrender_local_lights.glsl), from the sharp maps of the movers near the camera; a mover without one lets none through. Cos: how much the
+// skin faces away from the sun
+vec3 SunThrough(in const vec3 World, in const vec3 N, in const float Cos, in const vec3 Albedo)
+{
+    if (UBOLight.AmbientLightColor.w <= 0.0 || UBOLight.VSMParams.x == 0.0 || Cos <= 0.0) return vec3(0.0);
+    const uint W  = uint(UBOLight.VSMParams2.x);
+    const uint TU = (uint(UBOLight.VSMParams.z) * W * W + 1u) / 2u;
+    const uint B  = uint(UBOLight.VSMParams.w) + 3u * TU;
+    const uint n  = LightCells[B];
+    const vec3 L  = (UBOLight.W2Light * vec4(World, 1.0)).xyz;
+    vec3 Most = vec3(0.0);
+    for (uint k = 0u; k < n && k < 2u; ++k)     // (the sharp ones are the first)
+    {
+        const uint  e  = B + 1u + 8u * k, Who = uint(uintBitsToFloat(LightCells[e + 7u]));
+        if ((Who & 1u) == 0u) break;
+        const float Texel = uintBitsToFloat(LightCells[e + 2u]) / float(kVSMFineMapTexels), Z0 = uintBitsToFloat(LightCells[e + 3u]), Zr = uintBitsToFloat(LightCells[e + 4u]);
+        const vec2  U  = (L.xy - vec2(uintBitsToFloat(LightCells[e]), uintBitsToFloat(LightCells[e + 1u]))) / Texel - 0.5;
+        const float Graze = SkinGraze(Texel, Cos);
+        if (Graze <= 0.0 || any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(float(kVSMFineMapTexels) - 3.0)))) continue;
+        const ivec2 At = ivec2(uintBitsToFloat(LightCells[e + 5u]), uintBitsToFloat(LightCells[e + 6u])) + ivec2(floor(U)) - 1;
+        const vec2  f  = U - floor(U);
+        const vec4  Wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), Wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
+        const float zThin = (L.z - Z0 - 0.025) / Zr;     // (all four corners deeper than 25 mm: nothing)
+        if (texelFetch(SamplerShadowMap, At, 0).r < zThin && texelFetch(SamplerShadowMap, At + 3, 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(3, 0), 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(0, 3), 0).r < zThin) continue;
+        float z[16];
+        for (int q = 0; q < 16; ++q) z[q] = texelFetch(SamplerShadowMap, At + ivec2(q & 3, q >> 2), 0).r;
+        vec3 Sum = vec3(0.0);
+        for (int q = 0; q < 16; ++q)
+        {
+            const int   x = q & 3, y = q >> 2, r = 4 * y;
+            const float S = max(SkinSlope(z[r], z[r + 1], z[r + 2], z[r + 3]), SkinSlope(z[x], z[x + 4], z[x + 8], z[x + 12]));
+            Sum += Wx[x] * Wy[y] / 9.0 * SkinThrough(L.z - Z0 - (z[q] - 4.0 / 65535.0 - 4.0 * S) * Zr);
+        }
+        if (all(lessThan(Sum, vec3(1e-3)))) continue;
+        g_VSMSkipMover = Who >> 1;
+        Most = max(Most, Sum * Graze * VSMMoverMaps(World, N));      // (the others' shadow on it)
+        g_VSMSkipMover = ~0u;
+    }
+    return all(lessThan(Most, vec3(1e-3))) ? vec3(0.0) : Most * Cos * SkinThroughTint(Albedo) * abs(ShadowVSMPages(World, N));
+}
+#endif
 
 // The sun's shadow (VSMParams.x 0: the sun casts none)
 float SunShadow(in const vec3 World, in const vec3 Ng)

@@ -885,7 +885,8 @@ namespace xlionrender
             m_VSMTable.insert(m_VSMTable.end(), More.begin(), More.end());
             // the mover maps (XLION_SH_MOVER_MAPS): their count, then 8 floats each (xlionrender_shadow_vsm.glsl VSMMoverMaps)
             m_VSMTable.push_back(std::uint32_t(m_MoverMaps.size()));
-            for( const auto& M : m_MoverMaps ) { const float* f = &M.m_X0; for( int k = 0; k < 8; ++k ) m_VSMTable.push_back(std::bit_cast<std::uint32_t>(f[k])); }
+            for( const bool bFine : { true, false } )        // (a near mover's sharp map before its other one: where it holds a point the other is not read)
+                for( const auto& M : m_MoverMaps ) if( M.isFine() == bFine ) { const float* f = &M.m_X0; for( int k = 0; k < 8; ++k ) m_VSMTable.push_back(std::bit_cast<std::uint32_t>(f[k])); }
         }
         const int n = int(m_VSMTable.size());
         m_VSMTableBase = int(Frame % ring_frames_v) * m_CellStride + m_CellRingUsed;
@@ -2284,6 +2285,19 @@ namespace xlionrender
             std::vector<std::vector<std::uint32_t>> LampPagesOfDraw(Draws.size());      // (the lamps' maps of a skinned mover: their places in SkinPages)
             std::vector<std::vector<std::uint32_t>> FinePagesOfDraw(Draws.size());      // (the sharp ones of a near one)
             std::vector<float>                      FineTexel(Draws.size(), 1e30f);
+            // The sun's map of a skinned mover: a square orthographic tile of T texels
+            const auto AddSunMap = [&]( const mover_map& M, float T )
+            {
+                xmath::fmat4 W = xmath::fmat4::fromZero();
+                const float SX = 2.0f / M.m_Size, SZ = 1.0f / M.m_ZRange;
+                const auto& X = m_VSM.m_X; const auto& Y = m_VSM.m_Y; const auto& Z = m_VSM.m_Z;
+                W(0, 0) = X.m_X * SX; W(0, 1) = X.m_Y * SX; W(0, 2) = X.m_Z * SX; W(0, 3) = -M.m_X0 * SX - 1.0f;
+                W(1, 0) = Y.m_X * SX; W(1, 1) = Y.m_Y * SX; W(1, 2) = Y.m_Z * SX; W(1, 3) = -M.m_Y0 * SX - 1.0f;
+                W(2, 0) = Z.m_X * SZ; W(2, 1) = Z.m_Y * SZ; W(2, 2) = Z.m_Z * SZ; W(2, 3) = -M.m_Z0 * SZ;
+                W(3, 3) = 1.0f;
+                SkinPages.push_back({ W, { T / AW, T / AH, (T + 2.0f * M.m_AtlasX) / AW - 1.0f, (T + 2.0f * M.m_AtlasY) / AH - 1.0f }, {} });
+                m_MoverMaps.push_back(M);
+            };
             // A lamp's map of a skinned mover: a square perspective tile of T texels along Ax, Tan its half side at 1, from Nr to Fr; its place in SkinPages goes to Out
             const auto AddLampMap = [&]( const local_light& L, int Slot, std::uint32_t iDraw, const xmath::fvec3& Ax, const xmath::fvec3& Rt, const xmath::fvec3& Uv, float Tan, float Nr, float Fr, int T, int X, int Y, std::vector<std::uint32_t>& Out )
             {
@@ -2311,17 +2325,8 @@ namespace xlionrender
                     const float Ext = std::max(B.m_Max[0] - B.m_Min[0], B.m_Max[1] - B.m_Min[1]);
                     const float S   = Ext * (TM + 8.0f) / TM + 1e-3f;                     // (4 texels each side: the filter's reach)
                     const float Cx  = 0.5f * (B.m_Min[0] + B.m_Max[0]), Cy = 0.5f * (B.m_Min[1] + B.m_Max[1]);
-                    mover_map M{ Cx - 0.5f * S, Cy - 0.5f * S, S, B.m_Min[2] - 0.05f, B.m_Max[2] - B.m_Min[2] + 0.1f, float(int(m_MoverMaps.size()) * mover_map_texels_v), float(sunAtlasHeight() - mover_map_texels_v), 0 };
-                    xmath::fmat4 W = xmath::fmat4::fromZero();
-                    const float SX = 2.0f / M.m_Size, SZ = 1.0f / M.m_ZRange;
-                    const auto& X = m_VSM.m_X; const auto& Y = m_VSM.m_Y; const auto& Z = m_VSM.m_Z;
-                    W(0, 0) = X.m_X * SX; W(0, 1) = X.m_Y * SX; W(0, 2) = X.m_Z * SX; W(0, 3) = -M.m_X0 * SX - 1.0f;
-                    W(1, 0) = Y.m_X * SX; W(1, 1) = Y.m_Y * SX; W(1, 2) = Y.m_Z * SX; W(1, 3) = -M.m_Y0 * SX - 1.0f;
-                    W(2, 0) = Z.m_X * SZ; W(2, 1) = Z.m_Y * SZ; W(2, 2) = Z.m_Z * SZ; W(2, 3) = -M.m_Z0 * SZ;
-                    W(3, 3) = 1.0f;
                     MapOfDraw[i] = std::uint32_t(m_MoverMaps.size());
-                    SkinPages.push_back({ W, { TM / AW, TM / AH, (TM + 2.0f * M.m_AtlasX) / AW - 1.0f, (TM + 2.0f * M.m_AtlasY) / AH - 1.0f }, {} });
-                    m_MoverMaps.push_back(M);
+                    AddSunMap({ Cx - 0.5f * S, Cy - 0.5f * S, S, B.m_Min[2] - 0.05f, B.m_Max[2] - B.m_Min[2] + 0.1f, float(int(m_MoverMaps.size()) * mover_map_texels_v), float(sunAtlasHeight() - mover_map_texels_v), float(2 * i) }, TM);
                 }
                 // The characters near the camera get a second, sharp map a lamp, of the part of them that is in the picture: the first is 128 texels a body, 1.6 cm a texel, so a lamp behind a
                 // head shone through it onto the hair, and it cannot tell how thick an ear is. Near: the body's box taller than half the view, until under 0.8 of that; the two tallest,
@@ -2372,6 +2377,18 @@ namespace xlionrender
                     Vis.m_Min = xmath::fvec3::Max(Vis.m_Min, Bx.m_Min); Vis.m_Max = xmath::fvec3::Min(Vis.m_Max, Bx.m_Max);
                     if( Vis.m_Min.m_X < Vis.m_Max.m_X && Vis.m_Min.m_Y < Vis.m_Max.m_Y && Vis.m_Min.m_Z < Vis.m_Max.m_Z ) Near.push_back({ i, Vis });
                 }
+                // the sun's sharp one: its visible part's rectangle in light space, all of the body before it (at the row's end)
+                for( std::size_t k = 0; k < Near.size() && int(k) < nFineTiles; ++k )
+                {
+                    const auto& [i, Vis] = Near[k];
+                    const auto  V = m_VSM.Bounds(Vis), B = m_VSM.Bounds(Draws[i].m_World);
+                    const float Tf = float(fine_lamp_texels_v), S = std::max(V.m_Max[0] - V.m_Min[0], V.m_Max[1] - V.m_Min[1]) * (Tf + 8.0f) / Tf + 1e-3f;
+                    FinePagesOfDraw[i].push_back(std::uint32_t(SkinPages.size()));
+                    FineTexel[i] = S / Tf;
+                    AddSunMap({ 0.5f * (V.m_Min[0] + V.m_Max[0] - S), 0.5f * (V.m_Min[1] + V.m_Max[1] - S), S, B.m_Min[2] - 0.05f, V.m_Max[2] - B.m_Min[2] + 0.1f
+                              , float((nFineTiles - 1 - int(k)) * fine_lamp_texels_v), float(sunAtlasHeight() - MoverMapRows()), float(2 * i + 1) }, Tf);
+                }
+                const int nFineLamps = nFineTiles - int(Near.size());
                 int nFine = 0;
                 for( const auto& [i, Vis] : Near )
                 {
@@ -2384,7 +2401,7 @@ namespace xlionrender
                         if( L.m_bCastShadows && m_LocalPages.SlotOfLight(int(li)) >= 0 && shadows::Overlaps(Vis, L.m_Position, L.m_Radius) ) Lamps.push_back({ (Cn - L.m_Position).Length() / L.m_Radius, li });
                     }
                     std::ranges::sort(Lamps);
-                    for( std::size_t l = 0; l < Lamps.size() && l < 4 && nFine < nFineTiles; ++l )
+                    for( std::size_t l = 0; l < Lamps.size() && l < 4 && nFine < nFineLamps; ++l )
                     {
                         const auto& L = Scene.m_LocalLights[Lamps[l].second];
                         const auto  Ax = (Cn - L.m_Position).NormalizeSafeCopy();
@@ -2594,7 +2611,7 @@ namespace xlionrender
             }
             for( const auto& M : m_MoverMaps )      // (the mover maps' tiles: cleared, then drawn with the skinned runs)
             {
-                Viewport(Cmd, int(M.m_AtlasX), int(M.m_AtlasY), mover_map_texels_v);
+                Viewport(Cmd, int(M.m_AtlasX), int(M.m_AtlasY), M.isFine() ? fine_lamp_texels_v : mover_map_texels_v);
                 Cmd.setPipelineInstance(m_ShadowClearInstance);
                 Cmd.setBuffer(m_FullscreenVB);
                 Cmd.setBuffer(m_FullscreenIB);

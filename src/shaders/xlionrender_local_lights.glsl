@@ -447,8 +447,8 @@ float LocalLightShadow(in const int i, in const vec3 N)
 #ifdef XMAT_SKIN
 // Light through thin skin (an ear, a finger: xLION_Docs areas/lighting_shadows/plans/ears_plan_2026-12-29.md): the side away from a lamp gets what is left of the light that fell on the lamp's
 // side, 0.69 exp(-0.85 thickness / spread) (the walk of tools/skin_truth.py slab, two skins, three colours). The thickness is from where the lamp's map was hit to here, each texel its own, by
-// the shadow's tent. What stands before the skin (hair) counts as thickness: dark, as without this; so is what the map does not have (nothing before the skin, by 3 mm). AmbientLightColor.w: how far the light goes, times the face's (0: none)
-vec3 SkinThrough(in const float Thick) { return Thick < -0.003 ? vec3(0.0) : 0.69 * exp(-0.85 * max(Thick, 0.0) / (UBOLight.AmbientLightColor.w * vec3(1.41e-3, 0.97e-3, 0.63e-3))); }
+// the shadow's tent. What stands before the skin (hair) counts as thickness: dark, as without this; so is what the map does not have (nothing before the skin, by 3 mm). The spreads are the measured arm's, not the blur's (a forehead and a cheek, half the red: an ear stayed dark). AmbientLightColor.w: times that (0: none)
+vec3 SkinThrough(in const float Thick) { return Thick < -0.003 ? vec3(0.0) : 0.69 * exp(-0.85 * max(Thick, 0.0) / (UBOLight.AmbientLightColor.w * vec3(2.9e-3, 1.27e-3, 0.67e-3))); }
 // (skin darker than the measured one lets less through, the root of it not known: by its brightness)
 float SkinThroughTint(in const vec3 Albedo) { return min(dot(Albedo, vec3(0.2126, 0.7152, 0.0722)) / 0.288, 1.0) / PI; }
 // The tent of 4 x 4 thicknesses from the depths z of a map (its a + b / d): the pages and the lamps' maps of the skinned movers are drawn deeper than the surface is, against false shadows: 2 steps of the
@@ -499,15 +499,23 @@ vec3 LocalThrough(in const int i, in const vec3 N, in const vec3 Albedo)
     vec3  T[2] = vec3[2](vec3(0.0), vec3(0.0));
     float C[2] = float[2](1.0, 1.0);
     int   n = 0;
+    bool  bMover = false;
     for (uint k = 0u; k < Count && n < 2; ++k)
     {
+        if (n > 0 && (LightCells[First + 16u * k + 15u] & 0x80000000u) == 0u) break;       // (the sharp ones come first)
         const lamp_map M = LampMap(First + 16u * k);
         const float d0 = dot(Receiver, M.Ax);
-        if (!M.bFine || d0 <= M.Nr) continue;
+        if (d0 <= M.Nr) continue;
         const vec2 U = (vec2(dot(Receiver, M.Rt), dot(Receiver, M.Up)) / (d0 * M.Tn) * 0.5 + 0.5) * float(M.Texels) - 0.5;
         if (any(lessThan(U, vec2(1.0))) || any(greaterThanEqual(U, vec2(float(M.Texels) - 3.0)))) continue;
+        bMover = true;
+        if (!M.bFine) continue;
+        const ivec2 At = M.At + ivec2(floor(U)) - 1;
+        // (most of a body: its four corners all more than 25 mm deep, where 1/2000 comes through)
+        const float zThin = M.A + M.B / max(d0 - 0.025 * d0 / Dist, 1e-3);
+        if (texelFetch(SamplerShadowMap, At, 0).r < zThin && texelFetch(SamplerShadowMap, At + 3, 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(3, 0), 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(0, 3), 0).r < zThin) return vec3(0.0);      // (and what is that deep here is dark through another's map too)
         float z[16];
-        for (int q = 0; q < 16; ++q) z[q] = texelFetch(SamplerShadowMap, M.At + ivec2(floor(U)) - 1 + ivec2(q & 3, q >> 2), 0).r;
+        for (int q = 0; q < 16; ++q) z[q] = texelFetch(SamplerShadowMap, At + ivec2(q & 3, q >> 2), 0).r;
         T[n] = SkinTent(z, U - floor(U), M.A, M.B, d0, Dist / d0, C[n]) * SkinGraze(2.0 * d0 * M.Tn / float(M.Texels), -dot(N, L));
         ++n;
     }
@@ -517,6 +525,7 @@ vec3 LocalThrough(in const int i, in const vec3 N, in const vec3 Albedo)
         if (all(lessThan(Th, vec3(1e-3)))) return vec3(0.0);
         return Th * Out * min(LocalShadow(Ld, Receiver, N), LocalLampMaps(Ld, Receiver, true));
     }
+    if (bMover) return vec3(0.0);       // (a mover without a sharp map: it is not in the pages)
     local_face F; int Level;
     if (!LocalFace(Ld, Receiver, F, Level)) return vec3(0.0);
     const float d0 = dot(Receiver, F.Axis);
@@ -530,6 +539,10 @@ vec3 LocalThrough(in const int i, in const vec3 N, in const vec3 Albedo)
         const local_fp P = LocalFootprint(F, l, clamp(To, ivec2(0), ivec2(NT - 1)), clamp(To + ivec2(3), ivec2(0), ivec2(NT - 1)));
         bool  bAll = true;
         float z[16], Clear;
+        const float zThin = F.A + F.B / max(d0 - 0.025 * d0 / Dist, 1e-3);
+        int nDeep = 0;
+        for (int k = 0; k < 4 && nDeep == k; ++k) { const float c = LocalTexelFp(F, P, l, clamp(To + 3 * ivec2(k & 1, k >> 1), ivec2(0), ivec2(NT - 1))); if (c >= 0.0 && c < zThin) ++nDeep; }
+        if (nDeep == 4) return vec3(0.0);
         for (int k = 0; k < 16 && bAll; ++k) { z[k] = LocalTexelFp(F, P, l, clamp(To + ivec2(k & 3, k >> 2), ivec2(0), ivec2(NT - 1))); bAll = z[k] >= 0.0; }
         if (bAll) return SkinTent(z, U - floor(U), F.A, F.B, d0, Dist / d0, Clear) * SkinGraze(2.0 * d0 * F.TanHalf / float(NT), -dot(N, L)) * Out;
     }
