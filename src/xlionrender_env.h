@@ -9,10 +9,12 @@
 #include <cstring>
 
 #ifdef _WIN32
-namespace xlionrender::details_env      // (kernel32's two calls, declared here so the switches need not include windows.h)
+struct _SECURITY_ATTRIBUTES;
+namespace xlionrender::details_env      // (kernel32's calls for the note's shared block, declared here so the switches need not include windows.h)
 {
-    extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA( const char* pName, char* pBuffer, unsigned long Size );
-    extern "C" __declspec(dllimport) int           __stdcall SetEnvironmentVariableA( const char* pName, const char* pValue );
+    extern "C" __declspec(dllimport) void*         __stdcall CreateFileMappingA( void* hFile, _SECURITY_ATTRIBUTES* pAttributes, unsigned long Protect, unsigned long SizeHigh, unsigned long SizeLow, const char* pName );
+    extern "C" __declspec(dllimport) void*         __stdcall MapViewOfFile( void* hMapping, unsigned long Access, unsigned long OffsetHigh, unsigned long OffsetLow, unsigned __int64 Bytes );
+    extern "C" __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId();
 }
 #endif
 
@@ -20,27 +22,36 @@ namespace xlionrender
 {
     // A note for the person using the editor (a second Fog in a level: instance::setAir): kept here, shown by the editor as a toast once
     // (LevelEditor_AppFrame.h polls it through xlionrender::LatestNotice); a game has no editor and only the log line
-    // The note is kept in the process's environment (XLION_RENDER_NOTICE, "<count> <text>"), not in a static: the renderer's code is in more
-    // than one module of the editor's process (2026-12-31: the note written at one address, read at another), and the process's environment
-    // is one for all of them
+    // The note is kept in a small block of memory named after the process, which every copy maps - the engine's way for one value of the
+    // process (xLIONCore's test clock, xlioncore_editor.cpp): the renderer's code is in more than one module (xLION.exe compiles it for the
+    // previews, LIONRender.dll for the levels), and a static here was written at one address and read at another (2026-12-31)
+    struct notice_block { volatile std::uint32_t m_Seq; char m_Text[508]; };
+    inline notice_block* NoticeBlock() noexcept
+    {
+#ifdef _WIN32
+        static notice_block* s_p = []() -> notice_block*
+        {
+            char Name[64]; std::snprintf(Name, sizeof(Name), "Local\\xlion_render_notice_%lu", details_env::GetCurrentProcessId());
+            if( void* h = details_env::CreateFileMappingA(reinterpret_cast<void*>(~std::uintptr_t(0)), nullptr, 0x04 /*PAGE_READWRITE*/, 0, sizeof(notice_block), Name) )      // (zeroed; kept open for the process's life)
+                if( void* v = details_env::MapViewOfFile(h, 0x000F001F /*FILE_MAP_ALL_ACCESS*/, 0, 0, sizeof(notice_block)) ) return static_cast<notice_block*>(v);
+            return nullptr;
+        }();
+        if( s_p ) return s_p;
+#endif
+        static notice_block s_Local = {};      // (no shared block: this module's own)
+        return &s_Local;
+    }
     inline std::uint32_t ReadNotice( char* pText, std::size_t Size ) noexcept
     {
-        char Buf[600] = {};
-#ifdef _WIN32
-        if( details_env::GetEnvironmentVariableA("XLION_RENDER_NOTICE", Buf, sizeof(Buf)) == 0 ) return 0;
-#endif
-        char* pEnd = nullptr;
-        const auto Seq = std::uint32_t(std::strtoul(Buf, &pEnd, 10));
-        if( pText && Size ) std::snprintf(pText, Size, "%s", pEnd && *pEnd == ' ' ? pEnd + 1 : "");
-        return Seq;
+        auto& B = *NoticeBlock();
+        if( pText && Size ) std::snprintf(pText, Size, "%.*s", int(sizeof(B.m_Text)), B.m_Text);
+        return B.m_Seq;
     }
     inline void UserNotice( const char* pText ) noexcept
     {
-        char Buf[600];
-        std::snprintf(Buf, sizeof(Buf), "%u %s", ReadNotice(nullptr, 0) + 1, pText);
-#ifdef _WIN32
-        details_env::SetEnvironmentVariableA("XLION_RENDER_NOTICE", Buf);
-#endif
+        auto& B = *NoticeBlock();
+        std::snprintf(B.m_Text, sizeof(B.m_Text), "%s", pText);
+        B.m_Seq = B.m_Seq + 1;      // (after the text: the editor polls the count; one writer, the render thread)
     }
 
     // The feel switch's bits this frame (xlioncore::game::m_FeelOff, copied by the animation system at the start of its update; the poser reads it)
