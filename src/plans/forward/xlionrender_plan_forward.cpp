@@ -2732,6 +2732,65 @@ namespace xlionrender
     // the denoiser (temporal, spatial) into the records the scene pass's materials read (binding 14). Sets the lighting block's mode 3 and
     // the tail's parameters; anything missing: mode 2 (the inline sampled tail)
 
+    // The TAA reads what moves on its own (characters) by its vertices' motion, and only the full-size G-buffer (reflections' sharp receivers) has that:
+    // without sharp reflections in the picture, or without the screen tail at all, that pass is skipped, the TAA took the camera's motion for a walking
+    // body and a dark fringe trailed every walker (2026-12-30, the Walking Gym; xLION_Docs areas/lighting_shadows/records/2026-12-30_people_shadows_walking.md).
+    // Then the skinned draws alone into the same targets: their motion where they are, 0 elsewhere (the camera's); the TAA checks their depth against the
+    // picture's (m_bMotion 2), as nothing else is in this pass to hide them. XLION_TAA_MOVER_MOTION=0: off, for comparison
+    void instance::renderMoverMotion( xgpu::window& Window, const scene& Scene, render_view& View, bool bPlan ) noexcept
+    {
+        static const bool s_bMoverMotion = [] { const char* p = xlionrender::Env("XLION_TAA_MOVER_MOTION"); return !(p && p[0] == '0'); }();
+        static const int  s_EnvTAA = [] { const char* p = xlionrender::Env("XLION_TAA"); return p ? (p[0] != '0' ? 1 : 0) : -1; }();
+        View.m_bMoverMotionOnly = false;
+        if( !s_bMoverMotion || !(s_EnvTAA >= 0 ? s_EnvTAA == 1 : Scene.m_Post.m_bTAA) || xlionrender::Env("XLION_REFL_PT") != nullptr || Scene.m_GI.m_bPathTraced ) return;
+        if( std::ranges::none_of(m_Visible, [](const auto& Vis) { return Vis.m_pMesh->m_bCluster && Vis.m_pMesh->m_Geom.m_Kind == geom_kind::SKIN; }) ) return;
+        if( createSharpTargets(View) != nullptr ) return;
+        {
+            auto Cmd = Window.StartRenderPass(View.m_SharpGPass);
+            const void* pBound = nullptr; const cluster_geom* pBoundGeom = nullptr;
+            for( const auto& Vis : m_Visible )
+            {
+                const std::size_t iDraw = Vis.m_iDraw;
+                const auto&       D     = Scene.m_Draws[iDraw];
+                const auto*       pMesh = Vis.m_pMesh;
+                if( !pMesh->m_bCluster || pMesh->m_Geom.m_Kind != geom_kind::SKIN ) continue;
+                const std::uint32_t Slot = m_DrawSlot[iDraw];
+                if( Slot == instance_slots::none_v || (bPlan && m_bBoxesOnly) ) continue;
+                const auto& G = pMesh->m_Geom;
+                const std::uint32_t SkipBase = bPlan ? m_ClusterBase[iDraw] : ~0u;
+                for( const auto& Sub : G.m_Submeshes )
+                {
+                    auto* pMat = Sub.m_iMaterial < D.m_Materials.size() ? findMaterial(D.m_Materials[Sub.m_iMaterial]) : nullptr;
+                    if( pMat && pMat->m_State.isBlended() ) continue;
+                    auto* pInstance = pMat ? getGBufferInstance(*pMat, G.m_Kind) : nullptr;
+                    if( pInstance == nullptr ) continue;
+                    if( pInstance->m_Private.get() != pBound || &G != pBoundGeom )
+                    {
+                        std::array<xgpu::buffer*, 12> Buffers{ G.m_pClusterData, G.m_pBones, &m_InstanceBuffer, &m_LightRing, &m_CellRing, &m_GIDummy, &m_GILightRing, &m_GIMomentRing, G.m_pBoneMap ? G.m_pBoneMap : &m_GIDummy, &m_MaterialParams, &m_EntityParams, TailBuffer() };
+                        Cmd.setPipelineInstance(*pInstance, std::span{ Buffers });
+                        Cmd.setDynamicUBO(m_LightUBO, 1);
+                        Cmd.setDynamicUBO(m_StaticGeomUBO, 0);
+                        BindClusterStreams(Cmd, G);
+                        pBound = pInstance->m_Private.get(); pBoundGeom = &G;
+                    }
+                    if( pMat && pMat->m_bTable ) Cmd.setTextureTable(pMat->m_Table);
+                    const std::uint32_t MaterialBase = pMat ? pMat->m_ParamBase : 0u;
+                    for( std::uint32_t c = Sub.m_iCluster; c < Sub.m_iCluster + Sub.m_nClusters; ++c )
+                    {
+                        if( SkipBase != ~0u && m_ClusterSkip[SkipBase + c] ) continue;
+                        const auto& C = G.m_Clusters[c];
+                        Cmd.setPushConstants(details::push_skin_geom{ c, G.m_MaxInfluences, Slot, 0u, MaterialBase, G.m_PrevBones });
+                        Cmd.Draw(static_cast<int>(C.m_nIndices), static_cast<int>(C.m_iIndex), static_cast<int>(C.m_iVertex));
+                    }
+                }
+            }
+        }
+        View.m_SharpMotionFrame = View.m_TAAFrame; View.m_bMoverMotionOnly = true;
+        auto& G = View.m_Graph;
+        const int S = G.Begin("movers' motion", "Render target: sharp motion", false);
+        for( const char* p : { "Render target: sharp colour", "Render target: sharp depth", "Render target: sharp motion" } ) G.Write(S, G.Resource(p, rg::lifetime::FRAME), rg::usage::COLOR_ATTACHMENT, rg::policy::CLEAR);
+    }
+
     void instance::renderTail( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, details::ubo_lighting& Light, bool bPlan ) noexcept
     {
         if( createTailTargets(View) ) { Light.m_LocalCount.m_Y = float(int(light_mode::CELLS)); return; }      // (no targets: the split lists exactly)
@@ -2847,7 +2906,7 @@ namespace xlionrender
         // the half-size G-buffer: taken from the full-size one when that one is drawn (one scene draw, not two: 11,270 draws a frame on Bistro
         // Game, 2026-11-08); XLION_TAIL_DRAW=1 draws it again (comparison)
         static const bool s_bTailDraw = xlionrender::Env("XLION_TAIL_DRAW") != nullptr;
-        if( bSharp ) View.m_SharpMotionFrame = View.m_TAAFrame;      // (C22: this frame's full-size motion - the TAA reads it for what moves on its own)
+        if( bSharp ) View.m_SharpMotionFrame = View.m_TAAFrame, View.m_bMoverMotionOnly = false;      // (C22: this frame's full-size motion - the TAA reads it for what moves on its own)
         if( bSharp && !s_bTailDraw && View.m_TailFromSharp.m_Private )
         {
             DrawGBuffer(View.m_SharpGPass);
@@ -2871,6 +2930,7 @@ namespace xlionrender
             DrawGBuffer(View.m_TailGPass);
             if( bSharp ) DrawGBuffer(View.m_SharpGPass);
         }
+        if( !bSharp ) renderMoverMotion(Window, Scene, View, bPlan);      // (the TAA's motion of the characters, when this pass did not draw it)
         Window.WriteTimestamp(m_TailTimes, 1);
         if( bLights )
         {
@@ -4300,7 +4360,7 @@ namespace xlionrender
             // The screen tail (light_mode::SCREEN): the thin G-buffer, the tail pass and the denoiser, before the scene pass reads them
             if( bMain && pLight && (m_LightModeUsed == light_mode::SCREEN || Scene.m_ReflectionMaxRoughness > 0 || m_ReflTraceBench > 0 || ReflectionScreen(Scene)) ) { XPROFILE_SCOPE("Scene: tail and reflections"); renderTail(Window, Scene, View, W2C, Eye, *pLight, bPlan); }
      // (reflections: its G-buffer)
-            else if( bMain ) m_TailReport.m_bOn = false;
+            else if( bMain ) { m_TailReport.m_bOn = false; if( pLight ) renderMoverMotion(Window, Scene, View, bPlan); }      // (no tail: the characters' motion for the TAA still)
             if( pPre ) Window.WriteTimestamp(*pPre, 4);
 
             // The GI gather (bScreen), between the G-buffer prepass and the scene pass: at half size, the classification (each pixel's GI
@@ -6325,7 +6385,7 @@ namespace xlionrender
                         const bool bMotion = s_bVertexMotion && View.m_SharpMotionFrame == View.m_TAAFrame && View.m_SharpGMotion.m_Private && View.m_SharpWidth == View.m_Width;
                         struct { xmath::fmat4 m_Reproject; int m_W, m_H; float m_Blend, m_bHistory; float m_JitterU, m_JitterV, m_GammaSlow, m_GammaFast, m_PrevJitterU, m_PrevJitterV, m_bMotion; std::int32_t m_Debug; float m_MovingShare, m_Sharpen, m_bPrevVel; } Push
                         { View.m_TAAPrevW2C * xmath::fmat4::fromTranslation(Eye - View.m_TAAPrevEye) * W2C.Inverse(), View.m_Width, View.m_Height, 0.0f, View.m_bTAAHistory ? 1.0f : 0.0f
-                        , J(kT, 2, View.m_Width), J(kT, 3, View.m_Height), s_Gamma[0], s_Gamma[1], J(kP, 2, View.m_Width), J(kP, 3, View.m_Height), bMotion ? 1.0f : 0.0f, s_TAADebug, 0.0f, 0.0f, 0.0f };
+                        , J(kT, 2, View.m_Width), J(kT, 3, View.m_Height), s_Gamma[0], s_Gamma[1], J(kP, 2, View.m_Width), J(kP, 3, View.m_Height), bMotion ? (View.m_bMoverMotionOnly ? 2.0f : 1.0f) : 0.0f, s_TAADebug, 0.0f, 0.0f, 0.0f };      // (2: the movers alone drew it: their depth checked)
                         static_assert(offsetof(decltype(Push), m_Blend) == 18 * 4 && sizeof(Push) == 128);      // (fmat4 is 16-aligned: the struct rounds up)     // (the plan's TAA slot: word 18)
                         post::FillSlots(P, Snap, 0.0f, View.m_Exposure, &Push);
                         static const float s_Blend = [] { const char* p = xlionrender::Env("XLION_TAA_BLEND"); return p ? float(std::atof(p)) : -1.0f; }();      // (measurement: the scene's m_TAABlend replaced)
@@ -6346,8 +6406,8 @@ namespace xlionrender
                         const int VCur = View.m_TAAFrame & 1;
                         Push.m_bPrevVel = View.m_TAAVelFrames >= 2 && View.m_bTAAHistory ? 1.0f : 0.0f;
                         const xgpu::texture* I2[] = { I[0], View.m_TAADebug.m_Private ? &View.m_TAADebug : I[0], &View.m_TAAVel[VCur] };
-                        const xgpu::texture* T4[] = { T[0], T[1], T[2], bMotion ? &View.m_SharpGMotion : T[1], &View.m_TAAVel[1 - VCur] };      // (no motion this frame: a stand-in, not read)
-                        Window.Dispatch(m_TAACompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(T4, 5), I2, &Push, sizeof(Push), P.m_GroupsX, P.m_GroupsY);
+                        const xgpu::texture* T4[] = { T[0], T[1], T[2], bMotion ? &View.m_SharpGMotion : T[1], &View.m_TAAVel[1 - VCur], bMotion && View.m_bMoverMotionOnly ? &View.m_SharpGDepth : T[1] };      // (no motion this frame: stand-ins, not read)
+                        Window.Dispatch(m_TAACompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(T4, 6), I2, &Push, sizeof(Push), P.m_GroupsX, P.m_GroupsY);
                         ++View.m_TAAVelFrames;
                         return;
                     }

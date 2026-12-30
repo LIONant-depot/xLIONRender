@@ -8,6 +8,7 @@ layout(set = 1, binding = 1) uniform sampler2D Depth;
 layout(set = 1, binding = 2) uniform sampler2D History;
 layout(set = 1, binding = 4) uniform sampler2D PrevVel;     // (last frame's motion a pixel, px: velocity disocclusion)
 layout(set = 1, binding = 3) uniform sampler2D Motion;      // (the full-size G-buffer's: last frame's NDC xy, clip w, w > 0.5 where a vertex gave its last position)
+layout(set = 1, binding = 5) uniform sampler2D MoverDepth;  // (m_bMotion 2: the movers' own depth, drawn alone - where it is the picture's, they are seen)
 layout(set = 2, binding = 0, rgba16f) writeonly uniform image2D Dst;
 layout(set = 2, binding = 2, rgba16f) writeonly uniform image2D Vel;      // (this frame's motion a pixel, px, the jitter taken off)
 layout(set = 2, binding = 1, rgba16f) writeonly uniform image2D Dbg;      // (XLION_TAA_DEBUG: the diagnostic, beside the output - Dst stays the history)
@@ -84,7 +85,11 @@ void main()
             // centre, ~0.7 px at a 3778-wide screen's sides)
             const vec2 Ulp = exp2(floor(log2(max(abs(M.xy), vec2(6.2e-5)))) - 10.0);
             const vec2 Guard = 0.75 * Ulp * 0.5 * Sz + 0.02;
-            if (M.w > 0.5 && any(greaterThan(abs((Vtx - puv) * Sz), Guard))) puv = Vtx;
+            // (m_bMotion 2: the movers were drawn alone, nothing hid them - a body behind a wall wrote its motion there too: taken only where their depth is
+            // the picture's here, within 1 %)
+            const float Dm = Push.m_bMotion > 1.5 ? texelFetch(MoverDepth, qc, 0).r : Dc;
+            const bool bSeen = abs(Dm - Dc) <= 0.01 * max(Dm, Dc) + 1e-7;
+            if (M.w > 0.5 && bSeen && any(greaterThan(abs((Vtx - puv) * Sz), Guard))) puv = Vtx;
         }
         if (Prev.w > 0.0 && all(greaterThanEqual(puv, vec2(0.0))) && all(lessThanEqual(puv, vec2(1.0))))
         {
