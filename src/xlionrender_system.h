@@ -363,8 +363,7 @@ namespace xlionrender
             const float Own = WeighsOf(Mount), Mm = Own > 0 ? Own : xanimation::GuessMass(L.m_Height, int(S.m_Warp.m_Legs.size())), Rm = WeighsOf(Rider), Mr = Rm > 0 ? Rm : xanimation::GuessMass(High, 2);
             xmath::fvec3 A(0, -9.81f, 0); if (R.m_Phase != ride_now::SITS) { const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float h = 0.5f * std::atan2(F.m_X, F.m_Z); A = xmath::fquat(0, std::sin(h), 0, std::cos(h)) * R.m_Path.Load(R.m_Phase == ride_now::UP ? R.m_Clock.m_T : R.m_Path.m_TEnd - R.m_T); }
             const float Tr = std::max(Mr, TotalKg(Rider, Mr));      // (the rider with all it carries and all who ride it)
-            if (WeightAll()) { if (!L.m_bHeld) L.m_G.Begin(); L.m_G.AddCarry(At, A * Tr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm); }
-            else L.m_G.Carry(At, A * Mr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm);
+            if (!L.m_bHeld) L.m_G.Begin(); L.m_G.AddCarry(At, A * Tr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm);
             L.m_bHeld = true;
         }
         // WHAT A BODY WEIGHS WITH ALL IT CARRIES (R277): its own mass and everything joined to it in this picture - what its hands, mouth or
@@ -394,6 +393,27 @@ namespace xlionrender
                 if (std::fabs(T - Own) < 1e-4f) m_Weighed.erase(E);
             }
         }
+        // Carried weight on the move (R277, step 2): what it carries slows its start, its stop and its turn by Own/Total, and its top speed softly by the load
+        struct load_move { xmath::fvec3 m_V{ 0, 0, 0 }; float m_Top = 1, m_Over = 0, m_K = 1; bool m_bWent = false; }; float m_LeadTop = 1, m_LeadK = 1;      // (m_Lead*: the one LeadTravel leads now)
+        static float CarriesOf(const animation& A, const xanimation::skeleton_data& Sd) noexcept { return A.m_Carries > 0 ? A.m_Carries : Sd.m_Warp.m_Legs.size() > 2 ? 0.6f : 1.2f; }
+        std::unordered_map<std::uint64_t, load_move> m_LoadMove;
+        void LoadMove(std::uint64_t E, animation& A, const xlioncore::transform& T, float Dt, const xanim_package::anim_package* pPkg, int nLegs) noexcept
+        {
+            const float Own = WeighsOf(E); if (Own <= 0 || Dt <= 0) { m_LoadMove.erase(E); return; }
+            const float Tot = TotalKg(E), L = (Tot - Own) / Own; auto It = m_LoadMove.find(E);
+            const auto Want = T.m_Rotation * A.m_Move;              // (the move asked, the world)
+            if (L < 0.005f && (It == m_LoadMove.end() || (It->second.m_V - Want).Length() < 0.02f)) { if (It != m_LoadMove.end()) m_LoadMove.erase(It); return; }
+            const float Most = A.m_Carries > 0 ? A.m_Carries : nLegs > 2 ? 0.6f : 1.2f, q = std::min(L / Most, 1.2f), Top = std::max(0.35f, 1 - 0.5f * q * q);
+            float Acc = 5.0f; if (pPkg) if (const auto Mi = m_Match.find(pPkg); Mi != m_Match.end() && Mi->second.m_Limits.m_Accel > 0) Acc = Mi->second.m_Limits.m_Accel;
+            Acc *= T.m_Scale.m_X * Own / Tot;
+            if (It == m_LoadMove.end()) It = m_LoadMove.emplace(E, load_move{ Want, Top }).first;      // (it comes with the speed it had)
+            auto& S = It->second; S.m_Top = Top; S.m_K = Own / Tot; const auto Goal = Want * Top; auto Dv = Goal - S.m_V; Dv.m_Y = 0;
+            const float n = Dv.Length(), Most1 = Acc * Dt; if (n > Most1) Dv = Dv * (Most1 / n);
+            S.m_V = S.m_V + Dv; A.m_Move = T.m_Rotation.ConjugateCopy() * S.m_V;
+            S.m_Over = L > 1.25f * Most ? S.m_Over + Dt : 0.0f; if (S.m_Over <= 0) S.m_bWent = false;      // (once down for it, not again until it bears less)      // (more than it can bear, for a while: it goes down, as a struck one does)
+            if (S.m_Over > 0.6f && !S.m_bWent && A.m_bCanFall && !A.m_bDown && !A.m_bTrav && !A.m_bPair)
+            { A.m_bDown = true; A.m_FallV = S.m_V; S.m_bWent = true; std::printf("[AnimWeight] entity 0x%llX: %.0f kg is too much for it (%.2f of its own, it bears %.2f): down\n", (unsigned long long)E, Tot, L, 1.25f * Most); std::fflush(stdout); }
+        }
         std::unordered_map<std::uint64_t, float> m_Weighed, m_TotalMemo, m_SocketKg; std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> m_RidersOf; bool m_bWeightFrame = false;
         // (once a picture: what hangs on whose sockets, and who sits on whom - asked for each of 137 riders it took the frame from 13 to 45 ms)
         void WeightFrame(void) noexcept
@@ -403,7 +423,6 @@ namespace xlionrender
             Foreach(Search(Q), [&](const socket& S, const xecs::component::parent& Par) noexcept { if (S.m_iBone >= 0 && S.m_Weight > 0) m_SocketKg[Par.m_Value.m_Value] += S.m_Weight; });
             for (const auto& [Who, Ri] : m_Rides) if (Ri.m_Phase == ride_now::SITS) if (const auto Si = m_Seats.find(Ri.m_Seat); Si != m_Seats.end()) m_RidersOf[Si->second.m_Mount].push_back(Who);
         }
-        static bool WeightAll(void) noexcept { static const bool b = !(xlionrender::Env("XLION_ANIM_WEIGHT") && xlionrender::Env("XLION_ANIM_WEIGHT")[0] == '0'); return b; }
         // Once a frame, before anybody is posed
         void StepLoads(float Dt) noexcept
         {
@@ -1712,7 +1731,12 @@ namespace xlionrender
                 }
                 if (bOn && H.m_Kind == handle_kind::TAKE)
                 {   // (the hand is round it: it goes along from here - CarryThings, after this frame's pose)
-                    Touch(true); Say("takes it", X.m_Way); carry_now C; C.m_Of = U.m_Of; C.m_Thing = H.m_Thing; C.m_Hand = U.m_Hand; C.m_Yaw = Yaw; xlioncore::physics::carried_body I; C.m_bBody = xlioncore::physics::CarryBody(getGameMgr(), xecs::component::entity{ H.m_Thing }, true, {}, xmath::fquat::fromIdentity(), {}, {}, &I);
+                    Touch(true); carry_now C; C.m_Of = U.m_Of; C.m_Thing = H.m_Thing; C.m_Hand = U.m_Hand; C.m_Yaw = Yaw; xlioncore::physics::carried_body I; C.m_bBody = xlioncore::physics::CarryBody(getGameMgr(), xecs::component::entity{ H.m_Thing }, true, {}, xmath::fquat::fromIdentity(), {}, {}, &I);
+                    if (C.m_bBody) if (const float Own = WeighsOf(Ent.m_Value); Own > 0 && (TotalKg(Ent.m_Value) + I.m_Kg - Own) / Own > CarriesOf(A, *pBody))
+                    {   // (too heavy for it: the hand was round it, it does not come up)
+                        (void)xlioncore::physics::CarryBody(getGameMgr(), xecs::component::entity{ H.m_Thing }, false); Stop("too heavy to lift", I.m_Kg); return;
+                    }
+                    Say("takes it", X.m_Way);
                     if (C.m_bBody) { C.m_Below = I.m_Below; C.m_Half = I.m_Half; C.m_Kg = I.m_Kg; } else { const auto P = DrawnOf(H.m_Thing).m_Position; if (const auto G = xlioncore::physics::CastRayClosest(getGameMgr(), P, xmath::fvec3(0, -0.6f, 0), true); G.m_bHit) C.m_Below = P.m_Y - G.m_Point.m_Y; }
                     Carried[Ent.m_Value] = C; if (U.m_bLook) A.m_LookAtWeight = 0; U = {}; return;
                 }
@@ -2166,7 +2190,7 @@ namespace xlionrender
             if (!A.m_bLeading || (!bShoved && (V - A.m_LeadVel).Length() > 0.8f)) { A.m_LeadVel = V; A.m_LeadDebt = 0; A.m_LeadIdle = 0; A.m_LeadStop = -1; }     // (taken over from the controller, or held back by the world)
             A.m_bLeading = true;
             const float Sc = std::max(1e-6f, pT->m_Scale.m_X);
-            const auto  Ask = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) * std::max(0.0f, pLoco->m_ActionSpeed);
+            const auto  Ask = xmath::fvec3(pLoco->m_Move.m_X, 0, pLoco->m_Move.m_Z) * (std::max(0.0f, pLoco->m_ActionSpeed) * m_LeadTop);      // (what it carries: R277)
             const float Sa = Ask.Length(), Sv = A.m_LeadVel.Length();
             const auto& C = pPkg->getClips()[std::size_t(A.m_Clip)];
             const float Sclip = xanimation::ClipVelocityAt(*pPkg, A.m_Clip, A.m_Time).Length() * Sc * A.m_Speed;
@@ -2205,8 +2229,8 @@ namespace xlionrender
             if (Sa > 0.05f) A.m_LeadStop = -1;
             else
             {
-                if (A.m_LeadStop < 0) A.m_LeadStop = Sv * Sv / (1.4f * A.m_LeadAccel * Sc) + 0.1f * Sc;
-                const float Vm = std::sqrt(std::max(0.0f, 1.4f * A.m_LeadAccel * Sc * A.m_LeadStop));
+                if (A.m_LeadStop < 0) A.m_LeadStop = Sv * Sv / (1.4f * A.m_LeadAccel * m_LeadK * Sc) + 0.1f * Sc;
+                const float Vm = std::sqrt(std::max(0.0f, 1.4f * A.m_LeadAccel * m_LeadK * Sc * A.m_LeadStop));
                 if (const float Wl = Want.Length(); Wl > Vm) Want = Want * (Vm / Wl);
                 A.m_LeadStop = std::max(0.0f, A.m_LeadStop - Sv * Dt);
             }
@@ -2236,7 +2260,7 @@ namespace xlionrender
                 A.m_LeadVel = xmath::fvec3(L.m_X * c + L.m_Z * s, 0, L.m_Z * c - L.m_X * s);
             }
             auto dV = Want - A.m_LeadVel; dV.m_Y = 0;
-            const float Mx = (A.m_bShoveStep ? 2.5f : A.m_LeadAccel) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
+            const float Mx = (A.m_bShoveStep ? 2.5f : A.m_LeadAccel * m_LeadK) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
             A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
             // (held there: asked for a step's worth more than it goes, so it is off again when the wall ends. Asked for all of it, it went from nothing to 0.8 m/s and back five times a second)
             if (HeldT >= 0.1f) { const xmath::fvec3 n(std::sin(HeldYaw), 0, std::cos(HeldYaw)); const float In = V.Dot(n); const bool bStood = pTr && pTr->m_WallStand.Stands();
@@ -2777,7 +2801,7 @@ namespace xlionrender
                     if (const float L = Ahead.Length(); L > 6.0f) Ahead = Ahead * (6.0f / L);
                     A.m_MoveAhead = Ahead;
                 }
-                { const auto It = m_Poser.m_Tracks.find(Ent.m_Value); auto* pTr = It != m_Poser.m_Tracks.end() ? &It->second : nullptr; LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime, Long, pTr ? &pTr->m_HeldT : nullptr, pTr ? &pTr->m_HeldYaw : nullptr, pTr, W, pParent->m_Value.m_Value); }
+                { const auto It = m_Poser.m_Tracks.find(Ent.m_Value); auto* pTr = It != m_Poser.m_Tracks.end() ? &It->second : nullptr; if (const auto Lm = m_LoadMove.find(Ent.m_Value); Lm != m_LoadMove.end()) { m_LeadTop = Lm->second.m_Top; m_LeadK = Lm->second.m_K; } else m_LeadTop = m_LeadK = 1; LeadTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime, Long, pTr ? &pTr->m_HeldT : nullptr, pTr ? &pTr->m_HeldYaw : nullptr, pTr, W, pParent->m_Value.m_Value); }
                 ActionTravel(A, V, pLoco, pPkg, pT, pGame->m_Time.m_DeltaTime);
                 if (A.m_bDown && pLoco)      // (the capsule goes where the body goes)
                 { auto To = (A.m_DownAt - W) * 10.0f; To.m_Y = 0; if (const float L = To.Length(); L > 8) To = To * (8 / L); if (A.m_DownAt.LengthSq() == 0) To = V; pLoco->m_Drive = To; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = 30; }
@@ -2978,6 +3002,7 @@ namespace xlionrender
             if (m_Hangs.contains(Ent.m_Value) || m_Rides.contains(Ent.m_Value)) A.m_Move = A.m_MoveAhead = A.m_FacePlan.m_Intent = xmath::fvec3(0, 0, 0);      // (it leaps to a branch from a stand and hangs there: where that takes its body is no walk. A monkey sat down in the air)
             if (A.m_bMoveInWorld && pT) A.m_Move = pT->m_Rotation.ConjugateCopy() * A.m_Move;
             struct restore_move { animation& A; xmath::fvec3 M; ~restore_move() { A.m_Move = M; } } RestoreMove{ A, MoveAsked };
+            if (pT && pGame) LoadMove(Ent.m_Value, A, *pT, pGame->m_Time.m_DeltaTime, pPkg, pBody ? int(pBody->m_Warp.m_Legs.size()) : 2);
             if (A.m_bStartStand && pGame)
             {   // (XLION_LEAD_STARTSTAND, Fable 2026-11-23, R114: a clip tracker activated standing - the move asked builds from rest at the clips'
                 // measured acceleration (MeasureVehicleLimits) for this frame's whole work: matching's wish, the warp, the slide. Matching picks the start)
