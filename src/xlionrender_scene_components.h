@@ -911,6 +911,42 @@ namespace xlionrender
         )
     };
 
+    // The lamps a model carries (a lantern's flame), on the model's own entity: each a point light at its place in the model's
+    // own space, drawn as a LightPoint would be. One component of the entity, so the lamps move, copy, delete, undo, save and
+    // open with it and none stands alone in a level. Filled by the level editor's LightsFromParts from the model's parts file.
+    struct model_light
+    {
+        std::string     m_Name;
+        xmath::fvec3    m_Position      { 0, 0, 0 };        // in the entity's own space
+        xmath::fvec3    m_Color         = xmath::fvec3::fromOne();
+        float           m_Intensity     = 4.0f;
+        float           m_Radius        = 5.0f;
+        bool            m_bCastShadows  = false;            // off: a small light without shadows is cheap
+
+        XPROPERTY_DEF
+        ( "ModelLight", model_light
+        , obj_member<"Name",        &model_light::m_Name>
+        , obj_member<"Position",    &model_light::m_Position, member_help<"Where the lamp is, in the model's own space">>
+        , obj_member<"Color",       &model_light::m_Color>
+        , obj_member<"Intensity",   &model_light::m_Intensity>
+        , obj_member<"Radius",      &model_light::m_Radius, member_help<"No light at and beyond this distance">>
+        , obj_member<"CastShadows", &model_light::m_bCastShadows>
+        )
+    };
+    XPROPERTY_REG(model_light)
+
+    struct model_lights
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "ModelLights" };
+
+        std::vector<model_light>    m_Lights;
+
+        XPROPERTY_DEF
+        ( "ModelLights", model_lights
+        , obj_member<"Lights", &model_lights::m_Lights, member_ui_open<true>, member_help<"The lamps the model carries, from its parts file (LightsFromParts makes this list again after the file changed)">>
+        )
+    };
+
     // A reflection probe at the entity's position (scene::reflection_probe): the renderer captures the scene around it - static and
     // moving objects alike - and surfaces in its box reflect it, box-projected, by roughness (the rough reflections; the traced ones
     // serve the sharp: Environment's ReflectionMaxRoughness). Captured nearest to the camera first, a few faces a frame, again when
@@ -1071,6 +1107,7 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(light_sun,   "Rendering", 53)
     XSCRIPT_REGISTER_COMPONENT(light_point, "Rendering", 54)
     XSCRIPT_REGISTER_COMPONENT(light_spot,  "Rendering", 55)
+    XSCRIPT_REGISTER_COMPONENT(model_lights, "Rendering", 66)
     XSCRIPT_REGISTER_COMPONENT(environment, "Rendering", 56)
     XSCRIPT_REGISTER_COMPONENT(skinned_mesh, "Rendering", 58)
     XSCRIPT_REGISTER_COMPONENT(animation,   "Rendering", 59)

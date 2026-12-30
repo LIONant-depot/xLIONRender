@@ -5620,6 +5620,7 @@ namespace xlionrender
             Each.template operator()<fog>       ([&](std::uint64_t, const fog& C,        const xmath::fmat4& L2W) { R.AddFog(C, L2W * xmath::fvec3(0, 0, 0)); });
             Each.template operator()<fog_volume>([&](std::uint64_t, const fog_volume& C, const xmath::fmat4& L2W) { R.AddFogVolume(C, L2W * xmath::fvec3(0, 0, 0)); });
             Each.template operator()<smoke>     ([&](std::uint64_t, const smoke& C,      const xmath::fmat4& L2W) { R.AddSmoke(C, L2W * xmath::fvec3(0, 0, 0)); });
+            Each.template operator()<model_lights>([&](std::uint64_t Id, const model_lights& C, const xmath::fmat4& L2W) { std::uint64_t i = 0; for (const auto& M : C.m_Lights) R.AddPoint({ .m_Color = M.m_Color, .m_Intensity = M.m_Intensity, .m_Radius = M.m_Radius, .m_bCastShadows = M.m_bCastShadows, .m_bGI = false }, L2W * M.m_Position, Id + 0x9E3779B97F4A7C15ull * ++i); });     // (the lamps a model carries: each as a LightPoint)
             Each.template operator()<reflection_probe_component>([&](std::uint64_t, const reflection_probe_component& C, const xmath::fmat4& L2W) { R.AddProbe(C, L2W); });
             R.Render(Window, Camera, W, H, pOverlay, pUser);
         }
