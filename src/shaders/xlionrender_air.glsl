@@ -206,7 +206,6 @@ vec3 AirGridRead(in const vec3 W)
 // projection (g_AirW2C), its slice from the distance along its ray. Within a slice the field is constant, across x and y read bilinearly
 bool g_AirFroxel = false;      // (the walk's stretch: the fog from the local field, the ball by formula)
 mat4 g_AirW2C;
-float AirHalton(in int i, in const int b) { float f = 1.0, r = 0.0; while (i > 0) { f /= float(b); r += f * float(i % b); i /= b; } return r; }
 float AirSliceT(in const int k) { return k <= 0 ? 0.0 : 0.1 * pow(UBOLight.Air[7].y / 0.1, float(k) / UBOLight.Air[9].z); }
 int AirSliceOf(in const float d) { return clamp(int(floor(UBOLight.Air[9].z * log(max(d, 0.1) / 0.1) / log(UBOLight.Air[7].y / 0.1))), 0, int(UBOLight.Air[9].z) - 1); }
 vec2 AirFroxelXY(in const vec3 P) { const vec4 c = g_AirW2C * vec4(P, 1.0); return (c.xy / c.w * 0.5 + 0.5) * UBOLight.Air[9].xy; }

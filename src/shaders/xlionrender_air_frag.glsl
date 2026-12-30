@@ -19,8 +19,7 @@ VaryingFull In;
 layout(binding = 1) uniform sampler2D AirDepth;
 layout(binding = 2) uniform sampler2D AirLit;
 layout(binding = 4) uniform sampler2D AirFar;       // (step 2b: how far each column of the fog's grid is seen - xlionrender_air_far_comp.glsl)
-layout(push_constant) uniform air_push_t { mat4 C2W; vec4 Size; vec4 Prev[3]; } AirPush;      // (Prev: froxel mode's history, the last frame's world -> clip rows x, y, w)
-layout(binding = 5) uniform sampler2D AirPrev;      // (step 2b, XLION_AIR_FROXEL_HISTORY: the last frame's local field)      // this view's clip -> camera-centred world; width, height
+layout(push_constant) uniform air_push_t { mat4 C2W; vec4 Size; } AirPush;      // this view's clip -> camera-centred world; width, height
 
 layout(location = 0) out vec4 OutAir;
 
@@ -47,39 +46,14 @@ void main()
             AirFogMedium(normalize(Wq.xyz / Wq.w) * tq + UBOLight.CameraPos.xyz, kq, sq);
             kf += kq * 0.125; sf += sq * 0.125;
         }
-        // (history, Air[11].w: the light's point jittered within the cell, a new place a frame - 16 places, a Halton (2, 3) set in xy, a
-        // golden-ratio walk along the ray - so the blend with the last frames averages the cell instead of lighting its middle again)
-        vec2  oj = vec2(0.5); float tj = t;
-        if (UBOLight.Air[11].w > 0.5)
-        {
-            const int f = int(UBOLight.Air[7].x) & 15;
-            oj = vec2(AirHalton(f + 1, 2), AirHalton(f + 1, 3));
-            tj = mix(t0, t1, fract(0.5 + 0.61803399 * float(f)));
-        }
-        const vec4  W = AirPush.C2W * vec4((vec2(c) + oj) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
+        const vec4  W = AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
         const vec3  Dir = normalize(W.xyz / W.w);
         // (Air[10].y, the cost's split - XLION_AIR_FROXEL_COST: bit 0 the sun unshadowed, bit 1 the lamps unshadowed, bit 2 no light at all, bit 3 the sun's
         // shadow at the cell's own level only)
         const int Cost = int(UBOLight.Air[10].y);
         if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
         g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0;
-        if (kf <= 0.0) { OutAir = vec4(0.0); return; }
-        vec3 j = (sf * (1.0 / (4.0 * PI))) * AirLight(Dir * tj, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0)));
-        if (UBOLight.Air[10].z > 0.0)
-        {   // (the light a metre the last frame gave this place: its cell found by projecting the cell's middle with the last frame's camera; the
-            // light is stored, not the density - j / sigma_t, the light a unit of fog, is what carries over when the fog itself moved)
-            const vec3  Pm = normalize((AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0)).xyz) * t + UBOLight.Air[11].xyz;
-            const float cw = dot(AirPush.Prev[2], vec4(Pm, 1.0));
-            const vec2  q  = vec2(dot(AirPush.Prev[0], vec4(Pm, 1.0)), dot(AirPush.Prev[1], vec4(Pm, 1.0))) / cw * 0.5 + 0.5;
-            const int   kp = AirSliceOf(length(Pm));
-            if (cw > 0.0 && all(greaterThan(q, vec2(0.0))) && all(lessThan(q, vec2(1.0))) && abs(length(Pm) - 0.5 * (AirSliceT(kp) + AirSliceT(kp + 1))) < AirSliceT(kp + 1) - AirSliceT(kp))
-            {
-                const ivec2 pq = ivec2(q * vec2(G)) + ivec2((kp & 7) * G.x, (kp >> 3) * G.y);
-                const vec4  H  = texelFetch(AirPrev, pq, 0);
-                if (H.a > 0.0) j = mix(H.rgb / H.a * kf, j, UBOLight.Air[10].z);
-            }
-        }
-        OutAir = vec4(j, kf);
+        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
         return;
     }
     if (AirPush.Size.z > 0.5)

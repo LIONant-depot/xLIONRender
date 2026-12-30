@@ -706,7 +706,7 @@ namespace xlionrender
                 , xgpu::pipeline::uniform_binds{ .m_BindIndex = 4, .m_Usage = { .m_bFragment = true }, .m_Type = xgpu::pipeline::uniform_binds::type::SSBO_STATIC }   // light cells
                 };
                 const auto AirSamplers = LitSamplers();
-                xgpu::pipeline::setup Setup{ .m_VertexDescriptor = m_FullscreenVD, .m_Shaders = AirShaders, .m_PushConstantsSize = 128, .m_UniformBinds = AirBinds, .m_Samplers = AirSamplers };
+                xgpu::pipeline::setup Setup{ .m_VertexDescriptor = m_FullscreenVD, .m_Shaders = AirShaders, .m_PushConstantsSize = 80, .m_UniformBinds = AirBinds, .m_Samplers = AirSamplers };
                 Setup.m_Primitive.m_Cull = xgpu::pipeline::primitive::cull::NONE;
                 Setup.m_DepthStencil.m_bDepthTestEnable  = false;
                 Setup.m_DepthStencil.m_bDepthWriteEnable = false;
