@@ -496,10 +496,10 @@ namespace xlionrender
         {
             const std::uint32_t Zero = 0u;
             const auto          Mips = std::array{ xgpu::texture::setup::mip_size{ sizeof(Zero) } };
-            if( const char* pF = xlionrender::Env("XLION_AIR_FROXEL"); pF && xlionrender::Env("XLION_AIR") && xlionrender::Env("XLION_AIR")[0] != '0' )      // (step 2b: the fog's grid for glass - before anything binds LitBindings)
-            {
-                int GX = 0, GY = 0;
-                if( xlionrender::Scan(pF, "%d %d", &GX, &GY) == 2 && GX > 0 && GY > 0 )
+            {   // (step 2b: the fog's grid for glass - before anything binds LitBindings; always made, as a level may add a Fog at any time: 9.4 MB at 128 x 72)
+                int GX = 128, GY = 72;
+                if( const char* pF = xlionrender::Env("XLION_AIR_FROXEL") ) { GX = GY = 0; (void)xlionrender::Scan(pF, "%d %d", &GX, &GY); }
+                if( GX > 0 && GY > 0 )
                     if( auto Err = Device.Create(m_AirGlassGrid, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 16 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: the fog's grid for glass" }); Err ) return Err;
             }
             if( const char* pContact = xlionrender::Env("XLION_CONTACT"); pContact && std::atof(pContact) > 0.0 )      // (before anything binds LitBindings)

@@ -9,7 +9,7 @@
 //  - Every surface's light from the sun and the lamps is cut by the air between them (AirTowards): the smoke's shadow on the floor.
 // UBOLight.Air (instance::fillAir, XLION_AIR...; all world space):
 //   [0] x 1 on, y the fog's extinction at its floor (a metre), z its height (it falls by e every z), w its albedo
-//   [1] xyz the box's low corner, w the box's extinction (added)          [2] xyz the box's high corner, w the fog's floor (y)
+//   [1] x how many boxes (FogVolume, up to 4: [12 + 2i] xyz low corner, w its added extinction; [13 + 2i] xyz high corner)   [2] w the fog's floor (y)
 //   [3] xyz the ball's centre, w its radius                                [4] x its extinction, y its soft edge, z its albedo, w the core's radius
 //   [5] xyz the core's glow (light added a metre), w the most steps a stretch of fog takes
 //   [6] x steps through the ball, y the debug view (1: L and T in the picture), z 1 the steps jittered, w the grid's N for the ball's light (0: at every step)
@@ -29,7 +29,8 @@ void AirFogMedium(in const vec3 W, out float k, out float s)
     const float y = max(W.y - UBOLight.Air[2].w, 0.0);
     float f = UBOLight.Air[0].y * exp(-y / UBOLight.Air[0].z);
     k = f; s = f * UBOLight.Air[0].w;
-    if (all(greaterThan(W, UBOLight.Air[1].xyz)) && all(lessThan(W, UBOLight.Air[2].xyz))) { k += UBOLight.Air[1].w; s += UBOLight.Air[1].w * UBOLight.Air[0].w; }
+    for (int i = 0; i < int(UBOLight.Air[1].x); ++i)      // (the FogVolume boxes: Air[12 + 2i] low corner and its added extinction, Air[13 + 2i] high corner)
+        if (all(greaterThan(W, UBOLight.Air[12 + 2 * i].xyz)) && all(lessThan(W, UBOLight.Air[13 + 2 * i].xyz))) { k += UBOLight.Air[12 + 2 * i].w; s += UBOLight.Air[12 + 2 * i].w * UBOLight.Air[0].w; }
 }
 // The ball's extinction, scattering and glow (light added a metre) at world point W
 void AirBallMedium(in const vec3 W, out float k, out float s, out vec3 g)
@@ -60,12 +61,12 @@ float AirFogDepth(in const vec3 A, in const vec3 B)
     const float H = UBOLight.Air[0].z, ya = A.y - UBOLight.Air[2].w, yb = B.y - UBOLight.Air[2].w, dy = yb - ya;
     float Od = abs(dy) < 1e-4 * Len ? exp(-max(0.5 * (ya + yb), 0.0) / H) * Len : (AirFogPrimitive(yb, H) - AirFogPrimitive(ya, H)) / dy * Len;
     Od *= UBOLight.Air[0].y;
-    if (UBOLight.Air[1].w > 0.0)
+    const vec3 Inv = 1.0 / mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
+    for (int i = 0; i < int(UBOLight.Air[1].x); ++i)
     {
-        const vec3 Inv = 1.0 / mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
-        const vec3 a = (UBOLight.Air[1].xyz - A) * Inv, b = (UBOLight.Air[2].xyz - A) * Inv;
+        const vec3 a = (UBOLight.Air[12 + 2 * i].xyz - A) * Inv, b = (UBOLight.Air[13 + 2 * i].xyz - A) * Inv;
         const float t0 = max(max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z)), 0.0), t1 = min(min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z)), 1.0);
-        Od += UBOLight.Air[1].w * max(t1 - t0, 0.0) * Len;
+        Od += UBOLight.Air[12 + 2 * i].w * max(t1 - t0, 0.0) * Len;
     }
     return Od;
 }

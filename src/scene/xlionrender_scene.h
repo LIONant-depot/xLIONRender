@@ -255,9 +255,27 @@ namespace xlionrender
         float   m_ExposureMax   = 30.0f;
     };
 
+    // The air (the Fog, FogVolume and Smoke components; instance::fillAir): world space. On when any of them is in the level
+    struct air_settings
+    {
+        constexpr static int max_boxes_v = 4;
+        bool            m_bOn           = false;
+        float           m_FogDensity    = 0, m_FogHeight = 2.5f, m_FogWhite = 0.9f, m_FogFloor = 0, m_Far = 100;
+        bool            m_bSurfaces     = true;
+        int             m_nBoxes        = 0;
+        xmath::fvec3    m_BoxLo[max_boxes_v]{}, m_BoxHi[max_boxes_v]{};
+        float           m_BoxDensity[max_boxes_v]{};
+        bool            m_bBall         = false;
+        xmath::fvec3    m_BallAt        { 0, 0, 0 };
+        float           m_BallRadius = 0, m_BallDensity = 0, m_BallEdge = 0.15f, m_BallWhite = 0.8f, m_GlowRadius = 0;
+        xmath::fvec3    m_Glow          { 0, 0, 0 };        // light added a metre in the core
+        int             m_nFogs = 0, m_nBoxesSeen = 0, m_nBalls = 0;      // (how many components were met: a second Fog or Smoke, a fifth box, is reported)
+    };
+
     struct scene
     {
         std::vector<draw>           m_Draws;
+        air_settings                m_Air;
         sun_light                   m_Sun;
         std::vector<local_light>    m_LocalLights;
         xmath::fvec3                m_Ambient   { 0, 0, 0 };

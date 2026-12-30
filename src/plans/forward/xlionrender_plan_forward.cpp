@@ -3556,49 +3556,61 @@ namespace xlionrender
         }
     }
 
-    // The air (xLION_Docs areas/render_pipeline/plans/volumetrics_proposal_2026-12-30.md, step 1: the prototype; shaders/xlionrender_air.glsl).
-    // XLION_AIR=1 turns it on, with the scene of xLION_Docs tools/air_truth.py (SCENE) unless told otherwise, moved by XLION_AIR_AT "x y z":
-    //   XLION_AIR_FOG "k height albedo" (the floor: AT's y), XLION_AIR_BOX "x0 y0 z0 x1 y1 z1 k", XLION_AIR_BALL "x y z radius k edge albedo core r g b" (k 0: no ball),
-    //   XLION_AIR_STEPS "most in fog, in the ball, the longest in fog (m)", XLION_AIR_VIEW 1 (L and T in the picture), XLION_AIR_JITTER 0, XLION_AIR_FAR (m),
-    //   XLION_AIR_SURFACES 0 (surfaces' light not cut by the air), XLION_AIR_GRID N (step 2: the ball's light from an N^3 grid, 8 <= N <= 128, a multiple of 8; 0: at every step)
-    //   XLION_AIR_FROXEL "GX GY [read]" (step 2b part A: the fog from a grid of GX x GY x 64 cells along the camera's rays, lit once a frame, no history;
-    //   read bit 0 the fast filtered read, bit 1 a test: the ball's chord walked even when empty. The ball's own grid is off with it)
+    // The air (xLION_Docs areas/render_pipeline/plans/volumetrics_proposal_2026-12-30.md; shaders/xlionrender_air.glsl): the level's Fog,
+    // FogVolume and Smoke components (air_settings, xlionrender_scene_components.h), taken each frame by setAir. Measurement only
+    // (environment): XLION_AIR_STEPS "most in fog, in the ball, the longest in fog (m)", XLION_AIR_VIEW 1 (L and T in the picture),
+    // XLION_AIR_JITTER 0, XLION_AIR_GRID N (step 2: the ball's light from an N^3 grid; only without the fog's grid), XLION_AIR_FROXEL
+    // "GX GY read" (the fog's grid, GX x GY x 64 cells along the camera's rays, lit once a frame; default 128 72 4 - read bit 0 the fast
+    // filtered read, bit 1 a test: the ball's chord walked even when empty, bit 2 the hidden cells skipped; 0: the fog walked per pixel),
+    // XLION_AIR_FROXEL_COST (the lighting's cost split), XLION_AIR_DUMP (airPass)
     namespace
     {
         constexpr int froxel_slices_v = 64;      // (step 2b: the fog's grid's slices - 8 x 8 tiles in its 2D targets)
         struct air_setup
         {
-            bool m_bOn = false;
-            float m_At[3]{}, m_Fog[3]{ 0.06f, 2.5f, 0.9f }, m_Box[7]{ -3.0f, 0.0f, 1.0f, -1.0f, 1.2f, 3.0f, 0.5f }, m_Ball[11]{ 0.0f, 1.3f, 0.0f, 0.8f, 6.0f, 0.15f, 0.8f, 0.25f, 6.0f, 2.2f, 0.5f };
+            air_settings m_S;            // (the level's, this frame)
+            bool  m_bOn = false;
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
-            int   m_Froxel[3]{ 0, 0, 0 };      // (step 2b: GX, GY, the read)
-            int   m_FroxelCost = 0;            // (step 2b's experiments: XLION_AIR_FROXEL_COST, the lighting's cost split)
+            int   m_Froxel[3]{ 128, 72, 4 };    // (step 2b: GX, GY, the read)
+            int   m_FroxelCost = 0;
         };
-        const air_setup& AirSetup() noexcept
+        air_setup& AirState() noexcept
         {
-            static const air_setup s = []
+            static air_setup s = []
             {
                 air_setup A;
-                const char* pOn = xlionrender::Env("XLION_AIR");
-                A.m_bOn = pOn && pOn[0] != '0';
-                if( const char* p = xlionrender::Env("XLION_AIR_AT") )    (void)xlionrender::Scan(p, "%f %f %f", &A.m_At[0], &A.m_At[1], &A.m_At[2]);
-                if( const char* p = xlionrender::Env("XLION_AIR_FOG") )   (void)xlionrender::Scan(p, "%f %f %f", &A.m_Fog[0], &A.m_Fog[1], &A.m_Fog[2]);
-                if( const char* p = xlionrender::Env("XLION_AIR_BOX") )   (void)xlionrender::Scan(p, "%f %f %f %f %f %f %f", &A.m_Box[0], &A.m_Box[1], &A.m_Box[2], &A.m_Box[3], &A.m_Box[4], &A.m_Box[5], &A.m_Box[6]);
-                if( const char* p = xlionrender::Env("XLION_AIR_BALL") )  (void)xlionrender::Scan(p, "%f %f %f %f %f %f %f %f %f %f %f", &A.m_Ball[0], &A.m_Ball[1], &A.m_Ball[2], &A.m_Ball[3], &A.m_Ball[4], &A.m_Ball[5], &A.m_Ball[6], &A.m_Ball[7], &A.m_Ball[8], &A.m_Ball[9], &A.m_Ball[10]);
                 if( const char* p = xlionrender::Env("XLION_AIR_STEPS") ) (void)xlionrender::Scan(p, "%f %f %f", &A.m_Steps[0], &A.m_Steps[1], &A.m_Steps[2]);
                 if( const char* p = xlionrender::Env("XLION_AIR_VIEW") )     A.m_View = float(std::atof(p));
                 if( const char* p = xlionrender::Env("XLION_AIR_JITTER") )   A.m_Jitter = float(std::atof(p));
-                if( const char* p = xlionrender::Env("XLION_AIR_FAR") )      A.m_Far = float(std::atof(p));
-                if( const char* p = xlionrender::Env("XLION_AIR_SURFACES") ) A.m_Surfaces = float(std::atof(p));
                 if( const char* p = xlionrender::Env("XLION_AIR_GRID") )     A.m_Grid = float(std::clamp((std::atoi(p) / 8) * 8, 0, 128));
-                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL") )   (void)xlionrender::Scan(p, "%d %d %d", &A.m_Froxel[0], &A.m_Froxel[1], &A.m_Froxel[2]);
+                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL") )   { A.m_Froxel[0] = A.m_Froxel[1] = A.m_Froxel[2] = 0; (void)xlionrender::Scan(p, "%d %d %d", &A.m_Froxel[0], &A.m_Froxel[1], &A.m_Froxel[2]); }
                 A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
                 if( A.m_Froxel[0] > 0 ) A.m_Grid = 0;
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
-                if( A.m_bOn ) { std::printf("AIR on: at %g %g %g, fog %g %g %g, box k %g, ball r %g k %g, steps %g %g %g, view %g, grid %g, froxels %d x %d x 64 read %d\n", A.m_At[0], A.m_At[1], A.m_At[2], A.m_Fog[0], A.m_Fog[1], A.m_Fog[2], A.m_Box[6], A.m_Ball[3], A.m_Ball[4], A.m_Steps[0], A.m_Steps[1], A.m_Steps[2], A.m_View, A.m_Grid, A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]); std::fflush(stdout); }
                 return A;
             }();
             return s;
+        }
+        const air_setup& AirSetup() noexcept { return AirState(); }
+    }
+
+    // This frame's air from the level (the renderer's scene): what the components say; a second Fog or Smoke, a fifth box, said once
+    void instance::setAir( const scene& Scene ) noexcept
+    {
+        auto& A = AirState();
+        const auto& S = Scene.m_Air;
+        const bool bWasOn = A.m_bOn;
+        A.m_S = S; A.m_bOn = S.m_bOn; A.m_Far = S.m_Far; A.m_Surfaces = S.m_bSurfaces ? 1.0f : 0.0f;
+        static int s_Fogs = 0, s_Boxes = 0, s_Balls = 0;
+        if( S.m_nFogs > 1 && S.m_nFogs != s_Fogs ) std::printf("FOG: %d Fog components in the level - only the first one found is used; remove the others\n", S.m_nFogs);
+        if( S.m_nBoxesSeen > air_settings::max_boxes_v && S.m_nBoxesSeen != s_Boxes ) std::printf("FOG: %d FogVolume boxes in the level - only %d are drawn; the others are left out\n", S.m_nBoxesSeen, air_settings::max_boxes_v);
+        if( S.m_nBalls > 1 && S.m_nBalls != s_Balls ) std::printf("FOG: %d Smoke components in the level - one is drawn for now (the first one found); the others are left out\n", S.m_nBalls);
+        s_Fogs = S.m_nFogs; s_Boxes = S.m_nBoxesSeen; s_Balls = S.m_nBalls;
+        if( A.m_bOn != bWasOn )
+        {
+            if( A.m_bOn ) std::printf("AIR on: fog %g a metre at y %g, fading over %g m, whiteness %g, to %g m; %d boxes; smoke %s; grid %d x %d x 64 read %d\n", S.m_FogDensity, S.m_FogFloor, S.m_FogHeight, S.m_FogWhite, S.m_Far, S.m_nBoxes, S.m_bBall ? "yes" : "no", A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]);
+            else std::printf("AIR off\n");
+            std::fflush(stdout);
         }
     }
 
@@ -3609,13 +3621,18 @@ namespace xlionrender
         Light.m_Air = {};
         const auto& A = AirSetup();
         if( !A.m_bOn ) return;
-        const float* o = A.m_At;
-        Light.m_Air[0] = { 1.0f, A.m_Fog[0], std::max(A.m_Fog[1], 1e-3f), A.m_Fog[2] };
-        Light.m_Air[1] = { A.m_Box[0] + o[0], A.m_Box[1] + o[1], A.m_Box[2] + o[2], A.m_Box[6] };
-        Light.m_Air[2] = { A.m_Box[3] + o[0], A.m_Box[4] + o[1], A.m_Box[5] + o[2], o[1] };
-        Light.m_Air[3] = { A.m_Ball[0] + o[0], A.m_Ball[1] + o[1], A.m_Ball[2] + o[2], A.m_Ball[3] };
-        Light.m_Air[4] = { A.m_Ball[4], A.m_Ball[5], A.m_Ball[6], A.m_Ball[7] };
-        Light.m_Air[5] = { A.m_Ball[8], A.m_Ball[9], A.m_Ball[10], A.m_Steps[0] };
+        const auto& S = A.m_S;
+        Light.m_Air[0] = { 1.0f, S.m_FogDensity, std::max(S.m_FogHeight, 1e-3f), S.m_FogWhite };
+        Light.m_Air[1] = { float(S.m_nBoxes), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[2] = { 0.0f, 0.0f, 0.0f, S.m_FogFloor };
+        for( int i = 0; i < S.m_nBoxes; ++i )
+        {
+            Light.m_Air[12 + 2 * i] = xmath::fvec4(S.m_BoxLo[i], S.m_BoxDensity[i]);
+            Light.m_Air[13 + 2 * i] = xmath::fvec4(S.m_BoxHi[i], 0.0f);
+        }
+        Light.m_Air[3] = xmath::fvec4(S.m_BallAt, S.m_bBall ? S.m_BallRadius : 0.0f);
+        Light.m_Air[4] = { S.m_bBall ? S.m_BallDensity : 0.0f, S.m_BallEdge, S.m_BallWhite, S.m_GlowRadius };
+        Light.m_Air[5] = xmath::fvec4(S.m_bBall ? S.m_Glow : xmath::fvec3(0, 0, 0), A.m_Steps[0]);
         Light.m_Air[6] = { A.m_Steps[1], A.m_View, A.m_Jitter, View.m_AirGrid.m_Private ? A.m_Grid : 0.0f };      // (the grid read only once it is made: airPass)
         Light.m_Air[7] = { float(m_Device.getFrameIndex() % 64), A.m_Far, A.m_Surfaces, A.m_Steps[2] };
         // the pixel's angle: between the rays through the middle and one pixel above it
@@ -6384,7 +6401,7 @@ namespace xlionrender
         // (the first frame's capture used to read them undefined: a Vulkan validation error)
         if( !m_bProbeAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ProbeAtlasClearPass); m_bProbeAtlasReady = true; }
         if( !m_bShadowAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ShadowClearPass); m_bShadowAtlasReady = true; }
-        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); }
+        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); setAir(Scene); }
         if( pTS ) Window.WriteTimestamp(*pTS, 1);
         { XPROFILE_SCOPE("Render: instances"); XPROFILE_GPU_SCOPE(Window, "Render: instances"); updateInstances(Window, Scene, Eye); }
         if( pTS ) Window.WriteTimestamp(*pTS, 2);

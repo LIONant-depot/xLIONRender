@@ -149,7 +149,7 @@ layout(set = 2, binding = 1) uniform lighting_uniforms
 	mat4 TailW2C;                        // its camera-centred world -> clip (the screen trace)
 	vec4 TailTrace;                      // the screen trace: x its length (world units; 0: none), y steps, z the depth's thickness (fraction of the view depth)
 	vec4 TailBvh;                        // P4: the GI's BVH for the tail's shadow rays - x 1 on, y its TLAS root, z its primitives' offset (ints as float bits)
-	vec4 Air[12];                        // the air: fog, a ball of smoke (xlionrender_air.glsl; appended)
+	vec4 Air[20];                        // the air: fog, a ball of smoke (xlionrender_air.glsl; appended)
 #endif
 } UBOLight;
 
@@ -277,6 +277,10 @@ vec3 TransformNotmalToWorld( vec3 inNormal )
 #include "xlionrender_local_lights.glsl"
 #include "xlionrender_environment.glsl"
 #include "xlionrender_shadow_vsm.glsl"
+// SIZE TRAP (2026-12-30): everything included here is compiled into EVERY material. A loop that calls the lights' shadow code at several
+// places inlines it each time: the glass material grew 2.45x (107k to 263k words) and the driver ended the editor - exit 1, nothing logged -
+// the first time a pane was drawn. Keep heavy loops out of material shaders (read a grid made once a frame instead), and after a change
+// compare the materials' sizes with main's: xLION_Docs tools/material_hashes.py sizes <main project>
 #include "xlionrender_air.glsl"
 #endif
 #ifndef XLIONRENDER_SHADOW_VSM_GLSL

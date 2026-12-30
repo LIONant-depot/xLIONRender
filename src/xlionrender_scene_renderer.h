@@ -1014,6 +1014,30 @@ namespace xlionrender
             m_Scene.m_Sun = { .m_Direction = DownOf(L2W), .m_Color = L.m_Color, .m_Intensity = L.m_Intensity, .m_bCastShadows = L.m_bCastShadows, .m_ShadowTileSize = std::max(L.m_ShadowTileSize, 0.01f), .m_bGI = L.m_bGI, .m_SourceAngle = std::max(L.m_SourceAngle, 0.0f), .m_ShadowLevelBlend = std::clamp(L.m_ShadowLevelBlend, 0.01f, 0.95f), .m_ShadowDetailDistance = std::max(L.m_ShadowDetailDistance, 1.0f) };
         }
 
+        // The air's components (scene::air_settings): the first Fog and Smoke, the first 4 boxes; the rest counted, reported by fillAir
+        void AddFog(const fog& F, const xmath::fvec3& Pos) noexcept
+        {
+            auto& A = m_Scene.m_Air; A.m_bOn = true;
+            if (A.m_nFogs++) return;
+            A.m_FogDensity = std::max(F.m_Density, 0.0f); A.m_FogHeight = std::max(F.m_HeightFade, 1e-3f); A.m_FogWhite = std::clamp(F.m_Whiteness, 0.0f, 1.0f);
+            A.m_FogFloor = Pos.m_Y; A.m_Far = std::max(F.m_Distance, 1.0f); A.m_bSurfaces = F.m_bShadowsOnSurfaces;
+        }
+        void AddFogVolume(const fog_volume& V, const xmath::fvec3& Pos) noexcept
+        {
+            auto& A = m_Scene.m_Air; A.m_bOn = true; ++A.m_nBoxesSeen;
+            if (A.m_nBoxes >= air_settings::max_boxes_v) return;
+            const xmath::fvec3 H(std::abs(V.m_Size.m_X) * 0.5f, std::abs(V.m_Size.m_Y) * 0.5f, std::abs(V.m_Size.m_Z) * 0.5f);
+            A.m_BoxLo[A.m_nBoxes] = Pos - H; A.m_BoxHi[A.m_nBoxes] = Pos + H; A.m_BoxDensity[A.m_nBoxes] = std::max(V.m_Density, 0.0f); ++A.m_nBoxes;
+        }
+        void AddSmoke(const smoke& S, const xmath::fvec3& Pos) noexcept
+        {
+            auto& A = m_Scene.m_Air; A.m_bOn = true;
+            if (A.m_nBalls++) return;
+            A.m_bBall = true; A.m_BallAt = Pos; A.m_BallRadius = std::max(S.m_Radius, 0.01f); A.m_BallDensity = std::max(S.m_Density, 0.0f);
+            A.m_BallEdge = std::max(S.m_SoftEdge, 1e-3f); A.m_BallWhite = std::clamp(S.m_Whiteness, 0.0f, 1.0f); A.m_GlowRadius = std::max(S.m_GlowRadius, 0.0f);
+            A.m_Glow = S.m_GlowColor * std::max(S.m_GlowIntensity, 0.0f);
+        }
+
         // (Handle: the light's entity - its identity across frames)
         void AddPoint(const light_point& L, const xmath::fvec3& Pos, std::uint64_t Handle = 0) noexcept
         {
@@ -1077,6 +1101,7 @@ namespace xlionrender
             m_Scene.m_Draws.clear();
             m_Scene.m_LocalLights.clear();
             m_Scene.m_Probes.clear();
+            m_Scene.m_Air = {};
             m_FrameLo = xmath::fvec3(1e30f); m_FrameHi = xmath::fvec3(-1e30f);
             m_Scene.m_Sun     = { .m_Intensity = 0, .m_bCastShadows = false };
             m_Scene.m_Sky     = {};
