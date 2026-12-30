@@ -49,10 +49,10 @@ void main()
         const vec4  W = AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
         const vec3  Dir = normalize(W.xyz / W.w);
         // (Air[10].y, the cost's split - XLION_AIR_FROXEL_COST: bit 0 the sun unshadowed, bit 1 the lamps unshadowed, bit 2 no light at all, bit 3 the sun's
-        // shadow at the cell's own level only)
+        // shadow at the cell's own level only, bit 4 with bit 3: the coarsest level alone - the leak test)
         const int Cost = int(UBOLight.Air[10].y);
         if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
-        g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0;
+        g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0; g_AirNetOnly = (Cost & 16) != 0;
         OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
         return;
     }

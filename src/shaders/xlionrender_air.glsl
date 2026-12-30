@@ -106,7 +106,7 @@ float AirTowards(in const vec3 World, in const vec3 Dir, in const float Dist)
 // The same for a surface (Air[7].z 0: surfaces do not take the air's shadow)
 float AirTowardsSurface(in const vec3 World, in const vec3 Dir, in const float Dist) { return UBOLight.Air[7].z > 0.5 ? AirTowards(World, Dir, Dist) : 1.0; }
 
-bool g_AirNoSunShadow = false, g_AirNoLampShadow = false, g_AirCheapSun = false;      // (step 2b's cost split only: XLION_AIR_FROXEL_COST)
+bool g_AirNoSunShadow = false, g_AirNoLampShadow = false, g_AirCheapSun = false, g_AirNetOnly = false;      // (step 2b's cost split only: XLION_AIR_FROXEL_COST)
 // The sun's light falling on a point in the air (world), shadowed by what is solid (the pages, the people's maps) and by the air
 vec3 AirSun(in const vec3 W, in const float Foot)
 {
@@ -117,10 +117,14 @@ vec3 AirSun(in const vec3 W, in const float Foot)
     if (UBOLight.VSMParams.x != 0.0 && !g_AirNoSunShadow)
     {
         if (g_AirCheapSun)
-        {   // (step 2b, XLION_AIR_FROXEL_COST bit 3: the pages at the cell's own level only, one 4 x 4 filter - no blocker search, no level blend:
+        {   // (step 2b, XLION_AIR_FROXEL_COST bit 3: the pages from three levels finer than the cell's, one 4 x 4 filter - no blocker search, no level blend:
             // a cell already averages its own volume; a level without its page: the next coarser one. The people's maps as before)
             const int n = int(UBOLight.VSMParams.z);
             int Level = clamp(int(floor(log2(max(Foot, 1e-6) / UBOLight.VSMParams.y) + UBOLight.VSMParams3.x)), 0, n - 1);
+            // (three levels finer than the cell's own, then upward to the first page there: from the cell's own level a closed room leaked 4 % of
+            // the open fog's sun - a coarse level cannot see a roof 1.5 m up; from level 0 none, 0.25 ms dearer; from 3 finer none, 0.16 ms dearer -
+            // the leak test, records/2026-12-30_air_step2b_partA.md)
+            Level = g_AirNetOnly ? n - 1 : max(Level - 3, 0);      // (g_AirNetOnly: the leak test, the net alone)
             S = -1.0;
             for (; Level < n && S < 0.0; ++Level) S = ShadowVSMAt(Level, W, L, vec2(0.0), vec2(0.0), 1.0);
             if (S < 0.0) S = 1.0;
