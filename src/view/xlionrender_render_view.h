@@ -163,7 +163,7 @@ namespace xlionrender
         // only for some switches are listed even when not made (m_Private null: "not made")
         template< typename T_FN > void ForEachImage( T_FN&& Fn ) noexcept
         {
-            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);      Fn("Render target: skin", m_Skin);
+            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);      Fn("Render target: skin", m_Skin);      Fn("Render target: air", m_Air); Fn("Render target: air grid (fill)", m_AirGridNew); Fn("Render target: air grid", m_AirGrid);
             Fn("Render target: overlay source", m_OverlaySource);
             Fn("Render target: depth", m_Depth);                  Fn("Render target: prepass normals", m_GPreNormal);
             Fn("Render target: prepass ids", m_GPreId);           Fn("Render target: tile attributes", m_TileColor);
@@ -245,6 +245,14 @@ namespace xlionrender
         xgpu::pipeline_instance m_TailInstance;
         xgpu::renderpass        m_SunMaskPass;
         xgpu::pipeline_instance m_SunMaskInstance;
+        xgpu::texture           m_Air;                  // the air pass's picture (instance::airPass), copied back into m_HDR; made the first time it runs
+        xgpu::renderpass        m_AirPass;
+        xgpu::pipeline_instance m_AirInstance;
+        xgpu::texture           m_AirGridNew;           // (step 2, XLION_AIR_GRID: the ball's grid of light, filled here, copied into m_AirGrid, read by the walk in slot 3)
+        xgpu::texture           m_AirGrid;
+        xgpu::renderpass        m_AirGridPass;
+        xmath::fmat4            m_AirPrevC2W{};         // (XLION_AIR_DUMP: the frame m_Air holds - its clip -> camera-centred world, its eye)
+        xmath::fvec3            m_AirPrevEye{};
         xmath::fmat4            m_SunMaskPrevW2C;       // the reuse (instance::m_SunMaskMode 6): last frame's camera-centred clip, its eye, the sun's parameters
         xmath::fvec3            m_SunMaskPrevEye;
         std::vector<float>      m_SunMaskPrevKey;       // (empty: no last frame - its first, a resize)

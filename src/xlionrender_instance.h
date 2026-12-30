@@ -433,6 +433,10 @@ namespace xlionrender
         void                        updateEnvironment( xgpu::window& Window, const scene& Scene )               noexcept;
         void                        renderScenePass ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
         void                        skinPass        ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, bool bMain ) noexcept;
+        // The air (volumetrics_proposal_2026-12-30.md step 1, XLION_AIR): its numbers into the lighting block; its pass over the lit picture, after the skin's
+        void                        fillAir         ( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept;
+        void                        airPass         ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
+        static bool                 airOn           () noexcept;
         // The selection's outline (Scene.m_SelectedUser's draw): its triangles into the view's mask, then the outline over m_Output (before the overlays)
         void                        renderOutline   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye ) noexcept;
         void                        renderDebugView ( xgpu::window& Window, render_view& View, bool bAutoExposure ) noexcept;      // View.m_DebugImage over m_Output (before the overlays)
@@ -524,6 +528,8 @@ namespace xlionrender
         xgpu::shader                m_SkinShader;                   // light inside the skin, blurred on the screen (XLION_SKIN; xlionrender_skin_comp.glsl)
         xgpu::compute               m_SkinCompute;
         xgpu::timestamps            m_SkinTimes;
+        xgpu::pipeline              m_AirPipeline;                  // the air pass (shaders/xlionrender_air_frag.glsl), in the materials' layout
+        xgpu::timestamps            m_AirTimes;
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)
