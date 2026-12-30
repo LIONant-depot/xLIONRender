@@ -362,11 +362,52 @@ namespace xlionrender
             auto& L = m_Poser.m_Sh.m_Loads[Mount]; if (L.m_Height <= 0) L.m_Height = xanimation::details::BoneAt(S.view(), S.m_Rest, H).m_Y * L2W.ExtractScale().m_X;
             const float Own = WeighsOf(Mount), Mm = Own > 0 ? Own : xanimation::GuessMass(L.m_Height, int(S.m_Warp.m_Legs.size())), Rm = WeighsOf(Rider), Mr = Rm > 0 ? Rm : xanimation::GuessMass(High, 2);
             xmath::fvec3 A(0, -9.81f, 0); if (R.m_Phase != ride_now::SITS) { const auto F = Sp.m_Tilt * xmath::fvec3(0, 0, 1); const float h = 0.5f * std::atan2(F.m_X, F.m_Z); A = xmath::fquat(0, std::sin(h), 0, std::cos(h)) * R.m_Path.Load(R.m_Phase == ride_now::UP ? R.m_Clock.m_T : R.m_Path.m_TEnd - R.m_T); }
-            L.m_G.Carry(At, A * Mr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm); L.m_bHeld = true;
+            const float Tr = std::max(Mr, TotalKg(Rider, Mr));      // (the rider with all it carries and all who ride it)
+            if (WeightAll()) { if (!L.m_bHeld) L.m_G.Begin(); L.m_G.AddCarry(At, A * Tr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm); }
+            else L.m_G.Carry(At, A * Mr, L2W * Pi->second.m_Worlds[std::size_t(H)].ExtractPosition(), L.m_Height, Mm);
+            L.m_bHeld = true;
         }
+        // WHAT A BODY WEIGHS WITH ALL IT CARRIES (R277): its own mass and everything joined to it in this picture - what its hands, mouth or
+        // tail hold, what hangs on its sockets, and everyone who sits on one of its Seats with all they carry. Worked out from what is joined,
+        // never added or taken away: what is let go, or a rider who gets off, is simply no longer in it (R277a). Own: its own when known, else 0
+        float TotalKg(std::uint64_t E, float Own = -1, int Depth = 0) noexcept
+        {
+            if (const auto Mi = m_TotalMemo.find(E); Mi != m_TotalMemo.end() && Own < 0) return Mi->second;
+            if (!m_bWeightFrame) WeightFrame();
+            const float Own0 = Own < 0 ? WeighsOf(E) : Own; float Kg = Own0; if (Depth > 8) return Kg;
+            for (const auto* pC : { &m_Carry, &m_TailCarry }) if (const auto It = pC->find(E); It != pC->end()) Kg += std::max(0.0f, It->second.m_Kg);
+            if (const auto Si = m_SocketKg.find(E); Si != m_SocketKg.end()) Kg += Si->second;
+            if (const auto Ri = m_RidersOf.find(E); Ri != m_RidersOf.end()) for (const auto Who : Ri->second) if (Who != E) Kg += TotalKg(Who, -1, Depth + 1);
+            if (Own < 0) m_TotalMemo[E] = Kg; return Kg;
+        }
+        // (said when it changes: what it weighs, what it carries; back to its own weight exactly once all is let go)
+        void SayWeights(void) noexcept
+        {
+            std::vector<std::uint64_t> Who; for (const auto* pC : { &m_Carry, &m_TailCarry }) for (const auto& [E, C] : *pC) Who.push_back(E);
+            for (const auto& [S, Se] : m_Seats) if (Se.m_By) Who.push_back(Se.m_Mount); for (const auto& [E, W] : m_Weighed) Who.push_back(E);
+            std::sort(Who.begin(), Who.end()); Who.erase(std::unique(Who.begin(), Who.end()), Who.end());
+            for (const auto E : Who)
+            {
+                if (!Alive(E)) { m_Weighed.erase(E); continue; }
+                const float Own = WeighsOf(E), T = TotalKg(E, Own); auto& W = m_Weighed[E];
+                if (std::fabs(T - W) > 0.005f) { std::printf("[AnimWeight] entity 0x%llX: %.2f kg, its own %.2f and %.2f carried%c", (unsigned long long)E, T, Own, T - Own, 10); std::fflush(stdout); W = T; }
+                if (std::fabs(T - Own) < 1e-4f) m_Weighed.erase(E);
+            }
+        }
+        std::unordered_map<std::uint64_t, float> m_Weighed, m_TotalMemo, m_SocketKg; std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> m_RidersOf; bool m_bWeightFrame = false;
+        // (once a picture: what hangs on whose sockets, and who sits on whom - asked for each of 137 riders it took the frame from 13 to 45 ms)
+        void WeightFrame(void) noexcept
+        {
+            m_bWeightFrame = true; m_TotalMemo.clear(); m_SocketKg.clear(); m_RidersOf.clear();
+            xecs::query::instance Q; Q.m_Must.AddFromComponents<socket, xecs::component::parent>();
+            Foreach(Search(Q), [&](const socket& S, const xecs::component::parent& Par) noexcept { if (S.m_iBone >= 0 && S.m_Weight > 0) m_SocketKg[Par.m_Value.m_Value] += S.m_Weight; });
+            for (const auto& [Who, Ri] : m_Rides) if (Ri.m_Phase == ride_now::SITS) if (const auto Si = m_Seats.find(Ri.m_Seat); Si != m_Seats.end()) m_RidersOf[Si->second.m_Mount].push_back(Who);
+        }
+        static bool WeightAll(void) noexcept { static const bool b = !(xlionrender::Env("XLION_ANIM_WEIGHT") && xlionrender::Env("XLION_ANIM_WEIGHT")[0] == '0'); return b; }
         // Once a frame, before anybody is posed
         void StepLoads(float Dt) noexcept
         {
+            m_bWeightFrame = false; SayWeights();
             for (auto It = m_Poser.m_Sh.m_Loads.begin(); It != m_Poser.m_Sh.m_Loads.end();)
             {
                 auto& L = It->second; if (!L.m_bHeld) L.m_G.m_Xl = L.m_G.m_Rl = xmath::fvec3(0, 0, 0); if (Dt > 0) L.m_G.Step(Dt); const auto M = L.m_G.Shown(); L.m_Most = std::max(L.m_Most, M.m_P.Length());
