@@ -15,22 +15,36 @@
 //   [6] x steps through the ball, y the debug view (1: L and T in the picture), z 1 the steps jittered, w the grid's N for the ball's light (0: at every step)
 //   [7] x this frame (the jitter), y how far a ray that hits nothing goes, z 1 surfaces take the air's shadow, w the longest step in fog (m)
 //   [8] x the pixel's angle (its footprint a metre away), yzw: step 2
+//   [9] step 2b, the fog's grid (froxels; 0: off): x its columns GX, y its rows GY, z its slices N, w the read (bit 0: the fast filtered read,
+//       bit 1: a test - the ball's chord is walked even when it holds nothing)        [10] x a cell's angle
 #ifndef XLIONRENDER_AIR_GLSL
 #define XLIONRENDER_AIR_GLSL
 
 bool AirOn() { return UBOLight.Air[0].x > 0.5; }
 
-// Extinction k, scattering s (k x albedo) and the glow g (light added a metre) of everything at world point W
-void AirMedium(in const vec3 W, out float k, out float s, out vec3 g)
+// The fog's (by height, and the box's) extinction k and scattering s (k x albedo) at world point W
+void AirFogMedium(in const vec3 W, out float k, out float s)
 {
     const float y = max(W.y - UBOLight.Air[2].w, 0.0);
     float f = UBOLight.Air[0].y * exp(-y / UBOLight.Air[0].z);
     k = f; s = f * UBOLight.Air[0].w;
     if (all(greaterThan(W, UBOLight.Air[1].xyz)) && all(lessThan(W, UBOLight.Air[2].xyz))) { k += UBOLight.Air[1].w; s += UBOLight.Air[1].w * UBOLight.Air[0].w; }
+}
+// The ball's extinction, scattering and glow (light added a metre) at world point W
+void AirBallMedium(in const vec3 W, out float k, out float s, out vec3 g)
+{
     const float r = distance(W, UBOLight.Air[3].xyz);
-    const float b = UBOLight.Air[4].x * clamp((UBOLight.Air[3].w - r) / max(UBOLight.Air[4].y, 1e-6), 0.0, 1.0);
-    k += b; s += b * UBOLight.Air[4].z;
+    k = UBOLight.Air[4].x * clamp((UBOLight.Air[3].w - r) / max(UBOLight.Air[4].y, 1e-6), 0.0, 1.0);
+    s = k * UBOLight.Air[4].z;
     g = r < UBOLight.Air[4].w ? UBOLight.Air[5].xyz : vec3(0.0);
+}
+// Extinction k, scattering s and the glow g of everything at world point W
+void AirMedium(in const vec3 W, out float k, out float s, out vec3 g)
+{
+    float kf, sf;
+    AirFogMedium(W, kf, sf);
+    AirBallMedium(W, k, s, g);
+    k += kf; s += sf;
 }
 
 // The integral of exp(-max(y, 0) / H) dy from 0 to y (below the fog's floor it is as thick as at the floor)
@@ -59,7 +73,7 @@ float AirFogDepth(in const vec3 A, in const vec3 B)
 bool AirBallSpan(in const vec3 A, in const vec3 D, in const float Len, out float t0, out float t1)
 {
     t0 = 0.0; t1 = 0.0;
-    if (UBOLight.Air[4].x <= 0.0 && dot(UBOLight.Air[5].xyz, vec3(1.0)) <= 0.0) return false;
+    if (UBOLight.Air[4].x <= 0.0 && dot(UBOLight.Air[5].xyz, vec3(1.0)) <= 0.0 && !(UBOLight.Air[9].x > 0.5 && (int(UBOLight.Air[9].w) & 2) != 0)) return false;
     const vec3  o = A - UBOLight.Air[3].xyz;
     const float b = dot(o, D), h = b * b - (dot(o, o) - UBOLight.Air[3].w * UBOLight.Air[3].w);
     if (h <= 0.0) return false;
@@ -171,6 +185,51 @@ vec3 AirGridRead(in const vec3 W)
     return Sum;
 }
 #endif
+#ifdef XLION_AIR_PASS
+// Step 2b part A, the fog's grid (Air[9]; air_step2b_design_2026-12-30.md): the local field (j, sigma_t a cell) and the summed one (L, T from the
+// eye to each cell's far boundary), side by side in AirGrid (slot 3; xlionrender_air_sum_comp.glsl). A cell's xy from the camera-centred point's
+// projection (g_AirW2C), its slice from the distance along its ray. Within a slice the field is constant, across x and y read bilinearly
+bool g_AirFroxel = false;      // (the walk's stretch: the fog from the local field, the ball by formula)
+mat4 g_AirW2C;
+float AirSliceT(in const int k) { return k <= 0 ? 0.0 : 0.1 * pow(UBOLight.Air[7].y / 0.1, float(k) / UBOLight.Air[9].z); }
+int AirSliceOf(in const float d) { return clamp(int(floor(UBOLight.Air[9].z * log(max(d, 0.1) / 0.1) / log(UBOLight.Air[7].y / 0.1))), 0, int(UBOLight.Air[9].z) - 1); }
+vec2 AirFroxelXY(in const vec3 P) { const vec4 c = g_AirW2C * vec4(P, 1.0); return (c.xy / c.w * 0.5 + 0.5) * UBOLight.Air[9].xy; }
+vec4 AirFroxelFetch(in const vec2 xy, in const int k, in const int Half)      // (Half 0: the local field, 1: the summed one)
+{
+    const ivec2 G = ivec2(UBOLight.Air[9].xy);
+    const vec2  u = xy - 0.5;
+    const ivec2 i = ivec2(floor(u));
+    const vec2  f = u - floor(u);
+    const ivec2 o = ivec2((k & 7) * G.x + Half * 8 * G.x, (k >> 3) * G.y);
+    vec4 S = vec4(0.0);
+    for (int q = 0; q < 4; ++q)
+    {
+        const ivec2 e = ivec2(q & 1, q >> 1);
+        const vec2  w = mix(vec2(1.0) - f, f, vec2(e));
+        S += (w.x * w.y) * texelFetch(AirGrid, o + clamp(i + e, ivec2(0), G - 1), 0);
+    }
+    return S;
+}
+// The fog from the eye to d along the ray of cell position xy: the sum to the near boundary of d's cell, then the rest of that cell by the formula
+// (Air[9].w bit 0: the fast read instead, the two boundaries' sums mixed by where d is between them)
+void AirFroxelPrefix(in const vec2 xy, in const float d, out vec3 L, out float T)
+{
+    const int   k  = AirSliceOf(d);
+    const float b0 = AirSliceT(k), b1 = AirSliceT(k + 1), dd = clamp(d, 0.0, b1);
+    vec4 S = k > 0 ? AirFroxelFetch(xy, k - 1, 1) : vec4(0.0, 0.0, 0.0, 1.0);
+    if ((int(UBOLight.Air[9].w) & 1) != 0)
+    {
+        S = mix(S, AirFroxelFetch(xy, k, 1), (dd - b0) / max(b1 - b0, 1e-9));
+        L = S.rgb; T = S.a; return;
+    }
+    const vec4  C = AirFroxelFetch(xy, k, 0);
+    const float h = dd - b0, Te = exp(-C.a * h);
+    L = S.rgb + S.a * (C.a > 1e-6 ? C.rgb * ((1.0 - Te) / C.a) : C.rgb * h);
+    T = S.a * Te;
+}
+// The local field at a camera-centred point: j (light added a metre) and sigma_t
+vec4 AirFroxelLocal(in const vec3 P) { return AirFroxelFetch(AirFroxelXY(P), AirSliceOf(length(P)), 0); }
+#endif
 vec3 AirLightAt(in const vec3 P, in const float Foot)
 {
 #ifdef XLION_AIR_PASS
@@ -188,9 +247,14 @@ void AirStretch(in const vec3 Dir, in const float t0, in const float t1, in cons
         const float t = t0 + h * (float(i) + Jit);
         const vec3  P = Dir * t;
         float k, s; vec3 g;
+        vec4 F = vec4(0.0);
+#ifdef XLION_AIR_PASS
+        if (g_AirFroxel) { AirBallMedium(P + UBOLight.CameraPos.xyz, k, s, g); F = AirFroxelLocal(P); k += F.a; }      // (the fog from its grid, the ball here)
+        else
+#endif
         AirMedium(P + UBOLight.CameraPos.xyz, k, s, g);
-        if (k <= 0.0 && dot(g, vec3(1.0)) <= 0.0) continue;
-        vec3 S = g;
+        if (k <= 0.0 && dot(g, vec3(1.0)) <= 0.0 && dot(F.rgb, vec3(1.0)) <= 0.0) continue;
+        vec3 S = g + F.rgb;
         if (s > 0.0) S += (s * (1.0 / (4.0 * PI))) * AirLightAt(P, max(t * Pix, 0.5 * h));
         const float e = exp(-k * h);
         L += T * (k * h > 1e-6 ? (1.0 - e) / k : h) * S;
@@ -209,6 +273,33 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
     const int  nMax = int(UBOLight.Air[5].w), nBall = max(int(UBOLight.Air[6].x), 1);
     const float Step = max(UBOLight.Air[7].w, 1e-3);
     float t = 0.0;
+#ifdef XLION_AIR_PASS
+    if (UBOLight.Air[9].x > 0.5)
+    {   // Step 2b: the fog from its grid. The smoke in three stretches (the review's rule): the summed fog from the eye to the chord's start a;
+        // from a to b the ball's walk with the local fog added at each step (never the sum again); behind b to the surface the summed fog's
+        // difference, (L(e) - L(b)) / T(b) and T(e) / T(b) - where the fog lets through less than 1e-4 to b, what lies behind is dropped (its
+        // share is below that). Past the grid's far end (Air[7].y) the fog is walked as before
+        const vec2  xy = AirFroxelXY(Dir);
+        const float tGrid = min(tEnd, UBOLight.Air[7].y);
+        if (!bBall) AirFroxelPrefix(xy, tGrid, L, T);
+        else
+        {
+            if (b0 > 0.0) AirFroxelPrefix(xy, b0, L, T);
+            g_AirGrid = UBOLight.Air[6].w > 0.5; g_AirFroxel = true;
+            AirStretch(Dir, b0, b1, nBall, Jit, L, T);
+            g_AirGrid = false; g_AirFroxel = false;
+            if (tGrid > b1)
+            {
+                vec3 Lb, Le; float Tb, Te;
+                AirFroxelPrefix(xy, b1, Lb, Tb); AirFroxelPrefix(xy, tGrid, Le, Te);
+                if (Tb > 1e-4) { L += T * ((Le - Lb) / Tb); T *= Te / Tb; }
+                else T = 0.0;
+            }
+        }
+        if (tEnd > UBOLight.Air[7].y && T > 1e-4) AirStretch(Dir, UBOLight.Air[7].y, tEnd, clamp(int(ceil((tEnd - UBOLight.Air[7].y) / Step)), 1, 16), Jit, L, T);
+        return;
+    }
+#endif
     if (bBall)
     {
         if (b0 > 0.0) AirStretch(Dir, 0.0, b0, clamp(int(ceil(b0 / Step)), 1, nMax), Jit, L, T);

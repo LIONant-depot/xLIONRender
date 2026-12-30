@@ -5,6 +5,8 @@
 // set 0 the shadow atlas, the depth in slot 1, the lit picture in slot 2; set 1 the lights and their cells; set 2 the lighting block.
 // Debug view 1 (Air[6].y): L in rgb and T in alpha instead (tools/air_engine.py reads them against tools/air_truth.py)
 // Grid mode (AirPush.Size.z = N > 0): fills the ball's grid instead, a texel a cell (8N x N^2/8): the light falling on its middle
+// Froxel mode (AirPush.Size.w 1, step 2b part A): fills the fog's local field instead, a texel a cell (8 GX x 8 GY: 64 slices as 8 x 8 tiles):
+// at the middle of the cell on its ray the fog's light added a metre j (rgb) and its extinction sigma_t (a); no fog there: zero
 #define XMAT_VARYING_IN
 #define XLION_NO_GI_PIXEL
 #define XLION_TAIL_SCREEN
@@ -23,6 +25,30 @@ layout(location = 0) out vec4 OutAir;
 void main()
 {
     const ivec2 p = ivec2(gl_FragCoord.xy);
+    if (AirPush.Size.w > 0.5)
+    {
+        const ivec2 G = ivec2(UBOLight.Air[9].xy);
+        if (G.x <= 0 || G.y <= 0) { OutAir = vec4(0.0); return; }      // (the frame its targets are made: not read yet)
+        const int   k = (p.x / G.x) + 8 * (p.y / G.y);
+        const ivec2 c = ivec2(p.x % G.x, p.y % G.y);
+        const float t0 = AirSliceT(k), t1 = AirSliceT(k + 1), t = 0.5 * (t0 + t1);
+        // (the fog's density the mean of 2 x 2 x 2 points in the cell - a sharp edge, the box's, falls between them, not on the cell's middle only;
+        // the light once, at the middle: it is the dear part)
+        float kf = 0.0, sf = 0.0;
+        for (int q = 0; q < 8; ++q)
+        {
+            const vec2  o = vec2(float(q & 1), float((q >> 1) & 1)) * 0.5 + 0.25;
+            const vec4  Wq = AirPush.C2W * vec4((vec2(c) + o) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
+            const float tq = mix(t0, t1, float(q >> 2) * 0.5 + 0.25);
+            float kq, sq;
+            AirFogMedium(normalize(Wq.xyz / Wq.w) * tq + UBOLight.CameraPos.xyz, kq, sq);
+            kf += kq * 0.125; sf += sq * 0.125;
+        }
+        const vec4  W = AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
+        const vec3  Dir = normalize(W.xyz / W.w);
+        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
+        return;
+    }
     if (AirPush.Size.z > 0.5)
     {
         const int   N = int(AirPush.Size.z);
@@ -33,6 +59,7 @@ void main()
         return;
     }
     const vec4  C = texelFetch(AirLit, p, 0);
+    if (UBOLight.Air[9].x > 0.5) g_AirW2C = inverse(AirPush.C2W);
     const float z = texelFetch(AirDepth, p, 0).r;
     const vec2  Ndc = (vec2(p) + 0.5) / AirPush.Size.xy * 2.0 - 1.0;
     const vec4  W = AirPush.C2W * vec4(Ndc, z >= 1.0 ? 0.5 : z, 1.0);

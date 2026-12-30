@@ -531,6 +531,8 @@ namespace xlionrender
         xgpu::timestamps            m_SkinTimes;
         xgpu::pipeline              m_AirPipeline;                  // the air pass (shaders/xlionrender_air_frag.glsl), in the materials' layout
         xgpu::timestamps            m_AirTimes;
+        xgpu::shader                m_AirSumShader;                 // step 2b: the fog's grid summed from the eye (shaders/xlionrender_air_sum_comp.glsl)
+        xgpu::compute               m_AirSumCompute;
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)
