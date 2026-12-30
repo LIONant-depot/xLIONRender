@@ -562,6 +562,7 @@ namespace xlionrender
                 bool bDown = false; if (Alive(It->first)) (void)findEntity(xecs::component::entity{ It->first }, [&](const animation& A) noexcept { bDown = A.m_bDown; }); if (bDown) { ++It; continue; }
                 xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_ThrownOff.erase(It);
             }
+            for (auto It = m_HandBack.begin(); It != m_HandBack.end();) if (Clock() < It->second) ++It; else { if (const auto R = m_Poser.m_Reaches.find(It->first); R != m_Poser.m_Reaches.end() && ((R->second.m_For >> 58) & 1)) m_Poser.m_Reaches.erase(R); It = m_HandBack.erase(It); }
             for (auto It = m_Handled.begin(); It != m_Handled.end();) if (Clock() < It->second.second) ++It; else { xlioncore::physics::IgnoreThing(getGameMgr(), It->first, 0); It = m_Handled.erase(It); }
             for (auto* pAsks : { &m_Poser.m_Reaches, &m_Poser.m_TailReaches }) for (auto& [Id, R] : *pAsks) if (const auto It = m_Handles.find(R.m_For); It != m_Handles.end()) R.m_At = It->second.m_At;
             SeeSeats();
@@ -1140,6 +1141,7 @@ namespace xlionrender
         };
         std::unordered_map<std::uint64_t, carry_now> m_Carry, m_TailCarry;      // (a tail has its own: one thing in the mouth or a hand and one in the tail)
         std::unordered_map<std::uint64_t, carry_now>& CarryOf(bool bTail) noexcept { return bTail ? m_TailCarry : m_Carry; }
+        std::unordered_map<std::uint64_t, double> m_HandBack;      // character: until when its hand, let go of a door that swings shut, is on its way back out of the leaf's way (a reach of its own, For with bit 58)
         std::unordered_map<std::uint64_t, std::pair<std::uint64_t, double>> m_Handled;      // character: the thing it uses, and until when what that thing does to it is no blow (a door it pulls to itself threw it on its back)
         // How long a physics step is for what reads the speed of the body this entity is, or hangs on; 0: that body is drawn smoothly between its steps (RenderTransform). See xanimation_step_clock.h
         float StepDtOf(const xecs::component::parent* pParent, const xlioncore::render_transform* pRender) noexcept
@@ -1560,7 +1562,7 @@ namespace xlionrender
                         // it lets go at 30 degrees and the door swings shut by itself, as a person gives it a pull and walks on. Led back into the doorway it pulled the leaf through itself, its head 13 cm in it)
                         else if (bPulls && (Body - J.m_Anchor).Dot(n) >= 0.6f * Sc)
                         {
-                            const auto Hd = Flat(H.m_At.m_At - J.m_Anchor); const float th = std::atan2(Hd.Dot(n), Hd.Dot(c)), ph = std::max(th - 0.25f, 0.45f), Rr = rh + 0.42f * Sc; const auto Was = X.m_At;
+                            const auto Hd = Flat(H.m_At.m_At - J.m_Anchor); const float th = std::atan2(Hd.Dot(n), Hd.Dot(c)), ph = std::max(th - 0.25f, 0.45f), Rr = rh + 0.5f * Sc; const auto Was = X.m_At;
                             auto P = J.m_Anchor + (c * std::cos(ph) + n * std::sin(ph)) * Rr; P.m_Y = X.m_At.m_Y; X.m_At = P; X.m_Yaw = std::atan2(H.m_At.m_At.m_X - P.m_X, H.m_At.m_At.m_Z - P.m_Z); X.m_Way = std::hypot(P.m_X - Body.m_X, P.m_Z - Body.m_Z); U.m_bFarShut = true;
                             if ((U.m_OutActs++ % 30) == 0) { std::printf("[AnimUse] entity 0x%llX: stands beyond the leaf to shut it behind, %.0f cm from where it would, the door %.0f degrees from shut (%d pictures)%c", (unsigned long long)Ent.m_Value, 100 * std::hypot(P.m_X - Was.m_X, P.m_Z - Was.m_Z), 57.3f * Th, U.m_OutActs, 10); std::fflush(stdout); }
                         }
@@ -1680,7 +1682,8 @@ namespace xlionrender
             {   // (opening: the hand goes as fast as a hand does, slower as the end comes, when the feet are behind and when it comes short (a tail has no shoulder that gives: the door was 2 cm off it as it set off), and as hard as a person can; the feet come after it)
                 const auto J = xlioncore::physics::HingeOf(getGameMgr(), xecs::component::entity{ H.m_Thing }); const float Left = U.m_To - J.m_At, Far = std::fabs(Left), r = J.m_bSlide ? 1.0f : std::max(0.05f, HingeArm(J, H.m_At.m_At).Length()), Done = J.m_bSlide ? 0.01f : 0.03f;
                 U.m_Rest = -1; if (Far < U.m_Least - 0.2f * Done) { U.m_Least = Far; U.m_Stuck = 0; } else U.m_Stuck += Dt;
-                if (U.m_bFarShut && J.m_bThere && Far < 0.5f && Far >= Done) { m_Swings[H.m_Thing] = { U.m_Of, U.m_To, std::min(0.8f * std::sqrt(Sc), 0.05f + 3.0f * U.m_T) / r, r }; Handles(Ent, H.m_Thing, 1.5); Stop("lets it swing shut", J.m_At); }      // (the hand that let go is where the leaf comes: it bounced off it at 12 degrees, after the half second the hand had been let through)
+                if (U.m_bFarShut && J.m_bThere && Far < 0.5f && Far >= Done) { m_Swings[H.m_Thing] = { U.m_Of, U.m_To, std::min(0.8f * std::sqrt(Sc), 0.05f + 3.0f * U.m_T) / r, r }; auto Pl = H.m_At; auto Ou = H.m_At.m_At - J.m_Anchor; Ou.m_Y = 0; Ou = Ou * (1 / std::max(1e-4f, Ou.Length())); const auto Of = U.m_Of; Stop("lets it swing shut", J.m_At);
+                    Pl.m_At = Pl.m_At + Ou * (0.3f * Sc); Pl.m_Out = {}; Pl.m_Bar = {}; Pl.m_Grip = 0; Pl.m_bHeld = false; Pl.m_Hand = { 0, 0, 0, 0 }; Reaches[Ent.m_Value] = { Of ^ (1ull << 58), Pl }; m_HandBack[Ent.m_Value] = Clock() + 0.8; }      // (the hand that let go comes back out past the leaf's free edge, as a person's does, and only then down: going straight back it was where the leaf came, which bounced off it at 12 degrees)
                 else if (U.m_bPush && J.m_bThere)
                 {   // (as far as the arm goes. Held on to all the way round, it was drawn into the doorway after the door, and its head was 10 cm in the leaf)
                     const float v = std::min(0.8f * std::sqrt(Sc), 0.05f + 3.0f * U.m_T) / r;
