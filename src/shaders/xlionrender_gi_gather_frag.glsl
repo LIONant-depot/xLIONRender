@@ -176,22 +176,22 @@ vec4 VoxReadPublished(in const vec3 Pcam, in const vec3 n, out bool bMiss)
 #ifdef XLION_GI_BRICKS
 // B1 (XLION_GI_BRICKS, xlionrender_gi_brick.glsl): the store's first two levels read from their published 3D textures (bindings 13-28: level
 // 0's 8 volumes, then level 1's), 3 filtered samples a level instead of 8 hashed corners a face; the coarser levels from the store
-layout(binding = 13) uniform sampler3D GIBrick0;
-layout(binding = 14) uniform sampler3D GIBrick1;
-layout(binding = 15) uniform sampler3D GIBrick2;
-layout(binding = 16) uniform sampler3D GIBrick3;
-layout(binding = 17) uniform sampler3D GIBrick4;
-layout(binding = 18) uniform sampler3D GIBrick5;
-layout(binding = 19) uniform sampler3D GIBrick6;
-layout(binding = 20) uniform sampler3D GIBrick7;
-layout(binding = 21) uniform sampler3D GIBrick8;
-layout(binding = 22) uniform sampler3D GIBrick9;
-layout(binding = 23) uniform sampler3D GIBrick10;
-layout(binding = 24) uniform sampler3D GIBrick11;
-layout(binding = 25) uniform sampler3D GIBrick12;
-layout(binding = 26) uniform sampler3D GIBrick13;
-layout(binding = 27) uniform sampler3D GIBrick14;
-layout(binding = 28) uniform sampler3D GIBrick15;
+layout(binding = 14) uniform sampler3D GIBrick0;      // (after the lit pipelines' 14 samplers: instance::lit_samplers_v)
+layout(binding = 15) uniform sampler3D GIBrick1;
+layout(binding = 16) uniform sampler3D GIBrick2;
+layout(binding = 17) uniform sampler3D GIBrick3;
+layout(binding = 18) uniform sampler3D GIBrick4;
+layout(binding = 19) uniform sampler3D GIBrick5;
+layout(binding = 20) uniform sampler3D GIBrick6;
+layout(binding = 21) uniform sampler3D GIBrick7;
+layout(binding = 22) uniform sampler3D GIBrick8;
+layout(binding = 23) uniform sampler3D GIBrick9;
+layout(binding = 24) uniform sampler3D GIBrick10;
+layout(binding = 25) uniform sampler3D GIBrick11;
+layout(binding = 26) uniform sampler3D GIBrick12;
+layout(binding = 27) uniform sampler3D GIBrick13;
+layout(binding = 28) uniform sampler3D GIBrick14;
+layout(binding = 29) uniform sampler3D GIBrick15;
 vec4 BrickTex(in const int L, in const uint i, in const vec3 u)
 {
     switch (uint(L) * 8u + i)

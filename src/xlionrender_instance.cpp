@@ -404,6 +404,7 @@ namespace xlionrender
         Samplers[9]  = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[10] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[12] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
+        Samplers[13] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[11] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp, .m_MipmapMag = xgpu::pipeline::sampler::mipmap_sampler::NEAREST, .m_MipmapMin = xgpu::pipeline::sampler::mipmap_sampler::NEAREST, .m_MipmapMode = xgpu::pipeline::sampler::mipmap_mode::NEAREST };
         return Samplers;
     }
@@ -419,6 +420,7 @@ namespace xlionrender
         Bindings.emplace_back(m_ProbeAtlas);
         Bindings.emplace_back(m_SunMaskTex.m_Private ? m_SunMaskTex : m_SunMaskDummy);
         Bindings.emplace_back(m_ContactTex.m_Private ? m_ContactTex : m_WhiteTexture);
+        Bindings.emplace_back(m_AirGlassGrid.m_Private ? m_AirGlassGrid : m_WhiteTexture);      // (13: the fog's grid for glass, step 2b)
         return Bindings;
     }
 
@@ -494,6 +496,12 @@ namespace xlionrender
         {
             const std::uint32_t Zero = 0u;
             const auto          Mips = std::array{ xgpu::texture::setup::mip_size{ sizeof(Zero) } };
+            if( const char* pF = xlionrender::Env("XLION_AIR_FROXEL"); pF && xlionrender::Env("XLION_AIR") && xlionrender::Env("XLION_AIR")[0] != '0' )      // (step 2b: the fog's grid for glass - before anything binds LitBindings)
+            {
+                int GX = 0, GY = 0;
+                if( xlionrender::Scan(pF, "%d %d", &GX, &GY) == 2 && GX > 0 && GY > 0 )
+                    if( auto Err = Device.Create(m_AirGlassGrid, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 16 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: the fog's grid for glass" }); Err ) return Err;
+            }
             if( const char* pContact = xlionrender::Env("XLION_CONTACT"); pContact && std::atof(pContact) > 0.0 )      // (before anything binds LitBindings)
                 if( auto Err = Device.Create(m_ContactTex, { .m_Format = xgpu::texture::format::R32_SFLOAT, .m_Width = sun_mask_w_v, .m_Height = sun_mask_h_v, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: contact shadow" }); Err ) return Err;
             if( auto Err = Device.Create(m_SunMaskDummy, { .m_Format = xgpu::texture::format::R32_UINT, .m_Width = 1, .m_Height = 1, .m_MipSizes = Mips
@@ -2322,3 +2330,4 @@ namespace xlionrender
         return true;
     }
 }
+

@@ -3622,10 +3622,13 @@ namespace xlionrender
         const auto C2W = W2C.Inverse();
         const auto Ray = [&]( float y ) { const xmath::fvec4 P = C2W * xmath::fvec4(0.0f, y, 0.5f, 1.0f); return xmath::fvec3(P.m_X, P.m_Y, P.m_Z).NormalizeCopy(); };
         Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[11] = { 0.0f, 0.0f, 0.0f, 0.0f };
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
             Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
+            if( m_pAirGlassView == &View )
+                Light.m_Air[11] = { 1.0f, 1.0f / float(std::max(View.m_Width, 1)), 1.0f / float(std::max(View.m_Height, 1)), 0.0f };      // (glass reads the grid, slot 13)
         }
     }
 
@@ -3757,6 +3760,11 @@ namespace xlionrender
             const xgpu::texture* Out[] = { &View.m_AirGrid };
             Window.Dispatch(m_AirSumCompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(In, 1), std::span<const xgpu::texture* const>(Out, 1), &SumPush, sizeof(SumPush), (GX + 7) / 8, (GY + 7) / 8);
             if( bTimes ) Window.WriteTimestamp(m_AirTimes, 5);
+            if( bMain && m_AirGlassGrid.m_Private && m_AirGlassGrid.getTextureDimensions()[0] == 16 * GX && m_AirGlassGrid.getTextureDimensions()[1] == 8 * GY )
+            {   // (glass reads the main view's grid in slot 13 of the lit pipelines: Output_PBR's AirOverGlass, xlionrender_air.glsl)
+                Window.CopyTexture(View.m_AirGrid, m_AirGlassGrid, 16 * GX, 8 * GY);
+                m_pAirGlassView = &View;
+            }
         }
         {
             auto ACmd = Window.StartRenderPass(View.m_AirPass);
