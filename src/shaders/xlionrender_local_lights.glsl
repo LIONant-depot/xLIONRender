@@ -460,10 +460,12 @@ vec3 SkinTent(in const float z[16], in const vec2 f, in const float A, in const 
     const vec4 Wx = vec4(1.0 - f.x, 1.0, 1.0, f.x), Wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
     vec3 Sum = vec3(0.0);
     Clear = 0.0;
+    vec4 Row, Col;              // (each row's and each column's slope once: a tap takes the larger of its row's and its column's - 8 slopes, not 32)
+    for (int j = 0; j < 4; ++j) { Row[j] = SkinSlope(z[4 * j], z[4 * j + 1], z[4 * j + 2], z[4 * j + 3]); Col[j] = SkinSlope(z[j], z[j + 4], z[j + 8], z[j + 12]); }
     for (int k = 0; k < 16; ++k)
     {
-        const int x = k & 3, y = k >> 2, r = 4 * y;
-        const float S = max(SkinSlope(z[r], z[r + 1], z[r + 2], z[r + 3]), SkinSlope(z[x], z[x + 4], z[x + 8], z[x + 12])), W = Wx[x] * Wy[y] / 9.0;
+        const int x = k & 3, y = k >> 2;
+        const float S = max(Row[y], Col[x]), W = Wx[x] * Wy[y] / 9.0;
         const float Thick = (d0 - B / (z[k] - 4.0 / 65535.0 - 4.0 * S - A)) * Along;
         Sum += W * SkinThrough(Thick);
         if (Thick < -0.003) Clear += W;
@@ -513,9 +515,10 @@ vec3 LocalThrough(in const int i, in const vec3 N, in const vec3 Albedo)
         const ivec2 At = M.At + ivec2(floor(U)) - 1;
         // (most of a body: its four corners all more than 25 mm deep, where 1/2000 comes through)
         const float zThin = M.A + M.B / max(d0 - 0.025 * d0 / Dist, 1e-3);
-        if (texelFetch(SamplerShadowMap, At, 0).r < zThin && texelFetch(SamplerShadowMap, At + 3, 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(3, 0), 0).r < zThin && texelFetch(SamplerShadowMap, At + ivec2(0, 3), 0).r < zThin) return vec3(0.0);      // (and what is that deep here is dark through another's map too)
         float z[16];
-        for (int q = 0; q < 16; ++q) z[q] = texelFetch(SamplerShadowMap, At + ivec2(q & 3, q >> 2), 0).r;
+        z[0] = texelFetch(SamplerShadowMap, At, 0).r; z[15] = texelFetch(SamplerShadowMap, At + 3, 0).r; z[3] = texelFetch(SamplerShadowMap, At + ivec2(3, 0), 0).r; z[12] = texelFetch(SamplerShadowMap, At + ivec2(0, 3), 0).r;
+        if (z[0] < zThin && z[15] < zThin && z[3] < zThin && z[12] < zThin) return vec3(0.0);      // (and what is that deep here is dark through another's map too)
+        for (int q = 1; q < 15; ++q) if (q != 3 && q != 12) z[q] = texelFetch(SamplerShadowMap, At + ivec2(q & 3, q >> 2), 0).r;      // (the corners read already)
         T[n] = SkinTent(z, U - floor(U), M.A, M.B, d0, Dist / d0, C[n]) * SkinGraze(2.0 * d0 * M.Tn / float(M.Texels), -dot(N, L));
         ++n;
     }
