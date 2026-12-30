@@ -3556,6 +3556,276 @@ namespace xlionrender
         }
     }
 
+    // The air (xLION_Docs areas/render_pipeline/plans/volumetrics_proposal_2026-12-30.md; shaders/xlionrender_air.glsl): the level's Fog,
+    // FogVolume and Smoke components (air_settings, xlionrender_scene_components.h), taken each frame by setAir. Measurement only
+    // (environment): XLION_AIR_STEPS "most in fog, in the ball, the longest in fog (m)", XLION_AIR_VIEW 1 (L and T in the picture),
+    // XLION_AIR_JITTER 0, XLION_AIR_GRID N (step 2: the ball's light from an N^3 grid; only without the fog's grid), XLION_AIR_FROXEL
+    // "GX GY read" (the fog's grid, GX x GY x 64 cells along the camera's rays, lit once a frame; default 128 72 4 - read bit 0 the fast
+    // filtered read, bit 1 a test: the ball's chord walked even when empty, bit 2 the hidden cells skipped; 0: the fog walked per pixel),
+    // XLION_AIR_FROXEL_COST (the lighting's cost split), XLION_AIR_DUMP (airPass)
+    namespace
+    {
+        constexpr int froxel_slices_v = 64;      // (step 2b: the fog's grid's slices - 8 x 8 tiles in its 2D targets)
+        struct air_setup
+        {
+            air_settings m_S;            // (the level's, this frame)
+            bool  m_bOn = false;
+            float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
+            int   m_Froxel[3]{ 128, 72, 4 };    // (step 2b: GX, GY, the read)
+            int   m_FroxelCost = 8;            // (bit 3, the cheap sun from three levels finer: the leak test's choice, records/2026-12-30_air_step2b_partA.md; XLION_AIR_FROXEL_COST overrides)
+        };
+        air_setup& AirState() noexcept
+        {
+            static air_setup s = []
+            {
+                air_setup A;
+                if( const char* p = xlionrender::Env("XLION_AIR_STEPS") ) (void)xlionrender::Scan(p, "%f %f %f", &A.m_Steps[0], &A.m_Steps[1], &A.m_Steps[2]);
+                if( const char* p = xlionrender::Env("XLION_AIR_VIEW") )     A.m_View = float(std::atof(p));
+                if( const char* p = xlionrender::Env("XLION_AIR_JITTER") )   A.m_Jitter = float(std::atof(p));
+                if( const char* p = xlionrender::Env("XLION_AIR_GRID") )     A.m_Grid = float(std::clamp((std::atoi(p) / 8) * 8, 0, 128));
+                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL") )   { A.m_Froxel[0] = A.m_Froxel[1] = A.m_Froxel[2] = 0; (void)xlionrender::Scan(p, "%d %d %d", &A.m_Froxel[0], &A.m_Froxel[1], &A.m_Froxel[2]); }
+                A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
+                if( A.m_Froxel[0] > 0 && !xlionrender::Env("XLION_AIR_GRID") ) A.m_Grid = 64;      // (with the fog's grid the ball has its own grid of light: 2026-12-31)
+                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
+                return A;
+            }();
+            return s;
+        }
+        const air_setup& AirSetup() noexcept { return AirState(); }
+        bool A_BallOn( const air_setup& A ) noexcept { return A.m_bOn && A.m_S.m_bBall && A.m_Grid > 0; }      // (the ball's grid is filled only while a Smoke is in the level)
+    }
+
+    // This frame's air from the level (the renderer's scene): what the components say; a second Fog or Smoke, a fifth box, said once
+    void instance::setAir( const scene& Scene ) noexcept
+    {
+        auto& A = AirState();
+        const auto& S = Scene.m_Air;
+        const bool bWasOn = A.m_bOn;
+        A.m_S = S; A.m_bOn = S.m_bOn; A.m_Far = S.m_Far; A.m_Surfaces = S.m_bSurfaces ? 1.0f : 0.0f;
+        static int s_Fogs = 0, s_Boxes = 0, s_Balls = 0;
+        char Note[256];
+        const auto Say = [&]( bool bNow ) { if( bNow ) { std::printf("FOG: %s\n", Note); xlionrender::UserNotice(Note); } };
+        if( S.m_nFogs > 1 && S.m_nFogs != s_Fogs ) { std::snprintf(Note, sizeof(Note), "%d Fog components in the level - only the first one found is used; remove the others", S.m_nFogs); Say(true); }
+        if( S.m_nBoxesSeen > air_settings::max_boxes_v && S.m_nBoxesSeen != s_Boxes ) { std::snprintf(Note, sizeof(Note), "%d FogVolume boxes in the level - only %d are drawn; the others are left out", S.m_nBoxesSeen, air_settings::max_boxes_v); Say(true); }
+        if( S.m_nBalls > 1 && S.m_nBalls != s_Balls ) { std::snprintf(Note, sizeof(Note), "%d Smoke components in the level - one is drawn for now (the first one found); the others are left out", S.m_nBalls); Say(true); }
+        s_Fogs = S.m_nFogs; s_Boxes = S.m_nBoxesSeen; s_Balls = S.m_nBalls;
+        if( A.m_bOn != bWasOn )
+        {
+            if( A.m_bOn ) std::printf("AIR on: fog %g a metre at y %g, fading over %g m, whiteness %g, to %g m; %d boxes; smoke %s; grid %d x %d x 64 read %d\n", S.m_FogDensity, S.m_FogFloor, S.m_FogHeight, S.m_FogWhite, S.m_Far, S.m_nBoxes, S.m_bBall ? "yes" : "no", A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]);
+            else std::printf("AIR off\n");
+            std::fflush(stdout);
+        }
+    }
+
+    bool instance::airOn() noexcept { return AirSetup().m_bOn; }
+
+    void instance::fillAir( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept
+    {
+        Light.m_Air = {};
+        const auto& A = AirSetup();
+        if( !A.m_bOn ) return;
+        const auto& S = A.m_S;
+        Light.m_Air[0] = { 1.0f, S.m_FogDensity, std::max(S.m_FogHeight, 1e-3f), S.m_FogWhite };
+        Light.m_Air[1] = { float(S.m_nBoxes), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[2] = { 0.0f, 0.0f, 0.0f, S.m_FogFloor };
+        for( int i = 0; i < S.m_nBoxes; ++i )
+        {
+            Light.m_Air[12 + 2 * i] = xmath::fvec4(S.m_BoxLo[i], S.m_BoxDensity[i]);
+            Light.m_Air[13 + 2 * i] = xmath::fvec4(S.m_BoxHi[i], 0.0f);
+        }
+        Light.m_Air[3] = xmath::fvec4(S.m_BallAt, S.m_bBall ? S.m_BallRadius : 0.0f);
+        Light.m_Air[4] = { S.m_bBall ? S.m_BallDensity : 0.0f, S.m_BallEdge, S.m_BallWhite, S.m_GlowRadius };
+        Light.m_Air[5] = xmath::fvec4(S.m_bBall ? S.m_Glow : xmath::fvec3(0, 0, 0), A.m_Steps[0]);
+        Light.m_Air[6] = { A.m_Steps[1], A.m_View, A.m_Jitter, View.m_AirBall.m_Private && A_BallOn(A) ? A.m_Grid : 0.0f };      // (the grid read only once it is made: airPass)
+        Light.m_Air[7] = { float(m_Device.getFrameIndex() % 64), A.m_Far, A.m_Surfaces, A.m_Steps[2] };
+        // the pixel's angle: between the rays through the middle and one pixel above it
+        const auto C2W = W2C.Inverse();
+        const auto Ray = [&]( float y ) { const xmath::fvec4 P = C2W * xmath::fvec4(0.0f, y, 0.5f, 1.0f); return xmath::fvec3(P.m_X, P.m_Y, P.m_Z).NormalizeCopy(); };
+        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[11] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
+        {
+            Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
+            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
+            if( m_pAirGlassView == &View )
+                Light.m_Air[11] = { 1.0f, 1.0f / float(std::max(View.m_Width, 1)), 1.0f / float(std::max(View.m_Height, 1)), 0.0f };      // (glass reads the grid, slot 13)
+        }
+    }
+
+    // The air's pass: View.m_Air from the lit picture and the depth (the materials' layout, as the sun's mask), copied back into the lit picture.
+    // XLION_AIR_DUMP=<path without ending>: while <path>.req exists, the picture of the frame before is written to <path>.raw (half floats,
+    // rgba, rows from the top) and <path>.txt (width height, its clip -> camera-centred world by rows, its eye), and <path>.req is removed
+    void instance::airPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
+    {
+        if( !m_AirPipeline.m_Private ) return;
+        if( View.m_Air.m_Private && (View.m_Air.getTextureDimensions()[0] != View.m_Width || View.m_Air.getTextureDimensions()[1] != View.m_Height) )
+        {
+            m_Device.Destroy(std::move(View.m_AirInstance)); m_Device.Destroy(std::move(View.m_AirPass)); m_Device.Destroy(std::move(View.m_Air));
+            m_Device.Destroy(std::move(View.m_AirGridPass)); m_Device.Destroy(std::move(View.m_AirGridNew)); m_Device.Destroy(std::move(View.m_AirGrid));
+            m_Device.Destroy(std::move(View.m_AirFar));
+            m_Device.Destroy(std::move(View.m_AirBallPass)); m_Device.Destroy(std::move(View.m_AirBallNew)); m_Device.Destroy(std::move(View.m_AirBall));
+        }
+        if( !View.m_Air.m_Private )
+        {
+            if( m_Device.Create(View.m_Air, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = View.m_Width, .m_Height = View.m_Height, .m_isGamma = false, .m_pName = "Render target: air" }) ) return;
+            auto Att = std::array{ xgpu::renderpass::attachment{ View.m_Air } };
+            if( m_Device.Create(View.m_AirPass, { .m_Attachments = Att, .m_bClearOnRender = false }) ) return;
+            // (step 2b: the fog's grid, XLION_AIR_FROXEL: its local field lit in m_AirGridNew (8 GX x 8 GY), summed by m_AirSumCompute into m_AirGrid
+            // (16 GX x 8 GY: the local field, then the sums), which the walk reads in slot 3)
+            if( const int GX = AirSetup().m_Froxel[0], GY = AirSetup().m_Froxel[1]; GX > 0 && m_AirSumCompute.m_Private )
+            {
+                if( m_Device.Create(View.m_AirGridNew, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 8 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_pName = "Render target: air grid (fill)" }) ) return;
+                if( m_Device.Create(View.m_AirGrid,    { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 16 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: air grid" }) ) return;
+                auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirGridNew } };
+                if( m_Device.Create(View.m_AirGridPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
+                if( m_Device.Create(View.m_AirFar,     { .m_Format = xgpu::texture::format::R32_SFLOAT, .m_Width = GX, .m_Height = GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: air grid's far" }) ) return;
+            }
+            // (step 2: the ball's grid of light, XLION_AIR_GRID (default 64 with the fog's grid, 2026-12-31): filled in m_AirBallNew, copied into
+            // m_AirBall, which the ball's walk reads in slot 5 - its light without the lights' code at every step: the walk with every light cost 6.8 ms)
+            if( const int N = int(AirSetup().m_Grid); N > 0 )
+            {
+                const auto GW = std::uint32_t(8 * N), GH = std::uint32_t(N * N / 8);
+                if( m_Device.Create(View.m_AirBallNew, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = int(GW), .m_Height = int(GH), .m_isGamma = false, .m_pName = "Render target: air ball (fill)" }) ) return;
+                if( m_Device.Create(View.m_AirBall,    { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = int(GW), .m_Height = int(GH), .m_isGamma = false, .m_pName = "Render target: air ball" }) ) return;
+                auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirBallNew } };
+                if( m_Device.Create(View.m_AirBallPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
+            }
+            auto Textures = std::array<xgpu::texture*, 6>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr, View.m_AirBall.m_Private ? &View.m_AirBall : nullptr };
+            auto Bindings = LitBindings(Textures, true);
+            if( m_Device.Create(View.m_AirInstance, { .m_PipeLine = m_AirPipeline, .m_SamplersBindings = Bindings }) ) return;
+        }
+        if( !View.m_AirInstance.m_Private ) return;
+        static const char* s_pDump = xlionrender::Env("XLION_AIR_DUMP");
+        if( s_pDump && bMain && std::filesystem::exists(std::string(s_pDump) + ".req") )
+        {
+            std::vector<std::byte> Raw; int W = 0, H = 0;
+            // (<path>.req holding a number N > 1: N frames in a row, the k-th as <path>_<N - k>, the request counting down - a trail frame by frame)
+            int nReq = 1;
+            if( std::FILE* f = std::fopen((std::string(s_pDump) + ".req").c_str(), "r") ) { if( std::fscanf(f, "%d", &nReq) != 1 ) nReq = 1; std::fclose(f); }
+            const std::string Out = nReq > 1 ? std::string(s_pDump) + "_" + std::to_string(nReq) : std::string(s_pDump);
+            if( m_Device.ReadTexture(View.m_Air, Raw, W, H, 0, 0, View.m_Width, View.m_Height) == nullptr )
+            {
+                if( std::FILE* f = std::fopen((Out + ".raw").c_str(), "wb") ) { std::fwrite(Raw.data(), 1, Raw.size(), f); std::fclose(f); }
+                if( std::FILE* f = std::fopen((Out + ".txt").c_str(), "w") )
+                {
+                    std::fprintf(f, "%d %d\n", View.m_Width, View.m_Height);
+                    for( int r = 0; r < 4; ++r ) std::fprintf(f, "%.9g %.9g %.9g %.9g\n", View.m_AirPrevC2W(r, 0), View.m_AirPrevC2W(r, 1), View.m_AirPrevC2W(r, 2), View.m_AirPrevC2W(r, 3));
+                    std::fprintf(f, "%.9g %.9g %.9g\n", View.m_AirPrevEye.m_X, View.m_AirPrevEye.m_Y, View.m_AirPrevEye.m_Z); std::fclose(f);
+                }
+                std::error_code Ec;
+                if( nReq > 1 ) { if( std::FILE* f = std::fopen((std::string(s_pDump) + ".req").c_str(), "w") ) { std::fprintf(f, "%d", nReq - 1); std::fclose(f); } }      // (the last as <path>)
+                else std::filesystem::remove(std::string(s_pDump) + ".req", Ec);
+                std::printf("AIRDUMP %s %d x %d (%zu bytes)\n", s_pDump, View.m_Width, View.m_Height, Raw.size()); std::fflush(stdout);
+            }
+        }
+        static const bool s_bEnvTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr; const bool bTimes = bMain && s_bEnvTimes;
+        static double s_Sum = 0.0, s_Fill = 0.0, s_Add = 0.0, s_Far = 0.0; static int s_n = 0;
+        const int  GX = View.m_AirGridPass.m_Private ? AirSetup().m_Froxel[0] : 0, GY = AirSetup().m_Froxel[1];
+        const int  NGrid = View.m_AirBallPass.m_Private && A_BallOn(AirSetup()) ? int(AirSetup().m_Grid) : 0;
+        if( std::vector<std::uint64_t> Ns; bTimes && m_AirTimes.getResults(Ns) && Ns.size() >= 6 && Ns[1] > Ns[0] )
+        {
+            s_Sum += double(Ns[1] - Ns[0]) * 1e-6; s_Fill += (NGrid || GX) && Ns[3] > Ns[2] ? double(Ns[3] - Ns[2]) * 1e-6 : 0.0; s_Add += GX && Ns[5] > Ns[4] ? double(Ns[5] - Ns[4]) * 1e-6 : 0.0; s_Far += GX && Ns.size() >= 8 && Ns[7] > Ns[6] ? double(Ns[7] - Ns[6]) * 1e-6 : 0.0;
+            if( ++s_n == 120 )
+            {
+                if( GX ) std::printf("AIRMS %d x %d: %.3f ms (the read and the smoke's walk); the fog's grid %d x %d x %d lit in %.3f ms, summed in %.3f ms; its columns' far in %.3f ms\n", View.m_Width, View.m_Height, s_Sum / 120.0, GX, GY, froxel_slices_v, s_Fill / 120.0, s_Add / 120.0, s_Far / 120.0);
+                else     std::printf("AIRMS %d x %d: %.3f ms (the walk); the grid %d^3 filled in %.3f ms\n", View.m_Width, View.m_Height, s_Sum / 120.0, NGrid, s_Fill / 120.0);
+                std::fflush(stdout); s_Sum = s_Fill = s_Add = s_Far = 0.0; s_n = 0;
+            }
+        }
+        std::array<xgpu::buffer*, 2> Buffers{ &m_LightRing, &m_CellRing };
+        if( NGrid > 0 )
+        {
+            {
+                auto GCmd = Window.StartRenderPass(View.m_AirBallPass);
+                if( bTimes && !GX ) GCmd.WriteTimestamp(m_AirTimes, 2);
+                GCmd.setViewport(0.0f, 0.0f, float(8 * NGrid), float(NGrid * NGrid / 8));
+                GCmd.setScissor(0, 0, 8 * NGrid, NGrid * NGrid / 8);
+                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * NGrid), float(NGrid * NGrid / 8), float(NGrid), 0.0f) };
+                GCmd.setPipelineInstance(View.m_AirInstance, Buffers);
+                GCmd.setDynamicUBO(m_LightUBO, 1);
+                GCmd.setBuffer(m_FullscreenVB);
+                GCmd.setBuffer(m_FullscreenIB);
+                GCmd.setPushConstants(Push);
+                GCmd.Draw(3);
+                if( bTimes && !GX ) GCmd.WriteTimestamp(m_AirTimes, 3);
+            }
+            Window.CopyTexture(View.m_AirBallNew, View.m_AirBall, 8 * NGrid, NGrid * NGrid / 8);
+        }
+        if( GX > 0 )
+        {
+            if( AirSetup().m_Froxel[2] & 4 )
+            {   // (step 2b: how far each column is seen, so the lighting skips the hidden cells - shaders/xlionrender_air_far_comp.glsl)
+                struct { xmath::fmat4 m_C2W; std::int32_t m_GX, m_GY, m_W, m_H; float m_Far, m_P0, m_P1, m_P2; } FarPush{ W2C.Inverse(), GX, GY, View.m_Width, View.m_Height, AirSetup().m_Far, 0, 0, 0 };
+                const xgpu::texture* FIn[]  = { &View.m_Depth };
+                const xgpu::texture* FOut[] = { &View.m_AirFar };
+                if( bTimes ) Window.WriteTimestamp(m_AirTimes, 6);
+                Window.Dispatch(m_AirFarCompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(FIn, 1), std::span<const xgpu::texture* const>(FOut, 1), &FarPush, sizeof(FarPush), (GX + 7) / 8, (GY + 7) / 8);
+                if( bTimes ) Window.WriteTimestamp(m_AirTimes, 7);
+            }
+            {
+                auto GCmd = Window.StartRenderPass(View.m_AirGridPass);
+                if( bTimes ) GCmd.WriteTimestamp(m_AirTimes, 2);
+                GCmd.setViewport(0.0f, 0.0f, float(8 * GX), float(8 * GY));
+                GCmd.setScissor(0, 0, 8 * GX, 8 * GY);
+                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * GX), float(8 * GY), 0.0f, 1.0f) };
+                GCmd.setPipelineInstance(View.m_AirInstance, Buffers);
+                GCmd.setDynamicUBO(m_LightUBO, 1);
+                GCmd.setBuffer(m_FullscreenVB);
+                GCmd.setBuffer(m_FullscreenIB);
+                GCmd.setPushConstants(Push);
+                GCmd.Draw(3);
+                if( bTimes ) GCmd.WriteTimestamp(m_AirTimes, 3);
+            }
+            if( bTimes ) Window.WriteTimestamp(m_AirTimes, 4);
+            struct { std::int32_t m_GX, m_GY, m_N, m_Pad; float m_Near, m_Far, m_Pad1, m_Pad2; } SumPush{ GX, GY, froxel_slices_v, 0, 0.1f, AirSetup().m_Far, 0.0f, 0.0f };
+            const xgpu::texture* In[]  = { &View.m_AirGridNew };
+            const xgpu::texture* Out[] = { &View.m_AirGrid };
+            Window.Dispatch(m_AirSumCompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(In, 1), std::span<const xgpu::texture* const>(Out, 1), &SumPush, sizeof(SumPush), (GX + 7) / 8, (GY + 7) / 8);
+            if( bTimes ) Window.WriteTimestamp(m_AirTimes, 5);
+            if( bMain && m_AirGlassGrid.m_Private && m_AirGlassGrid.getTextureDimensions()[0] == 16 * GX && m_AirGlassGrid.getTextureDimensions()[1] == 8 * GY )
+            {   // (glass reads the main view's grid in slot 13 of the lit pipelines: Output_PBR's AirOverGlass, xlionrender_air.glsl)
+                Window.CopyTexture(View.m_AirGrid, m_AirGlassGrid, 16 * GX, 8 * GY);
+                m_pAirGlassView = &View;
+            }
+        }
+        {
+            auto ACmd = Window.StartRenderPass(View.m_AirPass);
+            if( bTimes ) ACmd.WriteTimestamp(m_AirTimes, 0);
+            ACmd.setViewport(0.0f, 0.0f, float(View.m_Width), float(View.m_Height));
+            ACmd.setScissor(0, 0, View.m_Width, View.m_Height);
+            struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(View.m_Width), float(View.m_Height), 0.0f, 0.0f) };
+            static_assert(sizeof(Push) == 80);
+            ACmd.setPipelineInstance(View.m_AirInstance, Buffers);
+            ACmd.setDynamicUBO(m_LightUBO, 1);
+            ACmd.setBuffer(m_FullscreenVB);
+            ACmd.setBuffer(m_FullscreenIB);
+            ACmd.setPushConstants(Push);
+            ACmd.Draw(3);
+            if( bTimes ) ACmd.WriteTimestamp(m_AirTimes, 1);
+        }
+        Window.CopyTexture(View.m_Air, View.m_HDR, View.m_Width, View.m_Height);
+        View.m_AirPrevC2W = W2C.Inverse(); View.m_AirPrevEye = Eye;
+        auto& G = View.m_Graph;
+        const int rgHDR = G.Resource("Render target: HDR colour", rg::lifetime::FRAME), rgDepth = G.Resource("Render target: depth", rg::lifetime::FRAME), rgAir = G.Resource("Render target: air", rg::lifetime::FRAME);
+        if( NGrid > 0 )
+        {
+            const int rgNew = G.Resource("Render target: air ball (fill)", rg::lifetime::FRAME), rgGrid = G.Resource("Render target: air ball", rg::lifetime::FRAME);
+            { const int S = G.Begin("air: the ball's grid of light", "Render target: air ball (fill)"); G.Write(S, rgNew, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the ball's grid where the walk reads it", "copy Render target: air ball"); G.Read(S, rgNew, rg::usage::TRANSFER_SRC); G.Write(S, rgGrid, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the ball's grid read", "Render target: air ball"); G.Read(S, rgGrid, rg::usage::SAMPLED); }
+        }
+        if( GX > 0 )
+        {
+            const int rgNew = G.Resource("Render target: air grid (fill)", rg::lifetime::FRAME), rgGrid = G.Resource("Render target: air grid", rg::lifetime::FRAME);
+            if( AirSetup().m_Froxel[2] & 4 ) { const int S = G.Begin("air: the fog's grid's far", "instance: m_AirFarCompute"); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, G.Resource("Render target: air grid's far", rg::lifetime::FRAME), rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the fog's grid lit", "Render target: air grid (fill)"); G.Write(S, rgNew, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the fog's grid summed", "instance: m_AirSumCompute"); G.Read(S, rgNew, rg::usage::SAMPLED); G.Write(S, rgGrid, rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the fog's grid read", "Render target: air grid"); G.Read(S, rgGrid, rg::usage::SAMPLED); }
+        }
+        { const int S = G.Begin("air", "Render target: air"); G.Read(S, rgHDR, rg::usage::SAMPLED); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, rgAir, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
+        { const int S = G.Begin("air: back into the lit image", "copy Render target: air"); G.Read(S, rgAir, rg::usage::TRANSFER_SRC); G.Write(S, rgHDR, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
+    }
+
     void instance::renderScenePass( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
     {
         m_pTailRecords = nullptr;
@@ -3616,6 +3886,7 @@ namespace xlionrender
                 Light.m_ShadowLevels[2].m_X = s_bGridDefault ? 1.0f : 0.0f;
                 static const bool s_bNoLocalShadows = xlionrender::Env("XLION_NO_LOCAL_SHADOWS") != nullptr;     // (measurement: the lamps' shadow taps' share of the shading)
                 Light.m_ShadowParams = { s_bNoLocalShadows ? 0.0f : float(sunAtlasWidth()), float(localTableBase()), float(m_LocalPages.getSetup().SlotsPerRow()), m_LocalPages.ResolutionBias() };     // the local lights' pages
+                fillAir(Light, View, W2C);      // (the air: shaders/xlionrender_air.glsl)
                 const auto& VS = m_VSM.getSetup();
                 static const int s_DiscTaps = [] { const char* p = xlionrender::Env("XLION_VSM_DISC_TAPS"); return p ? std::atoi(p) : 0; }();      // (measurement: overrides the sun's)
                 // (one tap while the sun turns: its pages rebuild every epoch then and the disc's taps cost 1 to 2.6 ms; a turning sun's soft edge is a blur anyway. XLION_VSM_MOVING_TAPS=<n>, 0: off)
@@ -5423,7 +5694,16 @@ namespace xlionrender
             }
 
             if( pSplit ) Cmd.WriteTimestamp(*pSplit, 3);
-            if( m_bSkin && createCullTargets(View) == nullptr ) { CmdPass.reset(); skinPass(Window, View, W2C, bMain); CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); if( !Blended.empty() ) DeclareBlended(View.m_Graph); }      // (the scene pass ends for it, then goes on)
+            {   // the skin's pass and the air's: the scene pass ends for them, then goes on
+                const bool bSkin = m_bSkin && createCullTargets(View) == nullptr, bAir = airOn() && bMain;
+                if( bSkin || bAir )
+                {
+                    CmdPass.reset();
+                    if( bSkin ) skinPass(Window, View, W2C, bMain);
+                    if( bAir )  airPass(Window, View, W2C, Eye, bMain);      // (after the skin's, which reads the marks in the alpha; before the blended draws, which walk to their own depth)
+                    CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); if( !Blended.empty() ) DeclareBlended(View.m_Graph);
+                }
+            }
             // The blended ones, over everything (ponytail: sorted per submesh by its draw's box center; per-pixel order would need OIT)
             std::sort(Blended.begin(), Blended.end(), [](const blended_draw& a, const blended_draw& b) { return a.m_Priority != b.m_Priority ? a.m_Priority < b.m_Priority : a.m_Distance > b.m_Distance; });
             pBound = nullptr;
@@ -6126,7 +6406,7 @@ namespace xlionrender
         // (the first frame's capture used to read them undefined: a Vulkan validation error)
         if( !m_bProbeAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ProbeAtlasClearPass); m_bProbeAtlasReady = true; }
         if( !m_bShadowAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ShadowClearPass); m_bShadowAtlasReady = true; }
-        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); }
+        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); setAir(Scene); }
         if( pTS ) Window.WriteTimestamp(*pTS, 1);
         { XPROFILE_SCOPE("Render: instances"); XPROFILE_GPU_SCOPE(Window, "Render: instances"); updateInstances(Window, Scene, Eye); }
         if( pTS ) Window.WriteTimestamp(*pTS, 2);

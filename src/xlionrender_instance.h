@@ -433,6 +433,11 @@ namespace xlionrender
         void                        updateEnvironment( xgpu::window& Window, const scene& Scene )               noexcept;
         void                        renderScenePass ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
         void                        skinPass        ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, bool bMain ) noexcept;
+        // The air (volumetrics_proposal_2026-12-30.md step 1, XLION_AIR): its numbers into the lighting block; its pass over the lit picture, after the skin's
+        void                        fillAir         ( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept;
+        void                        setAir          ( const scene& Scene ) noexcept;      // (this frame's Fog, FogVolume and Smoke)
+        void                        airPass         ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
+        static bool                 airOn           () noexcept;
         // The selection's outline (Scene.m_SelectedUser's draw): its triangles into the view's mask, then the outline over m_Output (before the overlays)
         void                        renderOutline   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye ) noexcept;
         void                        renderDebugView ( xgpu::window& Window, render_view& View, bool bAutoExposure ) noexcept;      // View.m_DebugImage over m_Output (before the overlays)
@@ -525,6 +530,14 @@ namespace xlionrender
         xgpu::shader                m_SkinShader;                   // light inside the skin, blurred on the screen (XLION_SKIN; xlionrender_skin_comp.glsl)
         xgpu::compute               m_SkinCompute;
         xgpu::timestamps            m_SkinTimes;
+        xgpu::pipeline              m_AirPipeline;                  // the air pass (shaders/xlionrender_air_frag.glsl), in the materials' layout
+        xgpu::timestamps            m_AirTimes;
+        xgpu::shader                m_AirSumShader;                 // step 2b: the fog's grid summed from the eye (shaders/xlionrender_air_sum_comp.glsl)
+        xgpu::compute               m_AirSumCompute;
+        xgpu::shader                m_AirFarShader;                 // step 2b: how far each column of the fog's grid is seen (shaders/xlionrender_air_far_comp.glsl)
+        xgpu::compute               m_AirFarCompute;
+        xgpu::texture               m_AirGlassGrid;                 // step 2b: the main view's fog grid copied for glass (slot 13 of every lit pipeline; XLION_AIR_FROXEL at Init)
+        const void*                 m_pAirGlassView = nullptr;      // (the view whose grid it holds: fillAir tells only that view's glass to read it)
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)
@@ -991,7 +1004,7 @@ namespace xlionrender
         // The environment probe (features/environment; shaders/xlionrender_environment*.glsl): the sky into an octahedral source, the
         // source prefiltered into a roughness atlas, the split-sum DFG table. Lit pipelines bind the atlas and the table at samplers
         // 8 and 9 (0-7: the shadow atlas and the material's textures, padded with white).
-        static constexpr int        lit_samplers_v          = 13;           // + 10: the probe atlas, 11: the sun's shadow mask, 12: its contact shadow
+        static constexpr int        lit_samplers_v          = 14;           // + 10: the probe atlas, 11: the sun's shadow mask, 12: its contact shadow, 13: the fog's grid for glass
         static constexpr int        env_source_size_v       = 256;
         static constexpr int        env_dfg_size_v          = 64;
         static constexpr int        env_source_levels_v     = 6;            // the source pyramid: 256 .. 8 (filtered importance sampling)

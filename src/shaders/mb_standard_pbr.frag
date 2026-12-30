@@ -149,6 +149,7 @@ layout(set = 2, binding = 1) uniform lighting_uniforms
 	mat4 TailW2C;                        // its camera-centred world -> clip (the screen trace)
 	vec4 TailTrace;                      // the screen trace: x its length (world units; 0: none), y steps, z the depth's thickness (fraction of the view depth)
 	vec4 TailBvh;                        // P4: the GI's BVH for the tail's shadow rays - x 1 on, y its TLAS root, z its primitives' offset (ints as float bits)
+	vec4 Air[20];                        // the air: fog, a ball of smoke (xlionrender_air.glsl; appended)
 #endif
 } UBOLight;
 
@@ -272,9 +273,15 @@ vec3 TransformNotmalToWorld( vec3 inNormal )
 }
 
 #ifndef XLION_LDR_OUTPUT
+#define XLION_AIR_SURFACES      // (the lamps' light on surfaces cut by the air: xlionrender_air.glsl)
 #include "xlionrender_local_lights.glsl"
 #include "xlionrender_environment.glsl"
 #include "xlionrender_shadow_vsm.glsl"
+// SIZE TRAP (2026-12-30): everything included here is compiled into EVERY material. A loop that calls the lights' shadow code at several
+// places inlines it each time: the glass material grew 2.45x (107k to 263k words) and the driver ended the editor - exit 1, nothing logged -
+// the first time a pane was drawn. Keep heavy loops out of material shaders (read a grid made once a frame instead), and after a change
+// compare the materials' sizes with main's: xLION_Docs tools/material_hashes.py sizes <main project>
+#include "xlionrender_air.glsl"
 #endif
 #ifndef XLIONRENDER_SHADOW_VSM_GLSL
 #define VSMDebugOr(Lit) (Lit)
@@ -516,6 +523,7 @@ vec3 PBRLighting
 	const bool bSunFacing = saturate(dot(N, normalize(UBOLight.wSpaceLightPos.xyz))) >= 1e-4 || UBOLight.VSMParams2.w >= 2.0;
 #endif
 	float Shadow = TILE_ABLATE(4u) ? 1.0 : UBOLight.wSpaceLightPos.w == 0.0 ? (bSunFacing ? SunShadowMasked(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, FaceN) : 0.0) : 1.0;
+	if (Shadow > 0.0 && UBOLight.wSpaceLightPos.w == 0.0) Shadow *= AirTowardsSurface(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, normalize(UBOLight.wSpaceLightPos.xyz), 200.0);      // (the smoke's shadow, the air's loss: xlionrender_air.glsl)
 #endif
 	// xLIONRender: W == 0 is a directional light (XYZ = direction towards the light, no falloff); W > 0 a point
 	// light with that falloff radius. (The original treated W == 0 as a zero-radius point light: always black.)

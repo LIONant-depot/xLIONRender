@@ -846,6 +846,71 @@ namespace xlionrender
         )
     };
 
+    // The fog (xLION_Docs areas/render_pipeline/plans/volumetrics_proposal_2026-12-30.md; shaders/xlionrender_air.glsl): fog by height in front of
+    // everything the camera sees and on glass, lit by the sun and the lamps with their shadows (beams through gaps). The entity's height is the
+    // fog's floor: thickest there, thinner above. One per level: the first one found (a second is reported once in the log)
+    struct fog
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "Fog" };
+
+        float           m_Density       = 0.06f;            // extinction a metre at the floor: you see about 3 / Density metres (0.06: 50 m)
+        float           m_HeightFade    = 2.5f;             // the fog thins by e (to about a third) every this many metres above its floor
+        float           m_Whiteness     = 0.9f;             // the share of the light it meets that the fog scatters (albedo): 1 white fog, low a dark smoky haze
+        float           m_Distance      = 100.0f;           // how far from the camera the fog is computed; the sky is that far away
+        bool            m_bShadowsOnSurfaces = true;        // the fog and smoke between a light and a surface dim that light
+
+        XPROPERTY_DEF
+        ( "Fog", fog
+        , obj_member<"Density",    &fog::m_Density, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"How thick the fog is at its floor (the entity's height). You see about 3 / Density metres through it: 0.06 is 50 m, 0.3 is 10 m">>
+        , obj_member<"HeightFade", &fog::m_HeightFade, member_ui<float>::scroll_bar<0.1f, 50.0f>, member_help<"How fast the fog thins above its floor: it falls to about a third every this many metres. Small: a low ground fog; large: fog everywhere">>
+        , obj_member<"Whiteness",  &fog::m_Whiteness, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"How much of the light it meets the fog sends on: 1 a white, bright fog; low a dark haze that mostly hides">>
+        , obj_member<"Distance",   &fog::m_Distance, member_ui<float>::scroll_bar<10.0f, 1000.0f>, member_help<"How far from the camera the fog is computed, in metres. The sky counts as this far away">>
+        , obj_member<"ShadowsOnSurfaces", &fog::m_bShadowsOnSurfaces, member_help<"The fog and smoke between a light and a surface dim that light (a smoke cloud's shadow on the floor)">>
+        )
+    };
+
+    // A box of thicker fog around the entity (its position the middle, not turned), added to the Fog's. Up to 4 per level; more are reported
+    // once in the log and not drawn
+    struct fog_volume
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "FogVolume" };
+
+        xmath::fvec3    m_Size          = { 2.0f, 1.2f, 2.0f };     // the box, metres across
+        float           m_Density       = 0.5f;             // extinction a metre added inside it
+
+        XPROPERTY_DEF
+        ( "FogVolume", fog_volume
+        , obj_member<"Size",    &fog_volume::m_Size, member_help<"The box of thicker fog, in metres, around the entity (not turned with it). Up to 4 boxes in a level">>
+        , obj_member<"Density", &fog_volume::m_Density, member_ui<float>::scroll_bar<0.0f, 5.0f>, member_help<"How much thicker the fog is inside the box: you see about 3 / Density metres through it">>
+        )
+    };
+
+    // A ball of smoke at the entity, soft at its edge, with an optional glowing core (a fire's smoke). One per level for now: a second is
+    // reported once in the log and not drawn (several: a planned step, records/2026-12-30_air_step2b_partA.md)
+    struct smoke
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "Smoke" };
+
+        float           m_Radius        = 0.8f;             // metres
+        float           m_Density       = 6.0f;             // extinction a metre inside
+        float           m_SoftEdge      = 0.15f;            // metres over which it fades out at its edge
+        float           m_Whiteness     = 0.8f;             // the share of the light it meets that it scatters (albedo)
+        float           m_GlowRadius    = 0.25f;            // the glowing core's radius (0: none)
+        xmath::fvec3    m_GlowColor     = { 1.0f, 0.37f, 0.08f };
+        float           m_GlowIntensity = 6.0f;             // light added a metre in the core
+
+        XPROPERTY_DEF
+        ( "Smoke", smoke
+        , obj_member<"Radius",        &smoke::m_Radius, member_ui<float>::scroll_bar<0.05f, 20.0f>, member_help<"The smoke ball's size, in metres. One Smoke per level for now">>
+        , obj_member<"Density",       &smoke::m_Density, member_ui<float>::scroll_bar<0.0f, 50.0f>, member_help<"How thick the smoke is: you see about 3 / Density metres into it">>
+        , obj_member<"SoftEdge",      &smoke::m_SoftEdge, member_ui<float>::scroll_bar<0.0f, 5.0f>, member_help<"How far in from its edge the smoke fades from nothing to full, in metres">>
+        , obj_member<"Whiteness",     &smoke::m_Whiteness, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"How much of the light it meets the smoke sends on: 1 white steam, low black smoke">>
+        , obj_member<"GlowRadius",    &smoke::m_GlowRadius, member_ui<float>::scroll_bar<0.0f, 5.0f>, member_help<"A glowing core inside the smoke (a fire), in metres. 0: none">>
+        , obj_member<"GlowColor",     &smoke::m_GlowColor>
+        , obj_member<"GlowIntensity", &smoke::m_GlowIntensity, member_ui<float>::scroll_bar<0.0f, 50.0f>, member_help<"How bright the core glows">>
+        )
+    };
+
     // A reflection probe at the entity's position (scene::reflection_probe): the renderer captures the scene around it - static and
     // moving objects alike - and surfaces in its box reflect it, box-projected, by roughness (the rough reflections; the traced ones
     // serve the sharp: Environment's ReflectionMaxRoughness). Captured nearest to the camera first, a few faces a frame, again when
@@ -1015,6 +1080,9 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(seat,        "Rendering", 65)
     XSCRIPT_REGISTER_COMPONENT(expression,  "Rendering", 57)      // (above the Skinned Mesh and the long Animation: the mood is what is set most often)
     XSCRIPT_REGISTER_COMPONENT(reflection_probe_component, "Rendering", 60)
+    XSCRIPT_REGISTER_COMPONENT(fog,         "Rendering", 66)
+    XSCRIPT_REGISTER_COMPONENT(fog_volume,  "Rendering", 67)
+    XSCRIPT_REGISTER_COMPONENT(smoke,       "Rendering", 68)
     XSCRIPT_REGISTER_COMPONENT(mesh_material, "Deprecated", 57)     // (old files: the editor moves it into the Mesh, UpgradeOldMaterials; not offered to add)
 }
 

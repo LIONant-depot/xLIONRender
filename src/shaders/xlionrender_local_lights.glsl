@@ -426,6 +426,10 @@ float LocalLampMaps(in const LocalLightData Ld, in const vec3 Receiver, in const
 }
 float LocalLampMaps(in const LocalLightData Ld, in const vec3 Receiver) { return LocalLampMaps(Ld, Receiver, false); }
 
+#ifdef XLION_AIR_SURFACES
+float AirTowardsSurface(in const vec3 World, in const vec3 Dir, in const float Dist);      // (xlionrender_air.glsl)
+#endif
+
 // Its shadow at the surface (1 lit .. 0 shadowed)
 #ifdef XLION_TILE_PIXEL
 float TileContact(in const vec3 P, in const vec3 ToLight);      // (xlionrender_tile_pixel.glsl)
@@ -565,6 +569,9 @@ vec3 LocalLight(in const int i, in const vec3 N, in const vec3 V, in const float
     LOCAL_COUNT(5u)
     const float Sh = LocalLightShadow(i, N);
     if (Sh <= 0.0) LOCAL_COUNT(6u) else LOCAL_COUNT(7u)
+#ifdef XLION_AIR_SURFACES
+    if (Sh > 0.0) { const vec3 ToL = LocalLightList[int(UBOLight.LocalBase.x) + i].PosRadius.xyz - In.wSpacePosition.xyz; const float D = length(ToL); return Direct * (Sh * AirTowardsSurface(In.wSpacePosition.xyz + UBOLight.CameraPos.xyz, ToL / max(D, 1e-6), D)); }      // (the smoke's shadow, the air's loss: xlionrender_air.glsl)
+#endif
     return Direct * Sh;
 }
 

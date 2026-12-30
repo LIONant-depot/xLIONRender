@@ -31,6 +31,14 @@ namespace xlionrender
         return It == g_Systems.end() ? nullptr : It->second;
     }
 
+    std::uint32_t LatestNotice(const char** ppText) noexcept
+    {
+        static char s_Text[512] = {};
+        const auto Seq = ReadNotice(s_Text, sizeof(s_Text));
+        if( ppText ) *ppText = s_Text;
+        return Seq;
+    }
+
     bool Init(xgpu::device& Device) noexcept
     {
         g_pDevice = &Device;

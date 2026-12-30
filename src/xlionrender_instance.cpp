@@ -147,6 +147,15 @@ namespace xlionrender
         constexpr std::uint32_t s_SunMaskFrag[] = {
             #include "xlionrender_sun_mask_frag.h"
         };
+        constexpr std::uint32_t s_AirFrag[] = {
+            #include "xlionrender_air_frag.h"
+        };
+        constexpr std::uint32_t s_AirSumComp[] = {
+            #include "xlionrender_air_sum_comp.h"
+        };
+        constexpr std::uint32_t s_AirFarComp[] = {
+            #include "xlionrender_air_far_comp.h"
+        };
         constexpr std::uint32_t s_VSMBoundsComp[] = {
             #include "xlionrender_vsm_bounds_comp.h"
         };
@@ -395,6 +404,7 @@ namespace xlionrender
         Samplers[9]  = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[10] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[12] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
+        Samplers[13] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp };
         Samplers[11] = { .m_bDisableAnisotropy = true, .m_AddressMode = Clamp, .m_MipmapMag = xgpu::pipeline::sampler::mipmap_sampler::NEAREST, .m_MipmapMin = xgpu::pipeline::sampler::mipmap_sampler::NEAREST, .m_MipmapMode = xgpu::pipeline::sampler::mipmap_mode::NEAREST };
         return Samplers;
     }
@@ -410,6 +420,7 @@ namespace xlionrender
         Bindings.emplace_back(m_ProbeAtlas);
         Bindings.emplace_back(m_SunMaskTex.m_Private ? m_SunMaskTex : m_SunMaskDummy);
         Bindings.emplace_back(m_ContactTex.m_Private ? m_ContactTex : m_WhiteTexture);
+        Bindings.emplace_back(m_AirGlassGrid.m_Private ? m_AirGlassGrid : m_WhiteTexture);      // (13: the fog's grid for glass, step 2b)
         return Bindings;
     }
 
@@ -485,6 +496,12 @@ namespace xlionrender
         {
             const std::uint32_t Zero = 0u;
             const auto          Mips = std::array{ xgpu::texture::setup::mip_size{ sizeof(Zero) } };
+            {   // (step 2b: the fog's grid for glass - before anything binds LitBindings; always made, as a level may add a Fog at any time: 9.4 MB at 128 x 72)
+                int GX = 128, GY = 72;
+                if( const char* pF = xlionrender::Env("XLION_AIR_FROXEL") ) { GX = GY = 0; (void)xlionrender::Scan(pF, "%d %d", &GX, &GY); }
+                if( GX > 0 && GY > 0 )
+                    if( auto Err = Device.Create(m_AirGlassGrid, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 16 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: the fog's grid for glass" }); Err ) return Err;
+            }
             if( const char* pContact = xlionrender::Env("XLION_CONTACT"); pContact && std::atof(pContact) > 0.0 )      // (before anything binds LitBindings)
                 if( auto Err = Device.Create(m_ContactTex, { .m_Format = xgpu::texture::format::R32_SFLOAT, .m_Width = sun_mask_w_v, .m_Height = sun_mask_h_v, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: contact shadow" }); Err ) return Err;
             if( auto Err = Device.Create(m_SunMaskDummy, { .m_Format = xgpu::texture::format::R32_UINT, .m_Width = 1, .m_Height = 1, .m_MipSizes = Mips
@@ -683,6 +700,31 @@ namespace xlionrender
                 Setup.m_DepthStencil.m_bDepthWriteEnable = true;
                 Setup.m_DepthStencil.m_DepthCompare      = xgpu::pipeline::depth_stencil::depth_compare::ALWAYS;
                 if( auto Err = Device.Create(m_TailFromSharpPipeline, Setup); Err ) return Err;
+            }
+            // the air (shaders/xlionrender_air_frag.glsl; XLION_AIR): a full-screen pass in the materials' layout as the sun's mask - the shadow atlas
+            // in slot 0, the depth and the lit picture in 1 and 2; the lighting block, the lights and their cells. Its instances: airPass
+            {
+                xgpu::shader AirFrag, FullVert;
+                if( auto Err = Device.Create(AirFrag,  { .m_Type = xgpu::shader::type::bit::FRAGMENT, .m_Sharer = SPIRV(s_AirFrag) }); Err ) return Err;
+                if( auto Err = Device.Create(FullVert, { .m_Type = xgpu::shader::type::bit::VERTEX,   .m_Sharer = SPIRV(s_FullscreenVert) }); Err ) return Err;
+                auto AirShaders = std::array<const xgpu::shader*, 2>{ &AirFrag, &FullVert };
+                auto AirBinds = std::array
+                { xgpu::pipeline::uniform_binds{ .m_BindIndex = 1, .m_Usage = { .m_bFragment = true }, .m_Type = xgpu::pipeline::uniform_binds::type::UBO_DYNAMIC }
+                , xgpu::pipeline::uniform_binds{ .m_BindIndex = 3, .m_Usage = { .m_bFragment = true }, .m_Type = xgpu::pipeline::uniform_binds::type::SSBO_STATIC }   // lights
+                , xgpu::pipeline::uniform_binds{ .m_BindIndex = 4, .m_Usage = { .m_bFragment = true }, .m_Type = xgpu::pipeline::uniform_binds::type::SSBO_STATIC }   // light cells
+                };
+                const auto AirSamplers = LitSamplers();
+                xgpu::pipeline::setup Setup{ .m_VertexDescriptor = m_FullscreenVD, .m_Shaders = AirShaders, .m_PushConstantsSize = 80, .m_UniformBinds = AirBinds, .m_Samplers = AirSamplers };
+                Setup.m_Primitive.m_Cull = xgpu::pipeline::primitive::cull::NONE;
+                Setup.m_DepthStencil.m_bDepthTestEnable  = false;
+                Setup.m_DepthStencil.m_bDepthWriteEnable = false;
+                if( auto Err = Device.Create(m_AirPipeline, Setup); Err ) return Err;
+                if( auto Err = Device.Create(m_AirTimes, { .m_Count = 8 }); Err ) return Err;
+                // (step 2b: the fog's grid summed from the eye, a thread a column: shaders/xlionrender_air_sum_comp.glsl)
+                if( auto Err = Device.Create(m_AirSumShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirSumComp) }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirSumCompute, { .m_pShader = &m_AirSumShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 32, .m_pName = "instance: m_AirSumCompute" }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirFarShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirFarComp) }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirFarCompute, { .m_pShader = &m_AirFarShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 96, .m_pName = "instance: m_AirFarCompute" }); Err ) return Err;
             }
             // the sun's shadow mask (shaders/xlionrender_sun_mask_frag.glsl; XLION_SUN_MASK): a full-screen pass over the G-buffer prepass in
             // the materials' layout - the shadow atlas in slot 0, the prepass's depth, normal and ids in 1-3; the lighting block, the lights
@@ -2245,6 +2287,9 @@ namespace xlionrender
         if( View.m_GPreId.m_Private )          m_Device.Destroy(std::move(View.m_GPreId));
         if( View.m_SunMaskInstance.m_Private ) m_Device.Destroy(std::move(View.m_SunMaskInstance));
         if( View.m_SunMaskPass.m_Private )     m_Device.Destroy(std::move(View.m_SunMaskPass));
+        if( View.m_AirInstance.m_Private )     m_Device.Destroy(std::move(View.m_AirInstance));
+        if( View.m_AirPass.m_Private )         m_Device.Destroy(std::move(View.m_AirPass));
+        if( View.m_Air.m_Private )             m_Device.Destroy(std::move(View.m_Air));
         if( View.m_GIClassifyInstance.m_Private ) m_Device.Destroy(std::move(View.m_GIClassifyInstance));
         if( View.m_GIGatherInstance.m_Private )   m_Device.Destroy(std::move(View.m_GIGatherInstance));
         if( View.m_GIGatherTable.m_Private )      ReleaseBuffer(View.m_GIGatherTable);
@@ -2285,3 +2330,4 @@ namespace xlionrender
         return true;
     }
 }
+
