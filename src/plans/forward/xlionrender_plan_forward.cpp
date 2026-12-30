@@ -3646,8 +3646,7 @@ namespace xlionrender
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
-            static const bool s_bBallFroxel = [] { const char* p = xlionrender::Env("XLION_AIR_BALL_FROXEL"); return p && p[0] == '1'; }();      // (a test, 2026-12-31: the ball in the fog's grid instead of its walk - too coarse for dense smoke, records/2026-12-30_air_step2b_partA.md)
-            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), s_bBallFroxel ? 1.0f : 0.0f, 0.0f };
+            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
             if( m_pAirGlassView == &View )
                 Light.m_Air[11] = { 1.0f, 1.0f / float(std::max(View.m_Width, 1)), 1.0f / float(std::max(View.m_Height, 1)), 0.0f };      // (glass reads the grid, slot 13)
         }

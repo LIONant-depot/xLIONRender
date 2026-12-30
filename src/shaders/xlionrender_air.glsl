@@ -312,7 +312,7 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
         // share is below that). Past the grid's far end (Air[7].y) the fog is walked as before
         const vec2  xy = AirFroxelXY(Dir);
         const float tGrid = min(tEnd, UBOLight.Air[7].y);
-        if (!bBall || UBOLight.Air[10].z > 0.5) AirFroxelPrefix(xy, tGrid, L, T);      // (Air[10].z: the ball is in the grid too)
+        if (!bBall) AirFroxelPrefix(xy, tGrid, L, T);
         else
         {
             if (b0 > 0.0) AirFroxelPrefix(xy, b0, L, T);
