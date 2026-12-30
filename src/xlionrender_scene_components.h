@@ -1107,7 +1107,7 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(light_sun,   "Rendering", 53)
     XSCRIPT_REGISTER_COMPONENT(light_point, "Rendering", 54)
     XSCRIPT_REGISTER_COMPONENT(light_spot,  "Rendering", 55)
-    XSCRIPT_REGISTER_COMPONENT(model_lights, "Rendering", 66)
+    XSCRIPT_REGISTER_COMPONENT(model_lights, "Rendering", 69)
     XSCRIPT_REGISTER_COMPONENT(environment, "Rendering", 56)
     XSCRIPT_REGISTER_COMPONENT(skinned_mesh, "Rendering", 58)
     XSCRIPT_REGISTER_COMPONENT(animation,   "Rendering", 59)
