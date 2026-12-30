@@ -33,6 +33,10 @@ namespace xlionrender
 {
     XLIONRENDER_API bool Init (xgpu::device& Device) noexcept;
 
+    // The renderer's latest note for the person (a second Fog or Smoke in a level; xlionrender_env.h UserNotice): its count, which grows
+    // with each new note, and its text. Here, not inline: the note is kept in this DLL, and an inline function's static has one copy per module
+    XLIONRENDER_API std::uint32_t LatestNotice (const char** ppText) noexcept;
+
     // ViewportW/H (pixels) size the selected entity's outline width in screen space - see
     // xlionrender_renderer.h's own comment on the outline pass.
     // pWorld: the xecs::game_mgr::instance whose entities to draw (each open Level has its own).

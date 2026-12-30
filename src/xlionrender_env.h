@@ -8,13 +8,40 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef _WIN32
+namespace xlionrender::details_env      // (kernel32's two calls, declared here so the switches need not include windows.h)
+{
+    extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA( const char* pName, char* pBuffer, unsigned long Size );
+    extern "C" __declspec(dllimport) int           __stdcall SetEnvironmentVariableA( const char* pName, const char* pValue );
+}
+#endif
+
 namespace xlionrender
 {
     // A note for the person using the editor (a second Fog in a level: instance::setAir): kept here, shown by the editor as a toast once
-    // (LevelEditor_AppFrame.h polls NoticeSeq); a game has no editor and only the log line
-    inline std::uint32_t& NoticeSeq() noexcept { static std::uint32_t s = 0; return s; }
-    inline char* NoticeText() noexcept { static char s[512] = {}; return s; }
-    inline void UserNotice( const char* pText ) noexcept { std::snprintf(NoticeText(), 512, "%s", pText); ++NoticeSeq(); }
+    // (LevelEditor_AppFrame.h polls it through xlionrender::LatestNotice); a game has no editor and only the log line
+    // The note is kept in the process's environment (XLION_RENDER_NOTICE, "<count> <text>"), not in a static: the renderer's code is in more
+    // than one module of the editor's process (2026-12-31: the note written at one address, read at another), and the process's environment
+    // is one for all of them
+    inline std::uint32_t ReadNotice( char* pText, std::size_t Size ) noexcept
+    {
+        char Buf[600] = {};
+#ifdef _WIN32
+        if( details_env::GetEnvironmentVariableA("XLION_RENDER_NOTICE", Buf, sizeof(Buf)) == 0 ) return 0;
+#endif
+        char* pEnd = nullptr;
+        const auto Seq = std::uint32_t(std::strtoul(Buf, &pEnd, 10));
+        if( pText && Size ) std::snprintf(pText, Size, "%s", pEnd && *pEnd == ' ' ? pEnd + 1 : "");
+        return Seq;
+    }
+    inline void UserNotice( const char* pText ) noexcept
+    {
+        char Buf[600];
+        std::snprintf(Buf, sizeof(Buf), "%u %s", ReadNotice(nullptr, 0) + 1, pText);
+#ifdef _WIN32
+        details_env::SetEnvironmentVariableA("XLION_RENDER_NOTICE", Buf);
+#endif
+    }
 
     // The feel switch's bits this frame (xlioncore::game::m_FeelOff, copied by the animation system at the start of its update; the poser reads it)
     inline std::uint32_t& FeelOff() noexcept { static std::uint32_t s = 0; return s; }
