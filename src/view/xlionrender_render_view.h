@@ -251,7 +251,8 @@ namespace xlionrender
         xgpu::pipeline_instance m_AirInstance;
         xgpu::texture           m_AirGridNew;           // (step 2, XLION_AIR_GRID: the ball's grid of light, filled here, copied into m_AirGrid, read by the walk in slot 3)
         xgpu::texture           m_AirGrid;
-        xgpu::texture           m_AirFar;                       // step 2b: how far each column of the fog's grid is seen (GX x GY, r32f)
+        xgpu::texture           m_AirFar;
+        mutable float           m_AirCellAngle = 0;             // (step 2b: a grid cell's angle, filled by fillAir, read by the fog's page requests a frame later)                       // step 2b: how far each column of the fog's grid is seen (GX x GY, r32f)
         xgpu::renderpass        m_AirGridPass;
         xmath::fmat4            m_AirPrevC2W{};         // (XLION_AIR_DUMP: the frame m_Air holds - its clip -> camera-centred world, its eye)
         xmath::fvec3            m_AirPrevEye{};

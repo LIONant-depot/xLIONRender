@@ -436,6 +436,7 @@ namespace xlionrender
         // The air (volumetrics_proposal_2026-12-30.md step 1, XLION_AIR): its numbers into the lighting block; its pass over the lit picture, after the skin's
         void                        fillAir         ( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept;
         void                        airPass         ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
+        void                        airRequestPass  ( xgpu::window& Window, render_view& View, int Slot, int nBits ) noexcept;      // step 2b: the fog's own requests for the sun's pages
         static bool                 airOn           () noexcept;
         // The selection's outline (Scene.m_SelectedUser's draw): its triangles into the view's mask, then the outline over m_Output (before the overlays)
         void                        renderOutline   ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye ) noexcept;
@@ -535,6 +536,8 @@ namespace xlionrender
         xgpu::compute               m_AirSumCompute;
         xgpu::shader                m_AirFarShader;                 // step 2b: how far each column of the fog's grid is seen (shaders/xlionrender_air_far_comp.glsl)
         xgpu::compute               m_AirFarCompute;
+        xgpu::shader                m_AirRequestShader;             // step 2b: the fog's own requests for the sun's pages (shaders/xlionrender_air_request_comp.glsl)
+        xgpu::compute               m_AirRequest;
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)
