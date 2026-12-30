@@ -17,6 +17,7 @@
 //   [8] x the pixel's angle (its footprint a metre away), yzw: step 2
 //   [9] step 2b, the fog's grid (froxels; 0: off): x its columns GX, y its rows GY, z its slices N, w the read (bit 0: the fast filtered read,
 //       bit 1: a test - the ball's chord is walked even when it holds nothing)        [10] x a cell's angle
+//   [11] x 1: glass reads the grid (slot 13 of the lit pipelines, the main view's copy), yz 1 / the view's size
 #ifndef XLIONRENDER_AIR_GLSL
 #define XLIONRENDER_AIR_GLSL
 
@@ -204,15 +205,29 @@ vec3 AirGridRead(in const vec3 W)
     return Sum;
 }
 #endif
-#ifdef XLION_AIR_PASS
+#ifndef XLION_AIR_PASS
+layout(binding = 13) uniform sampler2D AirGlassGrid;      // (step 2b: the main view's fog grid, for glass - instance::m_AirGlassGrid)
+#define XLION_AIR_GRID_TEX AirGlassGrid
+vec2 g_AirGlassXY = vec2(0.0);
+bool AirFroxelReady() { return UBOLight.Air[9].x > 0.5 && UBOLight.Air[11].x > 0.5; }
+#else
+#define XLION_AIR_GRID_TEX AirGrid
+bool AirFroxelReady() { return UBOLight.Air[9].x > 0.5; }
+#endif
 // Step 2b part A, the fog's grid (Air[9]; air_step2b_design_2026-12-30.md): the local field (j, sigma_t a cell) and the summed one (L, T from the
 // eye to each cell's far boundary), side by side in AirGrid (slot 3; xlionrender_air_sum_comp.glsl). A cell's xy from the camera-centred point's
 // projection (g_AirW2C), its slice from the distance along its ray. Within a slice the field is constant, across x and y read bilinearly
 bool g_AirFroxel = false;      // (the walk's stretch: the fog from the local field, the ball by formula)
+#ifdef XLION_AIR_PASS
 mat4 g_AirW2C;
+#endif
 float AirSliceT(in const int k) { return k <= 0 ? 0.0 : 0.1 * pow(UBOLight.Air[7].y / 0.1, float(k) / UBOLight.Air[9].z); }
 int AirSliceOf(in const float d) { return clamp(int(floor(UBOLight.Air[9].z * log(max(d, 0.1) / 0.1) / log(UBOLight.Air[7].y / 0.1))), 0, int(UBOLight.Air[9].z) - 1); }
+#ifdef XLION_AIR_PASS
 vec2 AirFroxelXY(in const vec3 P) { const vec4 c = g_AirW2C * vec4(P, 1.0); return (c.xy / c.w * 0.5 + 0.5) * UBOLight.Air[9].xy; }
+#else
+vec2 AirFroxelXY(in const vec3 P) { return g_AirGlassXY; }      // (a pane's pixel: its ray's cell column, AirOverGlass)
+#endif
 vec4 AirFroxelFetch(in const vec2 xy, in const int k, in const int Half)      // (Half 0: the local field, 1: the summed one)
 {
     const ivec2 G = ivec2(UBOLight.Air[9].xy);
@@ -225,7 +240,7 @@ vec4 AirFroxelFetch(in const vec2 xy, in const int k, in const int Half)      //
     {
         const ivec2 e = ivec2(q & 1, q >> 1);
         const vec2  w = mix(vec2(1.0) - f, f, vec2(e));
-        S += (w.x * w.y) * texelFetch(AirGrid, o + clamp(i + e, ivec2(0), G - 1), 0);
+        S += (w.x * w.y) * texelFetch(XLION_AIR_GRID_TEX, o + clamp(i + e, ivec2(0), G - 1), 0);
     }
     return S;
 }
@@ -248,7 +263,6 @@ void AirFroxelPrefix(in const vec2 xy, in const float d, out vec3 L, out float T
 }
 // The local field at a camera-centred point: j (light added a metre) and sigma_t
 vec4 AirFroxelLocal(in const vec3 P) { return AirFroxelFetch(AirFroxelXY(P), AirSliceOf(length(P)), 0); }
-#endif
 vec3 AirLightAt(in const vec3 P, in const float Foot)
 {
 #ifdef XLION_AIR_PASS
@@ -267,10 +281,8 @@ void AirStretch(in const vec3 Dir, in const float t0, in const float t1, in cons
         const vec3  P = Dir * t;
         float k, s; vec3 g;
         vec4 F = vec4(0.0);
-#ifdef XLION_AIR_PASS
         if (g_AirFroxel) { AirBallMedium(P + UBOLight.CameraPos.xyz, k, s, g); F = AirFroxelLocal(P); k += F.a; }      // (the fog from its grid, the ball here)
         else
-#endif
         AirMedium(P + UBOLight.CameraPos.xyz, k, s, g);
         if (k <= 0.0 && dot(g, vec3(1.0)) <= 0.0 && dot(F.rgb, vec3(1.0)) <= 0.0) continue;
         vec3 S = g + F.rgb;
@@ -292,8 +304,7 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
     const int  nMax = int(UBOLight.Air[5].w), nBall = max(int(UBOLight.Air[6].x), 1);
     const float Step = max(UBOLight.Air[7].w, 1e-3);
     float t = 0.0;
-#ifdef XLION_AIR_PASS
-    if (UBOLight.Air[9].x > 0.5)
+    if (AirFroxelReady())
     {   // Step 2b: the fog from its grid. The smoke in three stretches (the review's rule): the summed fog from the eye to the chord's start a;
         // from a to b the ball's walk with the local fog added at each step (never the sum again); behind b to the surface the summed fog's
         // difference, (L(e) - L(b)) / T(b) and T(e) / T(b) - where the fog lets through less than 1e-4 to b, what lies behind is dropped (its
@@ -304,7 +315,10 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
         else
         {
             if (b0 > 0.0) AirFroxelPrefix(xy, b0, L, T);
-            g_AirGrid = UBOLight.Air[6].w > 0.5; g_AirFroxel = true;
+#ifdef XLION_AIR_PASS
+            g_AirGrid = UBOLight.Air[6].w > 0.5;
+#endif
+            g_AirFroxel = true;
             AirStretch(Dir, b0, b1, nBall, Jit, L, T);
             g_AirGrid = false; g_AirFroxel = false;
             if (tGrid > b1)
@@ -318,7 +332,6 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
         if (tEnd > UBOLight.Air[7].y && T > 1e-4) AirStretch(Dir, UBOLight.Air[7].y, tEnd, clamp(int(ceil((tEnd - UBOLight.Air[7].y) / Step)), 1, 16), Jit, L, T);
         return;
     }
-#endif
     if (bBall)
     {
         if (b0 > 0.0) AirStretch(Dir, 0.0, b0, clamp(int(ceil(b0 / Step)), 1, nMax), Jit, L, T);
@@ -344,6 +357,9 @@ void AirOverGlass(in const vec3 P, in const vec2 Px, inout vec3 Color, in const 
     if (!AirOn()) return;
     const float tEnd = length(P);
     vec3 L; float T;
+#ifndef XLION_AIR_PASS
+    g_AirGlassXY = Px * UBOLight.Air[11].yz * UBOLight.Air[9].xy;      // (step 2b: the pane's pixel's column of the grid, when it reads it)
+#endif
     AirWalk(P / max(tEnd, 1e-6), tEnd, AirJitter(Px), L, T);
     Color = T * Color + (vec3(1.0) - Trans) * L;
 }

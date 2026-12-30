@@ -538,6 +538,8 @@ namespace xlionrender
         xgpu::compute               m_AirFarCompute;
         xgpu::shader                m_AirRequestShader;             // step 2b: the fog's own requests for the sun's pages (shaders/xlionrender_air_request_comp.glsl)
         xgpu::compute               m_AirRequest;
+        xgpu::texture               m_AirGlassGrid;                 // step 2b: the main view's fog grid copied for glass (slot 13 of every lit pipeline; XLION_AIR_FROXEL at Init)
+        const void*                 m_pAirGlassView = nullptr;      // (the view whose grid it holds: fillAir tells only that view's glass to read it)
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)
@@ -1004,7 +1006,7 @@ namespace xlionrender
         // The environment probe (features/environment; shaders/xlionrender_environment*.glsl): the sky into an octahedral source, the
         // source prefiltered into a roughness atlas, the split-sum DFG table. Lit pipelines bind the atlas and the table at samplers
         // 8 and 9 (0-7: the shadow atlas and the material's textures, padded with white).
-        static constexpr int        lit_samplers_v          = 13;           // + 10: the probe atlas, 11: the sun's shadow mask, 12: its contact shadow
+        static constexpr int        lit_samplers_v          = 14;           // + 10: the probe atlas, 11: the sun's shadow mask, 12: its contact shadow, 13: the fog's grid for glass
         static constexpr int        env_source_size_v       = 256;
         static constexpr int        env_dfg_size_v          = 64;
         static constexpr int        env_source_levels_v     = 6;            // the source pyramid: 256 .. 8 (filtered importance sampling)
