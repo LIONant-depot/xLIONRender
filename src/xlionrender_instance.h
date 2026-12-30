@@ -469,6 +469,7 @@ namespace xlionrender
         xgpu::device::error*        createTailTargets  ( render_view& View )                                    noexcept;
         xgpu::device::error*        createSharpTargets ( render_view& View )                                    noexcept;     // (the records grow by the full-size region)
         void                        destroyTailTargets ( render_view& View )                                    noexcept;
+        void                        renderMoverMotion  ( xgpu::window& Window, const scene& Scene, render_view& View, bool bPlan ) noexcept;     // (the TAA's motion of the characters without the full-size G-buffer)
         void                        renderTail         ( xgpu::window& Window, const scene& Scene, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, details::ubo_lighting& Light, bool bPlan ) noexcept;
         xgpu::pipeline              m_TailFromSharpPipeline;        // the half-size thin G-buffer from the full-size one (no second scene draw)
         xgpu::pipeline              m_ForwardGBPipeline, m_StaticGeomGBPipeline, m_TailPipeline;     // the built-in materials' G-buffer variants; the tail pass

@@ -138,6 +138,7 @@ namespace xlionrender
         xmath::fvec3            m_JitterNdc{ 0, 0, 0 };
         xmath::fmat4            m_TailPrevW2CNoJit{};
         xmath::fmat4            m_GIScreenPrevW2CNoJit{};
+        bool                    m_bMoverMotionOnly = false;  // this frame's full-size motion is the skinned movers' alone (no sharp reflections: the TAA's own pass)
         int                     m_SharpMotionFrame = -1;     // the TAA frame the full-size G-buffer's motion was drawn in (C22: the TAA reads it then)
         std::array<xgpu::texture, 2> m_TAAVel;          // the TAA's motion a pixel, px (rg16f): this frame's written, last frame's read where the pixel was - velocity disocclusion
         int                     m_TAAVelFrames = 0;     // (frames written since made: last frame's is read only once both were written - a storage image is undefined before)
