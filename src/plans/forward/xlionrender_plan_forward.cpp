@@ -3573,6 +3573,7 @@ namespace xlionrender
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
             int   m_Froxel[3]{ 0, 0, 0 };      // (step 2b: GX, GY, the read)
             int   m_FroxelCost = 0;            // (step 2b's experiments: XLION_AIR_FROXEL_COST, the lighting's cost split)
+            float m_FroxelHistory = 0;         // (step 2b: XLION_AIR_FROXEL_HISTORY, the new frame's weight against the last frame's light, 0 off)
         };
         const air_setup& AirSetup() noexcept
         {
@@ -3595,6 +3596,7 @@ namespace xlionrender
                 A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
                 if( A.m_Froxel[0] > 0 ) A.m_Grid = 0;
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
+                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_HISTORY") ) A.m_FroxelHistory = std::clamp(float(std::atof(p)), 0.0f, 1.0f);
                 if( A.m_bOn ) { std::printf("AIR on: at %g %g %g, fog %g %g %g, box k %g, ball r %g k %g, steps %g %g %g, view %g, grid %g, froxels %d x %d x 64 read %d\n", A.m_At[0], A.m_At[1], A.m_At[2], A.m_Fog[0], A.m_Fog[1], A.m_Fog[2], A.m_Box[6], A.m_Ball[3], A.m_Ball[4], A.m_Steps[0], A.m_Steps[1], A.m_Steps[2], A.m_View, A.m_Grid, A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]); std::fflush(stdout); }
                 return A;
             }();
@@ -3625,7 +3627,12 @@ namespace xlionrender
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
-            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
+            // (history: Air[10].z the new frame's weight, 0 without a last frame; Air[11].xyz this eye less the last frame's - its cells' camera-centred
+            // points move by it; w 1: the light point jittered within the cell)
+            const bool bHist = A.m_FroxelHistory > 0.0f && View.m_bAirHistory;
+            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), bHist ? A.m_FroxelHistory : 0.0f, 0.0f };
+            const xmath::fvec4 Eye = Light.m_CameraPos;
+            Light.m_Air[11] = { Eye.m_X - View.m_AirPrevEye.m_X, Eye.m_Y - View.m_AirPrevEye.m_Y, Eye.m_Z - View.m_AirPrevEye.m_Z, A.m_FroxelHistory > 0.0f ? 1.0f : 0.0f };
         }
     }
 
@@ -3639,7 +3646,7 @@ namespace xlionrender
         {
             m_Device.Destroy(std::move(View.m_AirInstance)); m_Device.Destroy(std::move(View.m_AirPass)); m_Device.Destroy(std::move(View.m_Air));
             m_Device.Destroy(std::move(View.m_AirGridPass)); m_Device.Destroy(std::move(View.m_AirGridNew)); m_Device.Destroy(std::move(View.m_AirGrid));
-            m_Device.Destroy(std::move(View.m_AirFar));
+            m_Device.Destroy(std::move(View.m_AirFar)); m_Device.Destroy(std::move(View.m_AirGridPrev)); View.m_bAirHistory = false;
         }
         if( !View.m_Air.m_Private )
         {
@@ -3655,6 +3662,8 @@ namespace xlionrender
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirGridNew } };
                 if( m_Device.Create(View.m_AirGridPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
                 if( m_Device.Create(View.m_AirFar,     { .m_Format = xgpu::texture::format::R32_SFLOAT, .m_Width = GX, .m_Height = GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: air grid's far" }) ) return;
+                if( AirSetup().m_FroxelHistory > 0.0f && m_Device.Create(View.m_AirGridPrev, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 8 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_pName = "Render target: air grid (last frame)" }) ) return;
+                View.m_bAirHistory = false;
             }
             // (step 2: the ball's grid of light, XLION_AIR_GRID: filled in m_AirGridNew, copied into m_AirGrid, which the walk reads in slot 3)
             else if( const int N = int(AirSetup().m_Grid); N > 0 )
@@ -3665,7 +3674,8 @@ namespace xlionrender
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirGridNew } };
                 if( m_Device.Create(View.m_AirGridPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
             }
-            auto Textures = std::array<xgpu::texture*, 5>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr };
+            auto Textures = std::array<xgpu::texture*, 6>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr,
+                                                           View.m_AirGridPrev.m_Private ? &View.m_AirGridPrev : nullptr };
             auto Bindings = LitBindings(Textures, true);
             if( m_Device.Create(View.m_AirInstance, { .m_PipeLine = m_AirPipeline, .m_SamplersBindings = Bindings }) ) return;
         }
@@ -3674,16 +3684,22 @@ namespace xlionrender
         if( s_pDump && bMain && std::filesystem::exists(std::string(s_pDump) + ".req") )
         {
             std::vector<std::byte> Raw; int W = 0, H = 0;
+            // (<path>.req holding a number N > 1: N frames in a row, the k-th as <path>_<N - k>, the request counting down - a trail frame by frame)
+            int nReq = 1;
+            if( std::FILE* f = std::fopen((std::string(s_pDump) + ".req").c_str(), "r") ) { if( std::fscanf(f, "%d", &nReq) != 1 ) nReq = 1; std::fclose(f); }
+            const std::string Out = nReq > 1 ? std::string(s_pDump) + "_" + std::to_string(nReq) : std::string(s_pDump);
             if( m_Device.ReadTexture(View.m_Air, Raw, W, H, 0, 0, View.m_Width, View.m_Height) == nullptr )
             {
-                if( std::FILE* f = std::fopen((std::string(s_pDump) + ".raw").c_str(), "wb") ) { std::fwrite(Raw.data(), 1, Raw.size(), f); std::fclose(f); }
-                if( std::FILE* f = std::fopen((std::string(s_pDump) + ".txt").c_str(), "w") )
+                if( std::FILE* f = std::fopen((Out + ".raw").c_str(), "wb") ) { std::fwrite(Raw.data(), 1, Raw.size(), f); std::fclose(f); }
+                if( std::FILE* f = std::fopen((Out + ".txt").c_str(), "w") )
                 {
                     std::fprintf(f, "%d %d\n", View.m_Width, View.m_Height);
                     for( int r = 0; r < 4; ++r ) std::fprintf(f, "%.9g %.9g %.9g %.9g\n", View.m_AirPrevC2W(r, 0), View.m_AirPrevC2W(r, 1), View.m_AirPrevC2W(r, 2), View.m_AirPrevC2W(r, 3));
                     std::fprintf(f, "%.9g %.9g %.9g\n", View.m_AirPrevEye.m_X, View.m_AirPrevEye.m_Y, View.m_AirPrevEye.m_Z); std::fclose(f);
                 }
-                std::error_code Ec; std::filesystem::remove(std::string(s_pDump) + ".req", Ec);
+                std::error_code Ec;
+                if( nReq > 1 ) { if( std::FILE* f = std::fopen((std::string(s_pDump) + ".req").c_str(), "w") ) { std::fprintf(f, "%d", nReq - 1); std::fclose(f); } }      // (the last as <path>)
+                else std::filesystem::remove(std::string(s_pDump) + ".req", Ec);
                 std::printf("AIRDUMP %s %d x %d (%zu bytes)\n", s_pDump, View.m_Width, View.m_Height, Raw.size()); std::fflush(stdout);
             }
         }
@@ -3736,7 +3752,11 @@ namespace xlionrender
                 if( bTimes ) GCmd.WriteTimestamp(m_AirTimes, 2);
                 GCmd.setViewport(0.0f, 0.0f, float(8 * GX), float(8 * GY));
                 GCmd.setScissor(0, 0, 8 * GX, 8 * GY);
-                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * GX), float(8 * GY), 0.0f, 1.0f) };
+                // (history: the last frame's world -> clip about its own eye, rows x, y and w - the shader adds the eyes' difference, Air[11])
+                const xmath::fmat4 PW2C = View.m_AirPrevC2W.Inverse();
+                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; xmath::fvec4 m_Prev[3]; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * GX), float(8 * GY), 0.0f, 1.0f),
+                    { xmath::fvec4(PW2C(0, 0), PW2C(0, 1), PW2C(0, 2), PW2C(0, 3)), xmath::fvec4(PW2C(1, 0), PW2C(1, 1), PW2C(1, 2), PW2C(1, 3)), xmath::fvec4(PW2C(3, 0), PW2C(3, 1), PW2C(3, 2), PW2C(3, 3)) } };
+                static_assert(sizeof(Push) == 128);
                 GCmd.setPipelineInstance(View.m_AirInstance, Buffers);
                 GCmd.setDynamicUBO(m_LightUBO, 1);
                 GCmd.setBuffer(m_FullscreenVB);
@@ -3751,6 +3771,7 @@ namespace xlionrender
             const xgpu::texture* Out[] = { &View.m_AirGrid };
             Window.Dispatch(m_AirSumCompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(In, 1), std::span<const xgpu::texture* const>(Out, 1), &SumPush, sizeof(SumPush), (GX + 7) / 8, (GY + 7) / 8);
             if( bTimes ) Window.WriteTimestamp(m_AirTimes, 5);
+            if( View.m_AirGridPrev.m_Private ) { Window.CopyTexture(View.m_AirGridNew, View.m_AirGridPrev, 8 * GX, 8 * GY); View.m_bAirHistory = true; }      // (the next frame's history)
         }
         {
             auto ACmd = Window.StartRenderPass(View.m_AirPass);
