@@ -3572,7 +3572,7 @@ namespace xlionrender
             bool  m_bOn = false;
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
             int   m_Froxel[3]{ 128, 72, 4 };    // (step 2b: GX, GY, the read)
-            int   m_FroxelCost = 0;
+            int   m_FroxelCost = 8;            // (bit 3, the cheap sun from three levels finer: the leak test's choice, records/2026-12-30_air_step2b_partA.md; XLION_AIR_FROXEL_COST overrides)
         };
         air_setup& AirState() noexcept
         {
