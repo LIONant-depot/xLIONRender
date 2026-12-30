@@ -156,9 +156,6 @@ namespace xlionrender
         constexpr std::uint32_t s_AirFarComp[] = {
             #include "xlionrender_air_far_comp.h"
         };
-        constexpr std::uint32_t s_AirRequestComp[] = {
-            #include "xlionrender_air_request_comp.h"
-        };
         constexpr std::uint32_t s_VSMBoundsComp[] = {
             #include "xlionrender_vsm_bounds_comp.h"
         };
@@ -720,8 +717,6 @@ namespace xlionrender
                 if( auto Err = Device.Create(m_AirSumCompute, { .m_pShader = &m_AirSumShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 32, .m_pName = "instance: m_AirSumCompute" }); Err ) return Err;
                 if( auto Err = Device.Create(m_AirFarShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirFarComp) }); Err ) return Err;
                 if( auto Err = Device.Create(m_AirFarCompute, { .m_pShader = &m_AirFarShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 96, .m_pName = "instance: m_AirFarCompute" }); Err ) return Err;
-                if( auto Err = Device.Create(m_AirRequestShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirRequestComp) }); Err ) return Err;
-                if( auto Err = Device.Create(m_AirRequest, { .m_pShader = &m_AirRequestShader, .m_nBuffers = 3, .m_nTextures = 1, .m_PushConstantsSize = 48, .m_pName = "instance: m_AirRequest" }); Err ) return Err;
             }
             // the sun's shadow mask (shaders/xlionrender_sun_mask_frag.glsl; XLION_SUN_MASK): a full-screen pass over the G-buffer prepass in
             // the materials' layout - the shadow atlas in slot 0, the prepass's depth, normal and ids in 1-3; the lighting block, the lights

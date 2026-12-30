@@ -1055,7 +1055,6 @@ namespace xlionrender
             stage::Run(View.m_VSMRequestPlan, View.m_Stages, Window, View.m_Graph);
         }
         else Window.Dispatch(m_VSMRequest, Buffers, Textures, Push, sizeof(Push), (View.m_Width + 7) / 8, (View.m_Height + 7) / 8);
-        airRequestPass(Window, View, Slot, nBits);      // (the fog's own requests into the same slot, under their own cap: XLION_AIR_FROXEL_PAGES)
         Window.WriteTimestamp(m_VSMTimes, 1);
         const xgpu::buffer::copy C{ 0, Slot * nReq, nReq };
         Window.CopyBuffer(m_VSMReq, m_VSMReqHost, std::span{ &C, 1 });
@@ -3574,7 +3573,6 @@ namespace xlionrender
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
             int   m_Froxel[3]{ 0, 0, 0 };      // (step 2b: GX, GY, the read)
             int   m_FroxelCost = 0;            // (step 2b's experiments: XLION_AIR_FROXEL_COST, the lighting's cost split)
-            int   m_FroxelPages = 0;           // (step 2b: XLION_AIR_FROXEL_PAGES, the fog's own requests for the sun's pages - at most this many a frame; 0 none)
         };
         const air_setup& AirSetup() noexcept
         {
@@ -3597,7 +3595,6 @@ namespace xlionrender
                 A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
                 if( A.m_Froxel[0] > 0 ) A.m_Grid = 0;
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
-                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_PAGES") ) A.m_FroxelPages = std::atoi(p);      // (below 0: the report only, no requests - the surfaces' alone)
                 if( A.m_bOn ) { std::printf("AIR on: at %g %g %g, fog %g %g %g, box k %g, ball r %g k %g, steps %g %g %g, view %g, grid %g, froxels %d x %d x 64 read %d\n", A.m_At[0], A.m_At[1], A.m_At[2], A.m_Fog[0], A.m_Fog[1], A.m_Fog[2], A.m_Box[6], A.m_Ball[3], A.m_Ball[4], A.m_Steps[0], A.m_Steps[1], A.m_Steps[2], A.m_View, A.m_Grid, A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]); std::fflush(stdout); }
                 return A;
             }();
@@ -3629,45 +3626,12 @@ namespace xlionrender
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
             Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
-            View.m_AirCellAngle = Light.m_Air[10].m_X;      // (the fog's page requests, next frame: airRequestPass)
         }
     }
 
     // The air's pass: View.m_Air from the lit picture and the depth (the materials' layout, as the sun's mask), copied back into the lit picture.
     // XLION_AIR_DUMP=<path without ending>: while <path>.req exists, the picture of the frame before is written to <path>.raw (half floats,
     // rgba, rows from the top) and <path>.txt (width height, its clip -> camera-centred world by rows, its eye), and <path>.req is removed
-    // Step 2b: the fog's own requests for the sun's pages (shaders/xlionrender_air_request_comp.glsl), in this frame's request slot after the
-    // surfaces' (vsmRequestPass), from the grid's cells that the last frame's far pass saw. XLION_AIR_FROXEL_PAGES: the cap, new pages a frame
-    void instance::airRequestPass( xgpu::window& Window, render_view& View, int Slot, int nBits ) noexcept
-    {
-        const auto& A = AirSetup();
-        if( !A.m_bOn || A.m_FroxelPages == 0 || A.m_Froxel[0] <= 0 || !m_AirRequest.m_Private || !View.m_AirGrid.m_Private ) return;
-        static double s_Req = 0, s_New = 0, s_Capped = 0, s_Fine = 0, s_Coarse = 0, s_None = 0; static int s_n = 0;
-        static const bool s_bTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr;
-        if( s_bTimes && m_VSMReport.m_bCounters )
-        {
-            const auto& C = m_VSMReport.m_Counters; const double P = std::max(double(C[0]), 1.0);
-            s_New += std::min<double>(C[25], std::max(A.m_FroxelPages, 0)); s_Capped += C[26]; s_Req += m_VSMReport.m_RequestGpuMs; s_Fine += C[1] / P; s_Coarse += C[2] / P; s_None += C[3] / P;
-            if( ++s_n == 120 )
-            {
-                std::printf("AIRPAGES the fog asked for %.1f new pages a frame (cap %d; %.1f turned away); the surfaces' pixels: %.2f %% at their level, %.2f %% coarser, %.3f %% none; pages requested %d rendered %d rejected %d deferred %d resident %d; the request passes %.3f ms\n"
-                    , s_New / 120.0, A.m_FroxelPages, s_Capped / 120.0, 100.0 * s_Fine / 120.0, 100.0 * s_Coarse / 120.0, 100.0 * s_None / 120.0
-                    , m_VSM.m_Stats.m_Requested, m_VSM.m_Stats.m_Rendered, m_VSM.m_Stats.m_Rejected, m_VSM.m_Stats.m_Deferred, m_VSM.m_Stats.m_ResidentFine, s_Req / 120.0);
-                std::fflush(stdout); s_Req = s_New = s_Capped = s_Fine = s_Coarse = s_None = 0; s_n = 0;
-            }
-        }
-        if( A.m_FroxelPages < 0 ) return;
-        const int GX = A.m_Froxel[0], GY = A.m_Froxel[1];
-        const bool bFar = (A.m_Froxel[2] & 4) && View.m_AirFar.m_Private;
-        struct { std::uint32_t m_Frame, m_BitUints, m_GX, m_GY, m_N, m_Cap, m_UseFar, m_TableBase; float m_Near, m_Far, m_CellAngle, m_Pad1; } Push{
-            std::uint32_t(Slot), std::uint32_t(nBits), std::uint32_t(GX), std::uint32_t(GY), std::uint32_t(froxel_slices_v), std::uint32_t(A.m_FroxelPages), bFar ? 1u : 0u, std::uint32_t(vsmTableBase()),
-            0.1f, A.m_Far, View.m_AirCellAngle, 0.0f };
-        auto Buffers  = std::array<xgpu::buffer*, 3>{ &m_VSMFrames, &m_VSMReq, &m_CellRing };
-        auto Textures = std::array<const xgpu::texture*, 1>{ bFar ? &View.m_AirFar : &View.m_Depth };
-        Window.Dispatch(m_AirRequest, Buffers, Textures, &Push, sizeof(Push), (GX + 7) / 8, (GY + 7) / 8, froxel_slices_v);
-        View.m_Graph.Read(View.m_Graph.Begin("air: the fog's own page requests", "instance: m_AirRequest"), View.m_Graph.Resource("Shadows: VSM requests", rg::lifetime::FRAME), rg::usage::STORAGE);
-    }
-
     void instance::airPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
     {
         if( !m_AirPipeline.m_Private ) return;
