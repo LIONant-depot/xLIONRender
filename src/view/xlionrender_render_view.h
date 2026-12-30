@@ -164,7 +164,7 @@ namespace xlionrender
         // only for some switches are listed even when not made (m_Private null: "not made")
         template< typename T_FN > void ForEachImage( T_FN&& Fn ) noexcept
         {
-            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);      Fn("Render target: skin", m_Skin);      Fn("Render target: air", m_Air); Fn("Render target: air grid (fill)", m_AirGridNew); Fn("Render target: air grid", m_AirGrid);
+            Fn("Render target: HDR colour", m_HDR);               Fn("Render target: last frame's HDR", m_HDRPrev);      Fn("Render target: skin", m_Skin);      Fn("Render target: air", m_Air); Fn("Render target: air grid (fill)", m_AirGridNew); Fn("Render target: air grid", m_AirGrid); Fn("Render target: air ball (fill)", m_AirBallNew); Fn("Render target: air ball", m_AirBall);
             Fn("Render target: overlay source", m_OverlaySource);
             Fn("Render target: depth", m_Depth);                  Fn("Render target: prepass normals", m_GPreNormal);
             Fn("Render target: prepass ids", m_GPreId);           Fn("Render target: tile attributes", m_TileColor);
@@ -253,6 +253,8 @@ namespace xlionrender
         xgpu::texture           m_AirGrid;
         xgpu::texture           m_AirFar;                       // step 2b: how far each column of the fog's grid is seen (GX x GY, r32f)
         xgpu::renderpass        m_AirGridPass;
+        xgpu::texture           m_AirBallNew, m_AirBall;       // (the ball's grid of light, its own targets since 2026-12-31: beside the fog's grid, read by the walk in slot 5)
+        xgpu::renderpass        m_AirBallPass;
         xmath::fmat4            m_AirPrevC2W{};         // (XLION_AIR_DUMP: the frame m_Air holds - its clip -> camera-centred world, its eye)
         xmath::fvec3            m_AirPrevEye{};
         xmath::fmat4            m_SunMaskPrevW2C;       // the reuse (instance::m_SunMaskMode 6): last frame's camera-centred clip, its eye, the sun's parameters

@@ -11,7 +11,8 @@
 #define XLION_NO_GI_PIXEL
 #define XLION_TAIL_SCREEN
 #define XLION_AIR_PASS
-layout(binding = 3) uniform sampler2D AirGrid;      // (the ball's grid of light, step 2: xlionrender_air.glsl AirGridRead)
+layout(binding = 3) uniform sampler2D AirGrid;      // (the fog's grid, step 2b)
+layout(binding = 5) uniform sampler2D AirBallGrid;  // (the ball's grid of light, step 2: xlionrender_air.glsl AirGridRead)
 #include "mb_varying_definition_full.glsl"
 VaryingFull In;
 #include "mb_standard_pbr.frag"
@@ -48,12 +49,29 @@ void main()
         }
         const vec4  W = AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
         const vec3  Dir = normalize(W.xyz / W.w);
+        // (2026-12-31, Air[10].z: the smoke ball in the grid too - its density and glow the mean of 2 x 2 x 8 points where the cell is near the
+        // ball (8 along the ray: a slice is 0.65 m deep at 6 m, the ball's edge 0.15 m); lit once at the middle with the fog: the ball's
+        // per-pixel walk with every light cost 6.8 ms near the camera)
+        vec3 gb = vec3(0.0);
+        if (UBOLight.Air[10].z > 0.5 && UBOLight.Air[3].w > 0.0
+            && distance(Dir * t + UBOLight.CameraPos.xyz, UBOLight.Air[3].xyz) < UBOLight.Air[3].w + max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0)) * 1.5)
+        {
+            for (int q = 0; q < 32; ++q)
+            {
+                const vec2  o = vec2(float(q & 1), float((q >> 1) & 1)) * 0.5 + 0.25;
+                const vec4  Wq = AirPush.C2W * vec4((vec2(c) + o) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
+                const float tq = mix(t0, t1, (float(q >> 2) + 0.5) / 8.0);
+                float kq, sq; vec3 g;
+                AirBallMedium(normalize(Wq.xyz / Wq.w) * tq + UBOLight.CameraPos.xyz, kq, sq, g);
+                kf += kq * (1.0 / 32.0); sf += sq * (1.0 / 32.0); gb += g * (1.0 / 32.0);
+            }
+        }
         // (Air[10].y, the cost's split - XLION_AIR_FROXEL_COST: bit 0 the sun unshadowed, bit 1 the lamps unshadowed, bit 2 no light at all, bit 3 the sun's
         // shadow at the cell's own level only, bit 4 with bit 3: the coarsest level alone - the leak test)
         const int Cost = int(UBOLight.Air[10].y);
-        if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
+        if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf) + gb, kf) : vec4(gb, 0.0); return; }
         g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0; g_AirNetOnly = (Cost & 16) != 0;
-        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
+        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))) + gb, kf) : vec4(gb, 0.0);
         return;
     }
     if (AirPush.Size.z > 0.5)

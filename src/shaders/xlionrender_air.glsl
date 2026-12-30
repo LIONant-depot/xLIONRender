@@ -187,7 +187,7 @@ bool g_AirGrid = false;
 vec3 AirGridCell(in ivec3 c, in const int N)
 {
     c = clamp(c, ivec3(0), ivec3(N - 1));
-    return texelFetch(AirGrid, ivec2((c.z & 7) * N + c.x, (c.z >> 3) * N + c.y), 0).rgb;
+    return texelFetch(AirBallGrid, ivec2((c.z & 7) * N + c.x, (c.z >> 3) * N + c.y), 0).rgb;
 }
 vec3 AirGridRead(in const vec3 W)
 {
@@ -312,7 +312,7 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
         // share is below that). Past the grid's far end (Air[7].y) the fog is walked as before
         const vec2  xy = AirFroxelXY(Dir);
         const float tGrid = min(tEnd, UBOLight.Air[7].y);
-        if (!bBall) AirFroxelPrefix(xy, tGrid, L, T);
+        if (!bBall || UBOLight.Air[10].z > 0.5) AirFroxelPrefix(xy, tGrid, L, T);      // (Air[10].z: the ball is in the grid too)
         else
         {
             if (b0 > 0.0) AirFroxelPrefix(xy, b0, L, T);
