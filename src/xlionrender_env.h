@@ -112,6 +112,8 @@ namespace xlionrender
     inline bool LastSteps() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_LASTSTEPS"); return !(e && *e == '0'); }(); return s_On; }
     // Who swings a door stands so far off it that its head and knees have room too (diag, XLION_ANIM_DOORROOM=0: room for an upright pillar of 32 cm, as before 2026-12-30)
     inline bool DoorRoom() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_DOORROOM"); return !(e && *e == '0'); }(); return s_On; }
+    // A door in a frame is used as people do (2026-12-30): pushed as far as the arm goes from where the feet are and let swing on; shut from this side with the feet ahead of the leaf; no going round while a hand holds a door (diag, XLION_ANIM_DOORDANCE=0: as before)
+    inline bool DoorDance() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_DOORDANCE"); return !(e && *e == '0'); }(); return s_On; }
     // The toes bend where the tip of the shoe would be under the ground (diag, XLION_ANIM_TOES=0: through it, as before 2026-12-30)
     inline bool ToesBend() noexcept { static const bool s_On = [] { const char* e = Env("XLION_ANIM_TOES"); return !(e && *e == '0'); }(); return s_On; }
     // A long body is moved out of a wall softly (diag, XLION_ANIM_SOFTOUT=0: at 2 m/s from one picture to the next, as before 2026-12-29)
