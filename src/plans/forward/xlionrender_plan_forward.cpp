@@ -3602,9 +3602,11 @@ namespace xlionrender
         const bool bWasOn = A.m_bOn;
         A.m_S = S; A.m_bOn = S.m_bOn; A.m_Far = S.m_Far; A.m_Surfaces = S.m_bSurfaces ? 1.0f : 0.0f;
         static int s_Fogs = 0, s_Boxes = 0, s_Balls = 0;
-        if( S.m_nFogs > 1 && S.m_nFogs != s_Fogs ) std::printf("FOG: %d Fog components in the level - only the first one found is used; remove the others\n", S.m_nFogs);
-        if( S.m_nBoxesSeen > air_settings::max_boxes_v && S.m_nBoxesSeen != s_Boxes ) std::printf("FOG: %d FogVolume boxes in the level - only %d are drawn; the others are left out\n", S.m_nBoxesSeen, air_settings::max_boxes_v);
-        if( S.m_nBalls > 1 && S.m_nBalls != s_Balls ) std::printf("FOG: %d Smoke components in the level - one is drawn for now (the first one found); the others are left out\n", S.m_nBalls);
+        char Note[256];
+        const auto Say = [&]( bool bNow ) { if( bNow ) { std::printf("FOG: %s\n", Note); xlionrender::UserNotice(Note); } };
+        if( S.m_nFogs > 1 && S.m_nFogs != s_Fogs ) { std::snprintf(Note, sizeof(Note), "%d Fog components in the level - only the first one found is used; remove the others", S.m_nFogs); Say(true); }
+        if( S.m_nBoxesSeen > air_settings::max_boxes_v && S.m_nBoxesSeen != s_Boxes ) { std::snprintf(Note, sizeof(Note), "%d FogVolume boxes in the level - only %d are drawn; the others are left out", S.m_nBoxesSeen, air_settings::max_boxes_v); Say(true); }
+        if( S.m_nBalls > 1 && S.m_nBalls != s_Balls ) { std::snprintf(Note, sizeof(Note), "%d Smoke components in the level - one is drawn for now (the first one found); the others are left out", S.m_nBalls); Say(true); }
         s_Fogs = S.m_nFogs; s_Boxes = S.m_nBoxesSeen; s_Balls = S.m_nBalls;
         if( A.m_bOn != bWasOn )
         {

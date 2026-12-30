@@ -10,6 +10,12 @@
 
 namespace xlionrender
 {
+    // A note for the person using the editor (a second Fog in a level: instance::setAir): kept here, shown by the editor as a toast once
+    // (LevelEditor_AppFrame.h polls NoticeSeq); a game has no editor and only the log line
+    inline std::uint32_t& NoticeSeq() noexcept { static std::uint32_t s = 0; return s; }
+    inline char* NoticeText() noexcept { static char s[512] = {}; return s; }
+    inline void UserNotice( const char* pText ) noexcept { std::snprintf(NoticeText(), 512, "%s", pText); ++NoticeSeq(); }
+
     // The feel switch's bits this frame (xlioncore::game::m_FeelOff, copied by the animation system at the start of its update; the poser reads it)
     inline std::uint32_t& FeelOff() noexcept { static std::uint32_t s = 0; return s; }
 
