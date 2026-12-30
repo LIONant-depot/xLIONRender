@@ -533,6 +533,8 @@ namespace xlionrender
         xgpu::timestamps            m_AirTimes;
         xgpu::shader                m_AirSumShader;                 // step 2b: the fog's grid summed from the eye (shaders/xlionrender_air_sum_comp.glsl)
         xgpu::compute               m_AirSumCompute;
+        xgpu::shader                m_AirFarShader;                 // step 2b: how far each column of the fog's grid is seen (shaders/xlionrender_air_far_comp.glsl)
+        xgpu::compute               m_AirFarCompute;
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;
         xgpu::shader                m_PostShader;                   // bloom and auto exposure (xlionrender_post_comp.glsl)

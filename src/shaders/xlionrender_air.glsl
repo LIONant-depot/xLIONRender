@@ -106,13 +106,28 @@ float AirTowards(in const vec3 World, in const vec3 Dir, in const float Dist)
 // The same for a surface (Air[7].z 0: surfaces do not take the air's shadow)
 float AirTowardsSurface(in const vec3 World, in const vec3 Dir, in const float Dist) { return UBOLight.Air[7].z > 0.5 ? AirTowards(World, Dir, Dist) : 1.0; }
 
+bool g_AirNoSunShadow = false, g_AirNoLampShadow = false, g_AirCheapSun = false;      // (step 2b's cost split only: XLION_AIR_FROXEL_COST)
 // The sun's light falling on a point in the air (world), shadowed by what is solid (the pages, the people's maps) and by the air
 vec3 AirSun(in const vec3 W, in const float Foot)
 {
     if (UBOLight.wSpaceLightPos.w != 0.0 || UBOLight.LightParams.z <= 0.0) return vec3(0.0);
     const vec3 L = normalize(UBOLight.wSpaceLightPos.xyz);
     g_VSMFoot = max(Foot, 1e-6);
-    const float S = UBOLight.VSMParams.x != 0.0 ? ShadowVSM(W, L) : 1.0;
+    float S = 1.0;
+    if (UBOLight.VSMParams.x != 0.0 && !g_AirNoSunShadow)
+    {
+        if (g_AirCheapSun)
+        {   // (step 2b, XLION_AIR_FROXEL_COST bit 3: the pages at the cell's own level only, one 4 x 4 filter - no blocker search, no level blend:
+            // a cell already averages its own volume; a level without its page: the next coarser one. The people's maps as before)
+            const int n = int(UBOLight.VSMParams.z);
+            int Level = clamp(int(floor(log2(max(Foot, 1e-6) / UBOLight.VSMParams.y) + UBOLight.VSMParams3.x)), 0, n - 1);
+            S = -1.0;
+            for (; Level < n && S < 0.0; ++Level) S = ShadowVSMAt(Level, W, L, vec2(0.0), vec2(0.0), 1.0);
+            if (S < 0.0) S = 1.0;
+            if (S > 0.0) S = min(S, VSMMoverMaps(W, L));
+        }
+        else S = ShadowVSM(W, L);
+    }
     if (S <= 0.0) return vec3(0.0);
     return UBOLight.LightColor.rgb * BlackbodyTint(UBOLight.LightParams.y) * UBOLight.LightParams.z * S * AirTowards(W, L, 200.0);
 }
@@ -146,8 +161,8 @@ vec3 AirLamps(in const vec3 P, in const float Foot)
         if (Ld.DirCosOuter.w > -1.5) Att *= LightSpotCone(dot(-L, Ld.DirCosOuter.xyz), Ld.DirCosOuter.w, Ld.Color.w);
         if (Att < 1e-4) continue;
         g_LocalFaceN = L;
-        float Sh = LocalShadow(Ld, P - Ld.PosRadius.xyz, L);
-        if (Sh > 0.0) Sh = min(Sh, LocalLampMaps(Ld, P - Ld.PosRadius.xyz));
+        float Sh = g_AirNoLampShadow ? 1.0 : LocalShadow(Ld, P - Ld.PosRadius.xyz, L);
+        if (Sh > 0.0 && !g_AirNoLampShadow) Sh = min(Sh, LocalLampMaps(Ld, P - Ld.PosRadius.xyz));
         if (Sh <= 0.0) continue;
         Sum += Ld.Color.rgb * (Att * Sh * AirTowards(P + UBOLight.CameraPos.xyz, L, Dist));
     }

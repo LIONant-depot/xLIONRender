@@ -3572,6 +3572,7 @@ namespace xlionrender
             float m_At[3]{}, m_Fog[3]{ 0.06f, 2.5f, 0.9f }, m_Box[7]{ -3.0f, 0.0f, 1.0f, -1.0f, 1.2f, 3.0f, 0.5f }, m_Ball[11]{ 0.0f, 1.3f, 0.0f, 0.8f, 6.0f, 0.15f, 0.8f, 0.25f, 6.0f, 2.2f, 0.5f };
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
             int   m_Froxel[3]{ 0, 0, 0 };      // (step 2b: GX, GY, the read)
+            int   m_FroxelCost = 0;            // (step 2b's experiments: XLION_AIR_FROXEL_COST, the lighting's cost split)
         };
         const air_setup& AirSetup() noexcept
         {
@@ -3593,6 +3594,7 @@ namespace xlionrender
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL") )   (void)xlionrender::Scan(p, "%d %d %d", &A.m_Froxel[0], &A.m_Froxel[1], &A.m_Froxel[2]);
                 A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
                 if( A.m_Froxel[0] > 0 ) A.m_Grid = 0;
+                if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
                 if( A.m_bOn ) { std::printf("AIR on: at %g %g %g, fog %g %g %g, box k %g, ball r %g k %g, steps %g %g %g, view %g, grid %g, froxels %d x %d x 64 read %d\n", A.m_At[0], A.m_At[1], A.m_At[2], A.m_Fog[0], A.m_Fog[1], A.m_Fog[2], A.m_Box[6], A.m_Ball[3], A.m_Ball[4], A.m_Steps[0], A.m_Steps[1], A.m_Steps[2], A.m_View, A.m_Grid, A.m_Froxel[0], A.m_Froxel[1], A.m_Froxel[2]); std::fflush(stdout); }
                 return A;
             }();
@@ -3623,7 +3625,7 @@ namespace xlionrender
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
-            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), 0.0f, 0.0f, 0.0f };
+            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
         }
     }
 
@@ -3637,6 +3639,7 @@ namespace xlionrender
         {
             m_Device.Destroy(std::move(View.m_AirInstance)); m_Device.Destroy(std::move(View.m_AirPass)); m_Device.Destroy(std::move(View.m_Air));
             m_Device.Destroy(std::move(View.m_AirGridPass)); m_Device.Destroy(std::move(View.m_AirGridNew)); m_Device.Destroy(std::move(View.m_AirGrid));
+            m_Device.Destroy(std::move(View.m_AirFar));
         }
         if( !View.m_Air.m_Private )
         {
@@ -3651,6 +3654,7 @@ namespace xlionrender
                 if( m_Device.Create(View.m_AirGrid,    { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = 16 * GX, .m_Height = 8 * GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: air grid" }) ) return;
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirGridNew } };
                 if( m_Device.Create(View.m_AirGridPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
+                if( m_Device.Create(View.m_AirFar,     { .m_Format = xgpu::texture::format::R32_SFLOAT, .m_Width = GX, .m_Height = GY, .m_isGamma = false, .m_bStorage = true, .m_pName = "Render target: air grid's far" }) ) return;
             }
             // (step 2: the ball's grid of light, XLION_AIR_GRID: filled in m_AirGridNew, copied into m_AirGrid, which the walk reads in slot 3)
             else if( const int N = int(AirSetup().m_Grid); N > 0 )
@@ -3661,7 +3665,7 @@ namespace xlionrender
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirGridNew } };
                 if( m_Device.Create(View.m_AirGridPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
             }
-            auto Textures = std::array<xgpu::texture*, 4>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr };
+            auto Textures = std::array<xgpu::texture*, 5>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr };
             auto Bindings = LitBindings(Textures, true);
             if( m_Device.Create(View.m_AirInstance, { .m_PipeLine = m_AirPipeline, .m_SamplersBindings = Bindings }) ) return;
         }
@@ -3684,17 +3688,17 @@ namespace xlionrender
             }
         }
         static const bool s_bEnvTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr; const bool bTimes = bMain && s_bEnvTimes;
-        static double s_Sum = 0.0, s_Fill = 0.0, s_Add = 0.0; static int s_n = 0;
+        static double s_Sum = 0.0, s_Fill = 0.0, s_Add = 0.0, s_Far = 0.0; static int s_n = 0;
         const int  GX = View.m_AirGridPass.m_Private ? AirSetup().m_Froxel[0] : 0, GY = AirSetup().m_Froxel[1];
         const int  NGrid = View.m_AirGridPass.m_Private && GX == 0 ? int(AirSetup().m_Grid) : 0;
         if( std::vector<std::uint64_t> Ns; bTimes && m_AirTimes.getResults(Ns) && Ns.size() >= 6 && Ns[1] > Ns[0] )
         {
-            s_Sum += double(Ns[1] - Ns[0]) * 1e-6; s_Fill += (NGrid || GX) && Ns[3] > Ns[2] ? double(Ns[3] - Ns[2]) * 1e-6 : 0.0; s_Add += GX && Ns[5] > Ns[4] ? double(Ns[5] - Ns[4]) * 1e-6 : 0.0;
+            s_Sum += double(Ns[1] - Ns[0]) * 1e-6; s_Fill += (NGrid || GX) && Ns[3] > Ns[2] ? double(Ns[3] - Ns[2]) * 1e-6 : 0.0; s_Add += GX && Ns[5] > Ns[4] ? double(Ns[5] - Ns[4]) * 1e-6 : 0.0; s_Far += GX && Ns.size() >= 8 && Ns[7] > Ns[6] ? double(Ns[7] - Ns[6]) * 1e-6 : 0.0;
             if( ++s_n == 120 )
             {
-                if( GX ) std::printf("AIRMS %d x %d: %.3f ms (the read and the smoke's walk); the fog's grid %d x %d x %d lit in %.3f ms, summed in %.3f ms\n", View.m_Width, View.m_Height, s_Sum / 120.0, GX, GY, froxel_slices_v, s_Fill / 120.0, s_Add / 120.0);
+                if( GX ) std::printf("AIRMS %d x %d: %.3f ms (the read and the smoke's walk); the fog's grid %d x %d x %d lit in %.3f ms, summed in %.3f ms; its columns' far in %.3f ms\n", View.m_Width, View.m_Height, s_Sum / 120.0, GX, GY, froxel_slices_v, s_Fill / 120.0, s_Add / 120.0, s_Far / 120.0);
                 else     std::printf("AIRMS %d x %d: %.3f ms (the walk); the grid %d^3 filled in %.3f ms\n", View.m_Width, View.m_Height, s_Sum / 120.0, NGrid, s_Fill / 120.0);
-                std::fflush(stdout); s_Sum = s_Fill = s_Add = 0.0; s_n = 0;
+                std::fflush(stdout); s_Sum = s_Fill = s_Add = s_Far = 0.0; s_n = 0;
             }
         }
         std::array<xgpu::buffer*, 2> Buffers{ &m_LightRing, &m_CellRing };
@@ -3718,6 +3722,15 @@ namespace xlionrender
         }
         if( GX > 0 )
         {
+            if( AirSetup().m_Froxel[2] & 4 )
+            {   // (step 2b: how far each column is seen, so the lighting skips the hidden cells - shaders/xlionrender_air_far_comp.glsl)
+                struct { xmath::fmat4 m_C2W; std::int32_t m_GX, m_GY, m_W, m_H; float m_Far, m_P0, m_P1, m_P2; } FarPush{ W2C.Inverse(), GX, GY, View.m_Width, View.m_Height, AirSetup().m_Far, 0, 0, 0 };
+                const xgpu::texture* FIn[]  = { &View.m_Depth };
+                const xgpu::texture* FOut[] = { &View.m_AirFar };
+                if( bTimes ) Window.WriteTimestamp(m_AirTimes, 6);
+                Window.Dispatch(m_AirFarCompute, std::span<xgpu::buffer* const>{}, std::span<const xgpu::texture* const>(FIn, 1), std::span<const xgpu::texture* const>(FOut, 1), &FarPush, sizeof(FarPush), (GX + 7) / 8, (GY + 7) / 8);
+                if( bTimes ) Window.WriteTimestamp(m_AirTimes, 7);
+            }
             {
                 auto GCmd = Window.StartRenderPass(View.m_AirGridPass);
                 if( bTimes ) GCmd.WriteTimestamp(m_AirTimes, 2);
@@ -3768,6 +3781,7 @@ namespace xlionrender
         if( GX > 0 )
         {
             const int rgNew = G.Resource("Render target: air grid (fill)", rg::lifetime::FRAME), rgGrid = G.Resource("Render target: air grid", rg::lifetime::FRAME);
+            if( AirSetup().m_Froxel[2] & 4 ) { const int S = G.Begin("air: the fog's grid's far", "instance: m_AirFarCompute"); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, G.Resource("Render target: air grid's far", rg::lifetime::FRAME), rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
             { const int S = G.Begin("air: the fog's grid lit", "Render target: air grid (fill)"); G.Write(S, rgNew, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
             { const int S = G.Begin("air: the fog's grid summed", "instance: m_AirSumCompute"); G.Read(S, rgNew, rg::usage::SAMPLED); G.Write(S, rgGrid, rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
             { const int S = G.Begin("air: the fog's grid read", "Render target: air grid"); G.Read(S, rgGrid, rg::usage::SAMPLED); }

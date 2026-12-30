@@ -153,6 +153,9 @@ namespace xlionrender
         constexpr std::uint32_t s_AirSumComp[] = {
             #include "xlionrender_air_sum_comp.h"
         };
+        constexpr std::uint32_t s_AirFarComp[] = {
+            #include "xlionrender_air_far_comp.h"
+        };
         constexpr std::uint32_t s_VSMBoundsComp[] = {
             #include "xlionrender_vsm_bounds_comp.h"
         };
@@ -708,10 +711,12 @@ namespace xlionrender
                 Setup.m_DepthStencil.m_bDepthTestEnable  = false;
                 Setup.m_DepthStencil.m_bDepthWriteEnable = false;
                 if( auto Err = Device.Create(m_AirPipeline, Setup); Err ) return Err;
-                if( auto Err = Device.Create(m_AirTimes, { .m_Count = 6 }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirTimes, { .m_Count = 8 }); Err ) return Err;
                 // (step 2b: the fog's grid summed from the eye, a thread a column: shaders/xlionrender_air_sum_comp.glsl)
                 if( auto Err = Device.Create(m_AirSumShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirSumComp) }); Err ) return Err;
                 if( auto Err = Device.Create(m_AirSumCompute, { .m_pShader = &m_AirSumShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 32, .m_pName = "instance: m_AirSumCompute" }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirFarShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirFarComp) }); Err ) return Err;
+                if( auto Err = Device.Create(m_AirFarCompute, { .m_pShader = &m_AirFarShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 96, .m_pName = "instance: m_AirFarCompute" }); Err ) return Err;
             }
             // the sun's shadow mask (shaders/xlionrender_sun_mask_frag.glsl; XLION_SUN_MASK): a full-screen pass over the G-buffer prepass in
             // the materials' layout - the shadow atlas in slot 0, the prepass's depth, normal and ids in 1-3; the lighting block, the lights

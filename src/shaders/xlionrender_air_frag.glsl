@@ -18,6 +18,7 @@ VaryingFull In;
 
 layout(binding = 1) uniform sampler2D AirDepth;
 layout(binding = 2) uniform sampler2D AirLit;
+layout(binding = 4) uniform sampler2D AirFar;       // (step 2b: how far each column of the fog's grid is seen - xlionrender_air_far_comp.glsl)
 layout(push_constant) uniform air_push_t { mat4 C2W; vec4 Size; } AirPush;      // this view's clip -> camera-centred world; width, height
 
 layout(location = 0) out vec4 OutAir;
@@ -32,6 +33,7 @@ void main()
         const int   k = (p.x / G.x) + 8 * (p.y / G.y);
         const ivec2 c = ivec2(p.x % G.x, p.y % G.y);
         const float t0 = AirSliceT(k), t1 = AirSliceT(k + 1), t = 0.5 * (t0 + t1);
+        if ((int(UBOLight.Air[9].w) & 4) != 0 && t0 > texelFetch(AirFar, c, 0).r) { OutAir = vec4(0.0); return; }      // (hidden: nobody reads it)
         // (the fog's density the mean of 2 x 2 x 2 points in the cell - a sharp edge, the box's, falls between them, not on the cell's middle only;
         // the light once, at the middle: it is the dear part)
         float kf = 0.0, sf = 0.0;
@@ -46,6 +48,11 @@ void main()
         }
         const vec4  W = AirPush.C2W * vec4((vec2(c) + 0.5) / vec2(G) * 2.0 - 1.0, 0.5, 1.0);
         const vec3  Dir = normalize(W.xyz / W.w);
+        // (Air[10].y, the cost's split - XLION_AIR_FROXEL_COST: bit 0 the sun unshadowed, bit 1 the lamps unshadowed, bit 2 no light at all, bit 3 the sun's
+        // shadow at the cell's own level only)
+        const int Cost = int(UBOLight.Air[10].y);
+        if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
+        g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0;
         OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
         return;
     }
