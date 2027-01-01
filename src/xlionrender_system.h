@@ -3954,10 +3954,10 @@ namespace xlionrender
         void AskLayers(animation& A, const xanim_package::anim_package& Pkg) noexcept
         {
             std::array<bool, xanimation::layer_slots_v> bBusy{}; for (int k = 0; k < xanimation::layer_slots_v; ++k) bBusy[std::size_t(k)] = A.Layer(k).m_bEvOn;
-            const auto Do = A.m_LayerSlots.Update(xanimation::ParseLayers(A.m_LocoLayer), bBusy);
+            const auto Do = A.m_LayerSlots->Update(xanimation::ParseLayers(A.m_LocoLayer), bBusy);
             for (int k = 0; k < xanimation::layer_slots_v; ++k)
             {
-                auto Y = A.Layer(k); const auto& Q = A.m_LayerSlots.m_Slots[std::size_t(k)].m_Ask;
+                auto Y = A.Layer(k); const auto& Q = A.m_LayerSlots->m_Slots[std::size_t(k)].m_Ask;
                 if (Do[std::size_t(k)] < 0) Y.m_Clip = -1;
                 if (Do[std::size_t(k)] <= 0) continue;
                 if (const int i = Pkg.findClipIndex(xstrtool::CRC32(Q.m_Name)); i >= 0) { Y.m_Clip = i; Y.m_From = Q.m_From; Y.m_bAdditive = Q.m_bAdditive; Y.m_bLoop = Q.m_bLoop; ++Y.m_Play; }

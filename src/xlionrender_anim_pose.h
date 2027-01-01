@@ -1175,7 +1175,7 @@ namespace xlionrender
         xanimation::pose                            m_OvPose, m_OvRef;
         void ApplyOverlaySlot(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg, std::uint64_t Entity, const animation& A)
         {   // (the layers from the lowest to the highest)
-            for (const int k : A.m_LayerSlots.Order()) ApplyOverlayLayer(Skel, S, Pkg, Entity, A, const_cast<animation&>(A).Layer(k), k);
+            for (const int k : A.m_LayerSlots->Order()) ApplyOverlayLayer(Skel, S, Pkg, Entity, A, const_cast<animation&>(A).Layer(k), k);
         }
         void ApplyOverlayLayer(const xskeleton::skeleton& Skel, const xanimation::skeleton_data& S, const xanim_package::anim_package& Pkg, std::uint64_t Entity, const animation& A, const animation::layer_ref& Y, int k)
         {

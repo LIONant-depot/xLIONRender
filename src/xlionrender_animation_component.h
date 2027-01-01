@@ -51,6 +51,20 @@ namespace xlionrender
         xmath::fvec3    m_Normal    {0, 1, 0};
     };
 
+    // A component's rarely read state on the heap, so that the component stays under its size limit (one page, xecs::settings::virtual_page_size_v).
+    // Copied by value: two characters never share it
+    template<typename T> struct boxed
+    {
+        boxed() = default;
+        boxed(boxed&&) noexcept = default;
+        boxed& operator=(boxed&&) noexcept = default;
+        boxed(const boxed& O) : m_p(O.m_p ? std::make_unique<T>(*O.m_p) : nullptr) {}
+        boxed& operator=(const boxed& O) { if (this != &O) m_p = O.m_p ? std::make_unique<T>(*O.m_p) : nullptr; return *this; }
+        T*       operator->()       { if (!m_p) m_p = std::make_unique<T>(); return m_p.get(); }
+        const T* operator->() const { static const T s_Empty{}; return m_p ? m_p.get() : &s_Empty; }
+        std::unique_ptr<T> m_p;
+    };
+
     struct animation
     {
         constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "Animation" };
@@ -201,7 +215,7 @@ namespace xlionrender
         // (more layers at a time, asked by Locomotion.Layer; not saved. The slot above is the first; they share its blend times and speed)
         struct more_layer { int m_Clip = -1; std::string m_From; bool m_bAdditive = false, m_bLoop = false; std::uint32_t m_Play = 0, m_EvPlay = 0; float m_EvTime = 0; int m_EvClip = -1; bool m_bEvOn = false; };
         std::array<more_layer, xanimation::layer_slots_v - 1> m_MoreLayers;
-        xanimation::layer_slots m_LayerSlots;         // (which layer plays in which slot, and their order)
+        boxed<xanimation::layer_slots> m_LayerSlots;         // (which layer plays in which slot, and their order)
         struct layer_ref { int& m_Clip; std::string& m_From; bool& m_bAdditive; bool& m_bLoop; std::uint32_t& m_Play; std::uint32_t& m_EvPlay; float& m_EvTime; int& m_EvClip; bool& m_bEvOn; };
         layer_ref Layer(int k) noexcept
         {
@@ -475,6 +489,7 @@ namespace xlionrender
         , obj_member<"EventsFired", &animation::m_nEvents, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"How many of the clip's events (markers, footsteps, contacts) fired while the game ran">>
         )
     };
+    static_assert(sizeof(animation) <= xecs::settings::virtual_page_size_v, "the Animation component is over one page (Debug's strings and vectors are 8 bytes larger each): put some of its runtime state in a boxed<>");
 }
 
 #endif
