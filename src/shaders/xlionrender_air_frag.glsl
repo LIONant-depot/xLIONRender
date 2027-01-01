@@ -33,16 +33,19 @@ layout(location = 0) out vec4 OutAir;
 bool AirFromHalf(in const ivec2 p, in const float z, out vec4 A)
 {
     const ivec2 Last = ivec2(AirPush.Size.xy) - 1, i = p >> 1, o = p & 1;
-    // First a soft mix, 3 or 4 texels each way (1 2 1, or 1 3 3 1 between two): it takes out the dots of the walk's shifted start
-    const vec4 wx = o.x == 0 ? vec4(0.25, 0.5, 0.25, 0.0) : vec4(0.125, 0.375, 0.375, 0.125), wy = o.y == 0 ? vec4(0.25, 0.5, 0.25, 0.0) : vec4(0.125, 0.375, 0.375, 0.125);
-    vec4 Soft = vec4(0.0); float zSoft = 0.0;
-    for (int y = 0; y < 3 + o.y; ++y)
-    for (int x = 0; x < 3 + o.x; ++x)
+    // First a soft mix, 3 or 4 texels each way (1 2 1, or 1 3 3 1 between two): it takes out the dots of the walk's shifted start. Four filtered reads
+    // give those weights; the depth is asked at the four corners, whose mean is the pixel's own on a flat surface
+    const vec2 H = vec2((Last >> 1) + 1), m = vec2(i) + 0.5, lo = m - mix(vec2(0.5), vec2(0.25), vec2(o)), hi = m + mix(vec2(0.5), vec2(1.25), vec2(o));
+    const ivec2 c0 = (i - 1) * 2, c1 = (i + 1 + o) * 2;
+    if (all(greaterThanEqual(c0, ivec2(0))) && all(lessThanEqual(c1, Last)))
     {
-        const ivec2 c = clamp(i + ivec2(x, y) - 1, ivec2(0), Last >> 1);
-        Soft += wx[x] * wy[y] * texelFetch(AirHalf, c, 0); zSoft += wx[x] * wy[y] * texelFetch(AirDepth, c * 2, 0).r;
+        const float zSoft = 0.25 * (texelFetch(AirDepth, c0, 0).r + texelFetch(AirDepth, c1, 0).r + texelFetch(AirDepth, ivec2(c0.x, c1.y), 0).r + texelFetch(AirDepth, ivec2(c1.x, c0.y), 0).r);
+        if (abs(zSoft - z) <= 0.02 * (1.0 - z))
+        {
+            A = 0.25 * (textureLod(AirHalf, lo / H, 0.0) + textureLod(AirHalf, hi / H, 0.0) + textureLod(AirHalf, vec2(lo.x, hi.y) / H, 0.0) + textureLod(AirHalf, vec2(hi.x, lo.y) / H, 0.0));
+            return true;
+        }
     }
-    if (abs(zSoft - z) <= 0.02 * (1.0 - z)) { A = Soft; return true; }
     // Near an edge: the four around it
     A = texelFetch(AirHalf, i, 0);
     if (o == ivec2(0)) return true;
