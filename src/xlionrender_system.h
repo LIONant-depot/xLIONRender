@@ -2233,6 +2233,11 @@ namespace xlionrender
                 const float Vm = std::sqrt(std::max(0.0f, 1.4f * A.m_LeadAccel * m_LeadK * Sc * A.m_LeadStop));
                 if (const float Wl = Want.Length(); Wl > Vm) Want = Want * (Vm / Wl);
                 A.m_LeadStop = std::max(0.0f, A.m_LeadStop - Sv * Dt);
+                // (a person does not creep: under 10 cm/s with nothing asked it stands. Held at the clip's speed and let a hand's breadth more, the body
+                // crept on at 7 cm/s for a second after a door use; the matcher took that for a step, played a side step turned to where it crept, and
+                // its knee went 5 cm into the shut door, 2027-01-02)
+                static const bool s_bCreeps = [] { const char* p = xlionrender::Env("XLION_ANIM_CREEP"); return p && *p == '1'; }();
+                if (!s_bCreeps && Sv < 0.1f * Sc) Want = xmath::fvec3(0, 0, 0);
             }
             if (A.m_bShoveStep) Want = xmath::fvec3(0, 0, 0);
             if (bFaces || bStands)      // (its speed the way it faces, less while there is much to turn; what it still goes to the side its feet take away as hard as they grip)
@@ -3168,6 +3173,12 @@ namespace xlionrender
                 {
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
+                    // (walking by Collide with nothing to carry it: it stands on what is under it, up a step of at most 0.35 m, down as far. It kept its
+                    // height, walked into the Walking Gym's steps, and its ragdoll's legs were dragged up over them and the feet flipped round, 2027-01-02)
+                    static const bool s_bGround = [] { const char* p = xlionrender::Env("XLION_ANIM_COLLIDE_GROUND"); return !(p && *p == '0'); }();
+                    if (A.m_bCollide && s_bGround && !A.m_bFollowParent && pLoco == nullptr)
+                        if (const auto G = xlioncore::physics::CastRayClosest(getGameMgr(), pT->m_Position + xmath::fvec3(0, 0.45f, 0), xmath::fvec3(0, -0.8f, 0), true); G.m_bHit && G.m_Normal.m_Y > 0.6f)
+                        { const float K = 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.06f); pT->m_Position.m_Y += (G.m_Point.m_Y - pT->m_Position.m_Y) * K; }
                 }
                 if (Turn != 0) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (after the move: the move is in the facing it had)
             }
