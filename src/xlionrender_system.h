@@ -3173,6 +3173,12 @@ namespace xlionrender
                 {
                     if (A.m_bCollide) WD = Collide(Ent.m_Value, A, *pT, WD);
                     pT->m_Position = pT->m_Position + WD;
+                    // (walking by Collide with nothing to carry it: it stands on what is under it, up a step of at most 0.35 m, down as far. It kept its
+                    // height, walked into the Walking Gym's steps, and its ragdoll's legs were dragged up over them and the feet flipped round, 2027-01-02)
+                    static const bool s_bGround = [] { const char* p = xlionrender::Env("XLION_ANIM_COLLIDE_GROUND"); return !(p && *p == '0'); }();
+                    if (A.m_bCollide && s_bGround && !A.m_bFollowParent && pLoco == nullptr)
+                        if (const auto G = xlioncore::physics::CastRayClosest(getGameMgr(), pT->m_Position + xmath::fvec3(0, 0.45f, 0), xmath::fvec3(0, -0.8f, 0), true); G.m_bHit && G.m_Normal.m_Y > 0.6f)
+                        { const float K = 1.0f - std::exp(-pGame->m_Time.m_DeltaTime / 0.06f); pT->m_Position.m_Y += (G.m_Point.m_Y - pT->m_Position.m_Y) * K; }
                 }
                 if (Turn != 0) pT->m_Rotation = (pT->m_Rotation * xmath::fquat(0.0f, std::sin(0.5f * Turn), 0.0f, std::cos(0.5f * Turn))).NormalizeSafeCopy();     // (after the move: the move is in the facing it had)
             }
