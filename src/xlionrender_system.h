@@ -2233,6 +2233,11 @@ namespace xlionrender
                 const float Vm = std::sqrt(std::max(0.0f, 1.4f * A.m_LeadAccel * m_LeadK * Sc * A.m_LeadStop));
                 if (const float Wl = Want.Length(); Wl > Vm) Want = Want * (Vm / Wl);
                 A.m_LeadStop = std::max(0.0f, A.m_LeadStop - Sv * Dt);
+                // (a person does not creep: under 10 cm/s with nothing asked it stands. Held at the clip's speed and let a hand's breadth more, the body
+                // crept on at 7 cm/s for a second after a door use; the matcher took that for a step, played a side step turned to where it crept, and
+                // its knee went 5 cm into the shut door, 2027-01-02)
+                static const bool s_bCreeps = [] { const char* p = xlionrender::Env("XLION_ANIM_CREEP"); return p && *p == '1'; }();
+                if (!s_bCreeps && Sv < 0.1f * Sc) Want = xmath::fvec3(0, 0, 0);
             }
             if (A.m_bShoveStep) Want = xmath::fvec3(0, 0, 0);
             if (bFaces || bStands)      // (its speed the way it faces, less while there is much to turn; what it still goes to the side its feet take away as hard as they grip)
