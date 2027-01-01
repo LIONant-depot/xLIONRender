@@ -33,6 +33,17 @@ layout(location = 0) out vec4 OutAir;
 bool AirFromHalf(in const ivec2 p, in const float z, out vec4 A)
 {
     const ivec2 Last = ivec2(AirPush.Size.xy) - 1, i = p >> 1, o = p & 1;
+    // First a soft mix, 3 or 4 texels each way (1 2 1, or 1 3 3 1 between two): it takes out the dots of the walk's shifted start
+    const vec4 wx = o.x == 0 ? vec4(0.25, 0.5, 0.25, 0.0) : vec4(0.125, 0.375, 0.375, 0.125), wy = o.y == 0 ? vec4(0.25, 0.5, 0.25, 0.0) : vec4(0.125, 0.375, 0.375, 0.125);
+    vec4 Soft = vec4(0.0); float zSoft = 0.0;
+    for (int y = 0; y < 3 + o.y; ++y)
+    for (int x = 0; x < 3 + o.x; ++x)
+    {
+        const ivec2 c = clamp(i + ivec2(x, y) - 1, ivec2(0), Last >> 1);
+        Soft += wx[x] * wy[y] * texelFetch(AirHalf, c, 0); zSoft += wx[x] * wy[y] * texelFetch(AirDepth, c * 2, 0).r;
+    }
+    if (abs(zSoft - z) <= 0.02 * (1.0 - z)) { A = Soft; return true; }
+    // Near an edge: the four around it
     A = texelFetch(AirHalf, i, 0);
     if (o == ivec2(0)) return true;
     vec4  Mix = vec4(0.0); float zMix = 0.0, Best = 1e9;
