@@ -2176,11 +2176,24 @@ namespace xlionrender
         static bool MixLate() noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_ANIM_MIXLATE"); return e && *e == '1'; }(); return b; }      // (1: as before 2026-12-25)
         static float ShareNow(const animation& A, const xanim_package::anim_package& Pkg, int Slow, int Fast, float Scale) noexcept      // (of the faster loop, at the speed he goes)
         { return xanimation::ShareOfFast(std::hypot(A.m_Move.m_X, A.m_Move.m_Z) / std::max(1e-6f, A.m_Speed * Scale), xanimation::ClipVelocity(Pkg, Slow).Length(), xanimation::ClipVelocity(Pkg, Fast).Length()); }
+        // XLION_LOOKLEAD_CLIP (the Animator 2027-01-02, the slow start): in Locomotion.LookLead's wait the capsule sped up by the controller's
+        // own rate (0 to 0.78 m/s in 0.15 s), then the start clip took over at 0.3 m/s and braked it: a lurch. Now the lead drives it in the
+        // wait too, at the start clips' own rate; it still goes from the first picture (R253: no input lag).
+        static bool LookLeadByClip(void) noexcept { static const bool b = [] { const char* e = xlionrender::Env("XLION_LOOKLEAD_CLIP"); return !(e && *e == '0'); }(); return b; }
+        // the start clips' rate: of the clips that play once and begin at rest, the fastest speed-up over their first 0.3 s (m/s2; 4.5 without one)
+        float StartRate(const xanim_package::anim_package& Pkg) noexcept
+        {
+            static std::unordered_map<const void*, float> s_Rate; if (const auto It = s_Rate.find(&Pkg); It != s_Rate.end()) return It->second;
+            float R = 0; for (int c = 0; c < int(Pkg.getClips().size()); ++c) { const auto& C = Pkg.getClips()[std::size_t(c)]; if (C.m_bLoop || C.m_FPS <= 0 || float(C.m_nFrames) / float(C.m_FPS) < 0.4f) continue;
+                if (xanimation::ClipVelocityAt(Pkg, c, 0.0f).Length() < 0.1f) R = std::max(R, xanimation::ClipVelocityAt(Pkg, c, 0.3f).Length() / 0.3f); }
+            R = R > 0.2f ? std::min(R, 8.0f) : 4.5f; std::printf("[AnimStart] the start clips' rate %.2f m/s2 (XLION_LOOKLEAD_CLIP)\n", R); return s_Rate[&Pkg] = R;
+        }
         void LeadTravel(animation& A, const xmath::fvec3& V, xlioncore::locomotion* pLoco, const xanim_package::anim_package* pPkg, const xlioncore::transform* pT, float Dt, float Long = 0, float* pHeldT = nullptr, float* pHeldYaw = nullptr, anim_poser::anim_track* pTr = nullptr, const xmath::fvec3& At = xmath::fvec3(0, 0, 0), std::uint64_t Self = 0) noexcept      // (At: its capsule, Self's. Long: an animal's front feet from its hips, in the world; 0: an upright body)
         {
-            const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
+            const bool bCan = A.m_ClipLead > 0 && pLoco && pPkg && pT && Dt > 0 && A.m_bMatching && ((!A.m_bOneShot && !A.m_bTip) || (A.m_bTip && A.m_bTipStart)) && (!A.m_bLeadHold || A.m_bTip || (A.m_LeadT > 0 && !A.m_bDown && LookLeadByClip())) && A.m_Clip >= 0 && A.m_Clip < int(pPkg->getClips().size());
             if (pTr) { pTr->m_Swing = xmath::fvec3(0, 0, 0); pTr->m_FeetAsk = pTr->m_FeetGo = 0; if (!bCan || A.m_bTip) pTr->m_Pivot = 0; }
             if (!bCan) { A.m_bLeading = false; if (pLoco) pLoco->m_DriveT = 0; return; }
+            const bool bLookHold = A.m_bLeadHold && A.m_LeadT > 0 && !A.m_bTip;      // (Locomotion.LookLead's wait, XLION_LOOKLEAD_CLIP: the capsule goes at once, at the start clips' rate; the drawn body still waits)
             const bool bShoved = A.m_ShoveT > 0 && A.m_ShoveAge < 0.1f && A.m_bLeading;            // (the capsule is still being given the speed)
             // (a wall it goes along, or into, and which way it holds: by over 0.8 m/s, or by a quarter for a tenth of a second)
             float NoT = 0, NoYaw = 0; float &HeldT = pHeldT ? *pHeldT : NoT, &HeldYaw = pHeldYaw ? *pHeldYaw : NoYaw;
@@ -2212,7 +2225,7 @@ namespace xlionrender
                 const auto Dir = Sa > 0.05f ? Ask * (1.0f / Sa) : Sv > 0.05f ? A.m_LeadVel * (1.0f / Sv) : xmath::fvec3(0, 0, 0);
                 Want = Dir * (Sa > 0.05f ? std::min(Sa, Sclip * 1.2f) : std::min(Sclip, Sv));      // (stopping, a clip never speeds it up)
             }
-            else if (Sa > 0.05f && Sv < 0.1f && Sclip < 0.1f && A.m_LeadIdle < 0.12f) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle += Dt; }      // (standing, just asked: a search is due - the start clip is found from rest)
+            else if (Sa > 0.05f && Sv < 0.1f && Sclip < 0.1f && A.m_LeadIdle < 0.12f && !bLookHold) { Want = xmath::fvec3(0, 0, 0); A.m_LeadIdle += Dt; }      // (standing, just asked: a search is due - the start clip is found from rest)
             if (Sa < 0.05f || Sv > 0.3f) A.m_LeadIdle = Sa < 0.05f ? 0.0f : A.m_LeadIdle;
             // (an animal that goes where it faces: which way that is, and how far it has yet to turn)
             auto Fw = pT->m_Rotation * xmath::fvec3(0, 0, 1); Fw.m_Y = 0; Fw = Fw.NormalizeSafeCopy(); const bool bFaces = Long > 0 && !A.m_bTip && !A.m_bShoveStep && A.m_FacePlan.m_bMayTipStart;
@@ -2265,7 +2278,7 @@ namespace xlionrender
                 A.m_LeadVel = xmath::fvec3(L.m_X * c + L.m_Z * s, 0, L.m_Z * c - L.m_X * s);
             }
             auto dV = Want - A.m_LeadVel; dV.m_Y = 0;
-            const float Mx = (A.m_bShoveStep ? 2.5f : A.m_LeadAccel * m_LeadK) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
+            const float Mx = (A.m_bShoveStep ? 2.5f : bLookHold ? StartRate(*pPkg) * m_LeadK : A.m_LeadAccel * m_LeadK) * Sc * Dt, L = dV.Length();      // (caught in steps, not on a brake: people come to rest at 2 to 3 m/s2)
             A.m_LeadVel = A.m_LeadVel + (L > Mx ? dV * (Mx / L) : dV);
             // (held there: asked for a step's worth more than it goes, so it is off again when the wall ends. Asked for all of it, it went from nothing to 0.8 m/s and back five times a second)
             if (HeldT >= 0.1f) { const xmath::fvec3 n(std::sin(HeldYaw), 0, std::cos(HeldYaw)); const float In = V.Dot(n); const bool bStood = pTr && pTr->m_WallStand.Stands();
@@ -2277,7 +2290,7 @@ namespace xlionrender
             // (all of it held: it stands. Its capsule goes on asking for that step's worth, so it goes on when there is room)
             bool bStopped = false; if (pTr && xlionrender::WallStands()) { const auto Mi = m_Match.find(pPkg); if (HeldT >= 0.1f && (Sa > 0.05f || (bAlong && pTr->m_HeldInto > 0.05f)) && Mi != m_Match.end()) { const xmath::fvec3 n(std::sin(HeldYaw), 0, std::cos(HeldYaw)), nWas(std::sin(pTr->m_HeldYaw2), 0, std::cos(pTr->m_HeldYaw2)); bStopped = pTr->m_WallStand.Tick(bAlong && pTr->m_bCorner ? xanimation::AlongWall(Ask, n, &nWas) : Ask, n, pTr->m_WallStand.Stands() ? 0.0f : V.Dot(n), Mi->second.m_Map.gait(0) * Sc, Dt, At, pTr->m_DrawnV); } else pTr->m_WallStand.Off(); }
             const auto Swing = pTr ? pTr->m_Swing : xmath::fvec3(0, 0, 0); pLoco->m_Drive = A.m_LeadVel + Swing; pLoco->m_DriveT = 0.1f; pLoco->m_DrivePush = bShoved ? 30.0f : Swing.LengthSq() > 1e-4f ? 4.0f : 1.0f;
-            A.m_Move = bStopped ? xmath::fvec3(0, 0, 0) : A.m_LeadVel; A.m_MoveAhead = bStopped ? xmath::fvec3(0, 0, 0) : bFaces ? Fw * Sa : Ask;         // (the warp and the search: the body as it goes now, and where it is asked to go)
+            A.m_Move = bStopped || bLookHold ? xmath::fvec3(0, 0, 0) : A.m_LeadVel; A.m_MoveAhead = bStopped ? xmath::fvec3(0, 0, 0) : bFaces ? Fw * Sa : Ask;         // (the warp and the search: the body as it goes now, and where it is asked to go)
         }
 
         void Switch(const xecs::component::entity& Ent, animation& A, animation::switch_reason Why, int Clip, float Time, float PoseErr) noexcept
