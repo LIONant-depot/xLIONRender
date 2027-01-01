@@ -249,6 +249,8 @@ namespace xlionrender
         xgpu::texture           m_Air;                  // the air pass's picture (instance::airPass), copied back into m_HDR; made the first time it runs
         xgpu::renderpass        m_AirPass;
         xgpu::pipeline_instance m_AirInstance;
+        xgpu::texture           m_AirHalfNew, m_AirHalf; // (with a GroundMist: the air walked for every second pixel each way, filled in the first, read by the full picture in slot 7)
+        xgpu::renderpass        m_AirHalfPass;
         bool                    m_bAirMist = false;     // (m_AirInstance binds the GroundMist's texture, slot 6)
         xgpu::texture           m_AirGridNew;           // (step 2, XLION_AIR_GRID: the ball's grid of light, filled here, copied into m_AirGrid, read by the walk in slot 3)
         xgpu::texture           m_AirGrid;
