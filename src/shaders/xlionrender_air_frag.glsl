@@ -5,6 +5,8 @@
 // set 0 the shadow atlas, the depth in slot 1, the lit picture in slot 2; set 1 the lights and their cells; set 2 the lighting block.
 // Debug view 1 (Air[6].y): L in rgb and T in alpha instead (tools/air_engine.py reads them against tools/air_truth.py)
 // Grid mode (AirPush.Size.z = N > 0): fills the ball's grid instead, a texel a cell (8N x N^2/8): the light falling on its middle
+// Half mode (AirPush.Size.z -2, a level with a GroundMist): the walk alone, L and T, of every second pixel each way into AirHalf. Then Size.z -1: the
+// full picture takes its air from there (AirFromHalf), and walks itself only where none of the four neighbours lies at its depth
 // Froxel mode (AirPush.Size.w 1, step 2b part A): fills the fog's local field instead, a texel a cell (8 GX x 8 GY: 64 slices as 8 x 8 tiles):
 // at the middle of the cell on its ray the fog's light added a metre j (rgb) and its extinction sigma_t (a); no fog there: zero
 #define XMAT_VARYING_IN
@@ -20,13 +22,38 @@ VaryingFull In;
 layout(binding = 1) uniform sampler2D AirDepth;
 layout(binding = 2) uniform sampler2D AirLit;
 layout(binding = 4) uniform sampler2D AirFar;       // (step 2b: how far each column of the fog's grid is seen - xlionrender_air_far_comp.glsl)
+layout(binding = 7) uniform sampler2D AirHalf;      // (with a GroundMist: the walk of every second pixel each way, L and T - the mode below)
 layout(push_constant) uniform air_push_t { mat4 C2W; vec4 Size; } AirPush;      // this view's clip -> camera-centred world; width, height
 
 layout(location = 0) out vec4 OutAir;
 
+// The air of full-size pixel p (depth z) from the half picture, whose texel c is the walk of pixel 2c. The stored depth is linear across the screen on a
+// flat surface: where the mixed depth of the neighbours is the pixel's own, they lie on one surface and their air is mixed; else the neighbour nearest
+// in depth, when within 5 % of the distance; else false
+bool AirFromHalf(in const ivec2 p, in const float z, out vec4 A)
+{
+    const ivec2 Last = ivec2(AirPush.Size.xy) - 1, i = p >> 1, o = p & 1;
+    A = texelFetch(AirHalf, i, 0);
+    if (o == ivec2(0)) return true;
+    vec4  Mix = vec4(0.0); float zMix = 0.0, Best = 1e9;
+    for (int q = 0; q < 4; ++q)
+    {
+        const ivec2 e = ivec2(q & 1, q >> 1);
+        if (any(greaterThan(e, o))) continue;
+        const ivec2 c = min(i + e, Last >> 1);
+        const float w = (o.x == 1 ? 0.5 : 1.0) * (o.y == 1 ? 0.5 : 1.0), zq = texelFetch(AirDepth, c * 2, 0).r;
+        const vec4  Aq = texelFetch(AirHalf, c, 0);
+        Mix += w * Aq; zMix += w * zq;
+        if (abs(zq - z) < Best) { Best = abs(zq - z); A = Aq; }
+    }
+    if (abs(zMix - z) <= 0.02 * (1.0 - z)) { A = Mix; return true; }
+    return Best <= 0.05 * (1.0 - z);
+}
+
 void main()
 {
-    const ivec2 p = ivec2(gl_FragCoord.xy);
+    const bool  bHalf = AirPush.Size.z < -1.5;
+    const ivec2 p = ivec2(gl_FragCoord.xy) * (bHalf ? 2 : 1);
     if (AirPush.Size.w > 0.5)
     {
         const ivec2 G = ivec2(UBOLight.Air[9].xy);
@@ -68,14 +95,16 @@ void main()
         return;
     }
     const vec4  C = texelFetch(AirLit, p, 0);
-    if (UBOLight.Air[9].x > 0.5) g_AirW2C = inverse(AirPush.C2W);
     const float z = texelFetch(AirDepth, p, 0).r;
+    vec4 A;
+    if (AirPush.Size.z < -0.5 && !bHalf && AirFromHalf(p, z, A)) { OutAir = UBOLight.Air[6].y == 1.0 ? A : vec4(A.rgb + A.a * C.rgb, C.a); return; }
+    if (UBOLight.Air[9].x > 0.5) g_AirW2C = inverse(AirPush.C2W);
     const vec2  Ndc = (vec2(p) + 0.5) / AirPush.Size.xy * 2.0 - 1.0;
     const vec4  W = AirPush.C2W * vec4(Ndc, z >= 1.0 ? 0.5 : z, 1.0);
     const vec3  P = W.xyz / W.w;
     const float d = length(P);
     const vec3  Dir = P / max(d, 1e-9);
     vec3 L; float T;
-    AirWalk(Dir, z >= 1.0 ? UBOLight.Air[7].y : d, AirJitter(vec2(p)), L, T);
-    OutAir = UBOLight.Air[6].y == 1.0 ? vec4(L, T) : vec4(L + T * C.rgb, C.a);
+    AirWalk(Dir, z >= 1.0 ? UBOLight.Air[7].y : d, AirJitter(gl_FragCoord.xy - 0.5), L, T);      // (the half picture's own pixels: their pattern stays even)
+    OutAir = bHalf || UBOLight.Air[6].y == 1.0 ? vec4(L, T) : vec4(L + T * C.rgb, C.a);
 }

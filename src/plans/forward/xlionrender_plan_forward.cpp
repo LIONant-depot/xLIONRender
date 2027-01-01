@@ -3804,6 +3804,7 @@ namespace xlionrender
             m_Device.Destroy(std::move(View.m_AirInstance)); m_Device.Destroy(std::move(View.m_AirPass)); m_Device.Destroy(std::move(View.m_Air));
             m_Device.Destroy(std::move(View.m_AirGridPass)); m_Device.Destroy(std::move(View.m_AirGridNew)); m_Device.Destroy(std::move(View.m_AirGrid));
             m_Device.Destroy(std::move(View.m_AirFar));
+            m_Device.Destroy(std::move(View.m_AirHalfPass)); m_Device.Destroy(std::move(View.m_AirHalfNew)); m_Device.Destroy(std::move(View.m_AirHalf));
             m_Device.Destroy(std::move(View.m_AirBallPass)); m_Device.Destroy(std::move(View.m_AirBallNew)); m_Device.Destroy(std::move(View.m_AirBall));
         }
         if( !View.m_Air.m_Private )
@@ -3831,7 +3832,17 @@ namespace xlionrender
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirBallNew } };
                 if( m_Device.Create(View.m_AirBallPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
             }
-            auto Textures = std::array<xgpu::texture*, 7>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr, View.m_AirBall.m_Private ? &View.m_AirBall : nullptr, m_bMistReady ? &m_MistShown : nullptr };
+            // (a GroundMist is walked in fine steps: for a quarter of the pixels, xlionrender_air_frag.glsl's half mode; XLION_MIST_HALF=0, a diagnostic: for all)
+            static const bool s_bHalf = [] { const char* p = xlionrender::Env("XLION_MIST_HALF"); return !p || std::atoi(p) != 0; }();
+            if( m_bMistReady && s_bHalf )
+            {
+                const int HW = (View.m_Width + 1) / 2, HH = (View.m_Height + 1) / 2;
+                if( m_Device.Create(View.m_AirHalfNew, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = HW, .m_Height = HH, .m_isGamma = false, .m_pName = "Render target: air half (fill)" }) ) return;
+                if( m_Device.Create(View.m_AirHalf,    { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = HW, .m_Height = HH, .m_isGamma = false, .m_pName = "Render target: air half" }) ) return;
+                auto HAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirHalfNew } };
+                if( m_Device.Create(View.m_AirHalfPass, { .m_Attachments = HAtt, .m_bClearOnRender = false }) ) return;
+            }
+            auto Textures = std::array<xgpu::texture*, 8>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr, View.m_AirBall.m_Private ? &View.m_AirBall : nullptr, m_bMistReady ? &m_MistShown : nullptr, View.m_AirHalf.m_Private ? &View.m_AirHalf : nullptr };
             View.m_bAirMist = m_bMistReady;
             auto Bindings = LitBindings(Textures, true);
             if( m_Device.Create(View.m_AirInstance, { .m_PipeLine = m_AirPipeline, .m_SamplersBindings = Bindings }) ) return;
@@ -3930,12 +3941,31 @@ namespace xlionrender
                 m_pAirGlassView = &View;
             }
         }
+        const bool bHalf = View.m_AirHalf.m_Private && AirSetup().m_S.m_bMist;
+        if( bHalf )
+        {
+            const int HW = (View.m_Width + 1) / 2, HH = (View.m_Height + 1) / 2;
+            {
+                auto HCmd = Window.StartRenderPass(View.m_AirHalfPass);
+                if( bTimes ) HCmd.WriteTimestamp(m_AirTimes, 0);      // (AIRMS: the read is both, the half picture and the full one)
+                HCmd.setViewport(0.0f, 0.0f, float(HW), float(HH));
+                HCmd.setScissor(0, 0, HW, HH);
+                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(View.m_Width), float(View.m_Height), -2.0f, 0.0f) };
+                HCmd.setPipelineInstance(View.m_AirInstance, Buffers);
+                HCmd.setDynamicUBO(m_LightUBO, 1);
+                HCmd.setBuffer(m_FullscreenVB);
+                HCmd.setBuffer(m_FullscreenIB);
+                HCmd.setPushConstants(Push);
+                HCmd.Draw(3);
+            }
+            Window.CopyTexture(View.m_AirHalfNew, View.m_AirHalf, HW, HH);
+        }
         {
             auto ACmd = Window.StartRenderPass(View.m_AirPass);
-            if( bTimes ) ACmd.WriteTimestamp(m_AirTimes, 0);
+            if( bTimes && !bHalf ) ACmd.WriteTimestamp(m_AirTimes, 0);
             ACmd.setViewport(0.0f, 0.0f, float(View.m_Width), float(View.m_Height));
             ACmd.setScissor(0, 0, View.m_Width, View.m_Height);
-            struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(View.m_Width), float(View.m_Height), 0.0f, 0.0f) };
+            struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(View.m_Width), float(View.m_Height), bHalf ? -1.0f : 0.0f, 0.0f) };
             static_assert(sizeof(Push) == 80);
             ACmd.setPipelineInstance(View.m_AirInstance, Buffers);
             ACmd.setDynamicUBO(m_LightUBO, 1);
@@ -3963,6 +3993,13 @@ namespace xlionrender
             { const int S = G.Begin("air: the fog's grid lit", "Render target: air grid (fill)"); G.Write(S, rgNew, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
             { const int S = G.Begin("air: the fog's grid summed", "instance: m_AirSumCompute"); G.Read(S, rgNew, rg::usage::SAMPLED); G.Write(S, rgGrid, rg::usage::STORAGE, rg::policy::FULL_OVERWRITE); }
             { const int S = G.Begin("air: the fog's grid read", "Render target: air grid"); G.Read(S, rgGrid, rg::usage::SAMPLED); }
+        }
+        if( bHalf )
+        {
+            const int rgNew = G.Resource("Render target: air half (fill)", rg::lifetime::FRAME), rgHalf = G.Resource("Render target: air half", rg::lifetime::FRAME);
+            { const int S = G.Begin("air: the mist walked at half size", "Render target: air half (fill)"); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, rgNew, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the half picture where the full one reads it", "copy Render target: air half"); G.Read(S, rgNew, rg::usage::TRANSFER_SRC); G.Write(S, rgHalf, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
+            { const int S = G.Begin("air: the half picture read", "Render target: air half"); G.Read(S, rgHalf, rg::usage::SAMPLED); }
         }
         { const int S = G.Begin("air", "Render target: air"); G.Read(S, rgHDR, rg::usage::SAMPLED); G.Read(S, rgDepth, rg::usage::SAMPLED); G.Write(S, rgAir, rg::usage::COLOR_ATTACHMENT, rg::policy::FULL_OVERWRITE); }
         { const int S = G.Begin("air: back into the lit image", "copy Render target: air"); G.Read(S, rgAir, rg::usage::TRANSFER_SRC); G.Write(S, rgHDR, rg::usage::TRANSFER_DST, rg::policy::FULL_OVERWRITE); }
