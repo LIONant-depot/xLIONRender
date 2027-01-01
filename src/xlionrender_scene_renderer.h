@@ -729,6 +729,15 @@ namespace xlionrender
                 std::memcpy(static_cast<xmath::fmat4*>(p) + nBones, E.m_Last.data(), std::size_t(nBones) * sizeof(xmath::fmat4));
             });
             E.m_Last = m_SkinMatrices;
+            if (m_MistTop > -1e29f)      // (a GroundMist in the level: each bone that reaches into it, from its parent to it)
+                for (int i = 0; i < nBones; ++i)
+                {
+                    const int p = int(Bones[std::size_t(i)].m_iParent);
+                    if (p < 0 || !E.m_BoundBone[std::size_t(i)] || !E.m_BoundBone[std::size_t(p)]) continue;
+                    const auto A = L2W * m_PoseWorlds[std::size_t(p)].ExtractPosition(), B = L2W * m_PoseWorlds[std::size_t(i)].ExtractPosition();
+                    if (const float Len = (B - A).Length(); Len > 0.03f && std::min(A.m_Y, B.m_Y) < m_MistTop)
+                        m_Scene.m_MistBodies.push_back({ Key * 1024u + std::uint64_t(i), A, B, std::clamp(0.3f * Len, 0.08f, 0.3f) });
+                }
 
             std::shared_ptr<const gi::character_pieces> pPieces;       // (XLION_GI_CHARACTERS)
             if (gi::CharactersInLight()[0] > 0 && m_Scene.m_GI.m_bEnable && !pPlain)
@@ -1029,6 +1038,13 @@ namespace xlionrender
             const xmath::fvec3 H(std::abs(V.m_Size.m_X) * 0.5f, std::abs(V.m_Size.m_Y) * 0.5f, std::abs(V.m_Size.m_Z) * 0.5f);
             A.m_BoxLo[A.m_nBoxes] = Pos - H; A.m_BoxHi[A.m_nBoxes] = Pos + H; A.m_BoxDensity[A.m_nBoxes] = std::max(V.m_Density, 0.0f); ++A.m_nBoxes;
         }
+        void AddGroundMist(const ground_mist& M, const xmath::fvec3& Pos) noexcept
+        {
+            auto& A = m_Scene.m_Air; A.m_bOn = true;
+            if (A.m_nMists++) return;
+            A.m_bMist = true; A.m_MistGround = Pos.m_Y; A.m_MistDensity = std::max(M.m_Density, 0.0f); A.m_MistHeight = std::max(M.m_Height, 0.02f);
+            A.m_MistClose = std::max(M.m_CloseTime, 0.1f); A.m_MistUneven = std::clamp(M.m_Uneven, 0.0f, 1.0f);
+        }
         void AddSmoke(const smoke& S, const xmath::fvec3& Pos) noexcept
         {
             auto& A = m_Scene.m_Air; A.m_bOn = true;
@@ -1094,6 +1110,7 @@ namespace xlionrender
         // A new frame's snapshot: no sun unless a LightSun says so, a dim flat ambient unless an Environment says otherwise
         xmath::fvec3 m_GlobalProbe{ 0, 0, 0 }, m_GlobalLo{ 0, 0, 0 }, m_GlobalHi{ 0, 0, 0 };     // (the automatic probe of a level without one: Render)
         bool         m_bGlobalProbe = false;
+        float        m_MistTop = -1e30f;      // (below it a bone pushes the GroundMist; -1e30: the level has none)
         xmath::fvec3 m_FrameLo{ 1e30f, 1e30f, 1e30f }, m_FrameHi{ -1e30f, -1e30f, -1e30f };     // (this frame's drawn bounds)
         void RecaptureGlobalProbe() noexcept { m_bGlobalProbe = false; }     // the level's automatic probe anchored again (its bounds now)
         void Begin() noexcept
@@ -1101,6 +1118,8 @@ namespace xlionrender
             m_Scene.m_Draws.clear();
             m_Scene.m_LocalLights.clear();
             m_Scene.m_Probes.clear();
+            m_MistTop = m_Scene.m_Air.m_bMist ? m_Scene.m_Air.m_MistGround + 3.0f * m_Scene.m_Air.m_MistHeight : -1e30f;      // (last frame's: the bodies are gathered before the components)
+            m_Scene.m_MistBodies.clear();
             m_Scene.m_Air = {};
             m_FrameLo = xmath::fvec3(1e30f); m_FrameHi = xmath::fvec3(-1e30f);
             m_Scene.m_Sun     = { .m_Intensity = 0, .m_bCastShadows = false };

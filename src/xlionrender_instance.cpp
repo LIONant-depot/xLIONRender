@@ -156,6 +156,9 @@ namespace xlionrender
         constexpr std::uint32_t s_AirFarComp[] = {
             #include "xlionrender_air_far_comp.h"
         };
+        constexpr std::uint32_t s_MistComp[] = {
+            #include "xlionrender_mist_comp.h"
+        };
         constexpr std::uint32_t s_VSMBoundsComp[] = {
             #include "xlionrender_vsm_bounds_comp.h"
         };
@@ -726,6 +729,7 @@ namespace xlionrender
                 if( auto Err = Device.Create(m_AirFarShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_AirFarComp) }); Err ) return Err;
                 if( auto Err = Device.Create(m_AirFarCompute, { .m_pShader = &m_AirFarShader, .m_nBuffers = 0, .m_nTextures = 1, .m_nImages = 1, .m_PushConstantsSize = 96, .m_pName = "instance: m_AirFarCompute" }); Err ) return Err;
             }
+            if( auto Err = Device.Create(m_MistShader, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = SPIRV(s_MistComp) }); Err ) return Err;      // (its pipeline with the first GroundMist: updateMist)
             // the sun's shadow mask (shaders/xlionrender_sun_mask_frag.glsl; XLION_SUN_MASK): a full-screen pass over the G-buffer prepass in
             // the materials' layout - the shadow atlas in slot 0, the prepass's depth, normal and ids in 1-3; the lighting block, the lights
             // and their cells (the page table). Its instances bind a view's prepass: createGPreTargets

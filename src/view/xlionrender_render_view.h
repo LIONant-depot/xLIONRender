@@ -249,6 +249,7 @@ namespace xlionrender
         xgpu::texture           m_Air;                  // the air pass's picture (instance::airPass), copied back into m_HDR; made the first time it runs
         xgpu::renderpass        m_AirPass;
         xgpu::pipeline_instance m_AirInstance;
+        bool                    m_bAirMist = false;     // (m_AirInstance binds the GroundMist's texture, slot 6)
         xgpu::texture           m_AirGridNew;           // (step 2, XLION_AIR_GRID: the ball's grid of light, filled here, copied into m_AirGrid, read by the walk in slot 3)
         xgpu::texture           m_AirGrid;
         xgpu::texture           m_AirFar;                       // step 2b: how far each column of the fog's grid is seen (GX x GY, r32f)

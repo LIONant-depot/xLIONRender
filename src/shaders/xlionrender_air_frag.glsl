@@ -38,6 +38,7 @@ void main()
         // (the fog's density the mean of 2 x 2 x 2 points in the cell - a sharp edge, the box's, falls between them, not on the cell's middle only;
         // the light once, at the middle: it is the dear part)
         float kf = 0.0, sf = 0.0;
+        g_AirMistFloor = 0.02;      // (with a GroundMist a cell whose middle is under the ground takes its light from just above it: else the floor shadows it, dark rings)
         for (int q = 0; q < 8; ++q)
         {
             const vec2  o = vec2(float(q & 1), float((q >> 1) & 1)) * 0.5 + 0.25;
@@ -54,7 +55,7 @@ void main()
         const int Cost = int(UBOLight.Air[10].y);
         if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
         g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0; g_AirNetOnly = (Cost & 16) != 0;
-        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(Dir * t, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
+        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(vec3(Dir.x * t, UBOLight.Air[1].y > 0.0 ? max(Dir.y * t, UBOLight.Air[1].w + 0.1 - UBOLight.CameraPos.y) : Dir.y * t, Dir.z * t), max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
         return;
     }
     if (AirPush.Size.z > 0.5)

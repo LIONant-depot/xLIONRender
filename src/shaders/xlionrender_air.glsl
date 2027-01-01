@@ -23,11 +23,32 @@
 
 bool AirOn() { return UBOLight.Air[0].x > 0.5; }
 
+// The GroundMist (xlionrender_mist_comp.glsl): Air[1].y its extinction at the ground (0: none), z its height, w the ground's y; Air[2] x, y the world
+// x, z of its square's corner, z 1 / the square's side. Only the air pass reads it (glass through the fog's grid)
+// ponytail: the light's own way through it is not dimmed (AirTowards) - a low layer; the flat layer's formula there if it looks too bright
+#ifdef XLION_AIR_PASS
+layout(binding = 6) uniform sampler2D AirMist;
+float g_AirMistFloor = 0.0;      // (the fog's grid keeps a little mist in an opened wake, so that the light is known there: AirMistStretch takes the light from it)
+float AirMistRest(in const vec3 W) { const float y = W.y - UBOLight.Air[1].w; return y < -0.5 || y > 8.0 * UBOLight.Air[1].z ? 0.0 : UBOLight.Air[1].y * exp(-max(y, 0.0) / UBOLight.Air[1].z); }
+float AirMistAt(in const vec3 W)
+{
+    if (UBOLight.Air[1].y <= 0.0) return 0.0;
+    const float y = W.y - UBOLight.Air[1].w;
+    if (y < -0.5 || y > 8.0 * UBOLight.Air[1].z) return 0.0;
+    const vec2 u = (W.xz - UBOLight.Air[2].xy) * UBOLight.Air[2].z;
+    const float m = all(greaterThan(u, vec2(0.002))) && all(lessThan(u, vec2(0.998))) ? textureLod(AirMist, u, 0.0).r : 1.0;
+    return UBOLight.Air[1].y * m * exp(-max(y, 0.0) / UBOLight.Air[1].z);
+}
+#endif
+
 // The fog's (by height, and the box's) extinction k and scattering s (k x albedo) at world point W
 void AirFogMedium(in const vec3 W, out float k, out float s)
 {
     const float y = max(W.y - UBOLight.Air[2].w, 0.0);
     float f = UBOLight.Air[0].y * exp(-y / UBOLight.Air[0].z);
+#ifdef XLION_AIR_PASS
+    f += g_AirMistFloor > 0.0 ? max(AirMistAt(W), g_AirMistFloor * AirMistRest(W)) : AirMistAt(W);
+#endif
     k = f; s = f * UBOLight.Air[0].w;
     for (int i = 0; i < int(UBOLight.Air[1].x); ++i)      // (the FogVolume boxes: Air[12 + 2i] low corner and its added extinction, Air[13 + 2i] high corner)
         if (all(greaterThan(W, UBOLight.Air[12 + 2 * i].xyz)) && all(lessThan(W, UBOLight.Air[13 + 2 * i].xyz))) { k += UBOLight.Air[12 + 2 * i].w; s += UBOLight.Air[12 + 2 * i].w * UBOLight.Air[0].w; }
@@ -223,6 +244,7 @@ bool g_AirFroxel = false;      // (the walk's stretch: the fog from the local fi
 mat4 g_AirW2C;
 #endif
 float AirSliceT(in const int k) { return k <= 0 ? 0.0 : 0.1 * pow(UBOLight.Air[7].y / 0.1, float(k) / UBOLight.Air[9].z); }
+int AirSliceNear(in const float d, in const float Jit) { return clamp(int(floor(UBOLight.Air[9].z * log(max(d, 0.1) / 0.1) / log(UBOLight.Air[7].y / 0.1) + Jit - 0.5)), 0, int(UBOLight.Air[9].z) - 1); }      // (one of the two slices whose middles d is between, by chance: no edge where a slice ends)
 int AirSliceOf(in const float d) { return clamp(int(floor(UBOLight.Air[9].z * log(max(d, 0.1) / 0.1) / log(UBOLight.Air[7].y / 0.1))), 0, int(UBOLight.Air[9].z) - 1); }
 #ifdef XLION_AIR_PASS
 vec2 AirFroxelXY(in const vec3 P) { const vec4 c = g_AirW2C * vec4(P, 1.0); return (c.xy / c.w * 0.5 + 0.5) * UBOLight.Air[9].xy; }
@@ -294,6 +316,59 @@ void AirStretch(in const vec3 Dir, in const float t0, in const float t1, in cons
     }
 }
 
+// The fog between a and b along the ray, from its grid: the summed fog's difference - and, with a GroundMist, the stretch through its layer walked in
+// fine steps: how much mist from the fluid itself, the light from the grid (light added over extinction: smooth, where the mist's curls are not).
+// Where the fog lets through less than 1e-4 to a, what lies behind is dropped (its share is below that)
+void AirFogDifference(in const vec2 xy, in const float a, in const float b, inout vec3 L, inout float T)
+{
+    if (b <= a || T <= 1e-4) return;
+    vec3 Le; float Te;
+    AirFroxelPrefix(xy, b, Le, Te);
+    if (a <= 0.0) { L += T * Le; T *= Te; return; }
+    vec3 La; float Ta;
+    AirFroxelPrefix(xy, a, La, Ta);
+    if (Ta > 1e-4) { L += T * ((Le - La) / Ta); T *= Te / Ta; } else T = 0.0;
+}
+void AirFogSpan(in const vec3 Dir, in const vec2 xy, in const float a, in const float b, in const float Jit, inout vec3 L, inout float T)
+{
+#ifdef XLION_AIR_PASS
+    const int n = int(UBOLight.Air[10].z);
+    if (UBOLight.Air[1].y > 0.0 && n > 0)
+    {
+        // (the layer: to 4 of its heights above the ground - 2 % of the mist is left there -, at most Air[10].w metres from the eye: past that the grid)
+        const float Top = UBOLight.Air[1].w + 4.0 * UBOLight.Air[1].z - UBOLight.CameraPos.y, Low = UBOLight.Air[1].w - 0.5 - UBOLight.CameraPos.y;
+        const float iy = 1.0 / (abs(Dir.y) < 1e-5 ? 1e-5 : Dir.y), t0 = min(Top * iy, Low * iy), t1 = max(Top * iy, Low * iy);
+        const float m0 = clamp(t0, a, b), m1 = min(clamp(t1, a, b), max(a, UBOLight.Air[10].w));
+        if (m1 > m0)
+        {
+            AirFogDifference(xy, a, m0, L, T);
+            // (the light four times on the way, mixed between: a fetch of it costs five of the mist's)
+            vec3 I[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                const float f = float(i) / 3.0;
+                const vec4  F = AirFroxelFetch(xy, AirSliceNear(m0 + (m1 - m0) * f * (0.5 + 0.5 * f), Jit), 0);
+                I[i] = F.a > 1e-6 ? F.rgb / F.a : i > 0 ? I[i - 1] : vec3(0.0);
+            }
+            float p = m0;
+            for (int i = 0; i < n && T > 1e-2; ++i)
+            {   // (steps growing with the way: fine near the eye)
+                const float f = float(i + 1) / float(n), q = m0 + (m1 - m0) * f * (0.5 + 0.5 * f), t = mix(p, q, Jit), h = q - p;
+                const vec3  P = Dir * t;
+                const float y = max(P.y + UBOLight.CameraPos.y - UBOLight.Air[2].w, 0.0);
+                const float k = UBOLight.Air[0].y * exp(-y / UBOLight.Air[0].z) + AirMistAt(P + UBOLight.CameraPos.xyz), e = exp(-k * h);
+                const float g = (float(i) + Jit) / float(n) * 3.0; const int j = min(int(g), 2);
+                L += T * (1.0 - e) * mix(I[j], I[j + 1], g - float(j));
+                T *= e; p = q;
+            }
+            AirFogDifference(xy, m1, b, L, T);
+            return;
+        }
+    }
+#endif
+    AirFogDifference(xy, a, b, L, T);
+}
+
 // The air from the eye to tEnd along the camera-centred ray Dir (unit): the ball's chord its own stretch with its own steps, the fog
 // before and after it in steps of at most Air[7].w metres, at most Air[5].w of them
 void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec3 L, out float T)
@@ -312,23 +387,17 @@ void AirWalk(in const vec3 Dir, in const float tEnd, in const float Jit, out vec
         // share is below that). Past the grid's far end (Air[7].y) the fog is walked as before
         const vec2  xy = AirFroxelXY(Dir);
         const float tGrid = min(tEnd, UBOLight.Air[7].y);
-        if (!bBall) AirFroxelPrefix(xy, tGrid, L, T);
+        if (!bBall) AirFogSpan(Dir, xy, 0.0, tGrid, Jit, L, T);
         else
         {
-            if (b0 > 0.0) AirFroxelPrefix(xy, b0, L, T);
+            if (b0 > 0.0) AirFogSpan(Dir, xy, 0.0, b0, Jit, L, T);
 #ifdef XLION_AIR_PASS
             g_AirGrid = UBOLight.Air[6].w > 0.5;
 #endif
             g_AirFroxel = true;
             AirStretch(Dir, b0, b1, nBall, Jit, L, T);
             g_AirGrid = false; g_AirFroxel = false;
-            if (tGrid > b1)
-            {
-                vec3 Lb, Le; float Tb, Te;
-                AirFroxelPrefix(xy, b1, Lb, Tb); AirFroxelPrefix(xy, tGrid, Le, Te);
-                if (Tb > 1e-4) { L += T * ((Le - Lb) / Tb); T *= Te / Tb; }
-                else T = 0.0;
-            }
+            if (tGrid > b1) AirFogSpan(Dir, xy, b1, tGrid, Jit, L, T);
         }
         if (tEnd > UBOLight.Air[7].y && T > 1e-4) AirStretch(Dir, UBOLight.Air[7].y, tEnd, clamp(int(ceil((tEnd - UBOLight.Air[7].y) / Step)), 1, 16), Jit, L, T);
         return;

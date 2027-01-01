@@ -435,6 +435,7 @@ namespace xlionrender
         void                        skinPass        ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, bool bMain ) noexcept;
         // The air (volumetrics_proposal_2026-12-30.md step 1, XLION_AIR): its numbers into the lighting block; its pass over the lit picture, after the skin's
         void                        fillAir         ( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept;
+        void                        updateMist      ( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye ) noexcept;      // (the GroundMist's fluid, before the lighting block is filled)
         void                        setAir          ( const scene& Scene ) noexcept;      // (this frame's Fog, FogVolume and Smoke)
         void                        airPass         ( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept;
         static bool                 airOn           () noexcept;
@@ -537,6 +538,19 @@ namespace xlionrender
         xgpu::shader                m_AirFarShader;                 // step 2b: how far each column of the fog's grid is seen (shaders/xlionrender_air_far_comp.glsl)
         xgpu::compute               m_AirFarCompute;
         xgpu::texture               m_AirGlassGrid;                 // step 2b: the main view's fog grid copied for glass (slot 13 of every lit pipeline; XLION_AIR_FROXEL at Init)
+        static constexpr int        mist_cells_v = 256, mist_tiles_v = 16, mist_lines_v = 2048, mist_steps_v = 2, mist_rounds_v = 16;
+        static constexpr float      mist_cell_m = 0.125f;
+        struct mist_line { xmath::fvec4 m_Seg, m_Vel; };
+        xgpu::shader                m_MistShader;                   // the GroundMist (shaders/xlionrender_mist_comp.glsl); made with the first one a level has
+        xgpu::compute               m_MistCompute;
+        xgpu::timestamps            m_MistTimes;
+        xgpu::buffer                m_MistLines;                    // the capsules that push it: mist_lines_v a step, mist_steps_v steps a frame, ring_frames_v frames
+        xgpu::texture               m_MistState[2], m_MistTemp, m_MistPressure[2], m_MistShown;
+        std::unordered_map<std::uint64_t, std::pair<xmath::fvec3, xmath::fvec3>> m_MistWas;      // (each capsule's ends at the last step)
+        std::chrono::steady_clock::time_point m_MistAt{};
+        float                       m_MistOwed = 0, m_MistOrigin[2]{};
+        int                         m_MistTick = 0, m_MistNow = 0, m_MistShift[2]{}, m_MistCell[2]{};
+        bool                        m_bMistReady = false, m_bMistFailed = false;
         const void*                 m_pAirGlassView = nullptr;      // (the view whose grid it holds: fillAir tells only that view's glass to read it)
         xgpu::timestamps            m_ContactTimes;
         bool                        m_bContactReady = false;

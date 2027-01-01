@@ -947,6 +947,26 @@ namespace xlionrender
         )
     };
 
+    // A low mist over the ground that whoever walks through it opens and stirs (the fluid:
+    // shaders/xlionrender_mist_comp.glsl). The entity's height is the ground; flat for now. Lit as the Fog is, with or without one. One per level
+    struct ground_mist
+    {
+        constexpr static auto typedef_v = xecs::component::type::data{ .m_pName = "GroundMist" };
+
+        float           m_Density       = 1.5f;             // extinction a metre at the ground, where nobody passed
+        float           m_Height        = 0.4f;             // it thins by e every this many metres
+        float           m_CloseTime     = 8.0f;             // seconds until an opened wake is nine tenths closed
+        float           m_Uneven        = 0.5f;             // thicker and thinner patches, 0 none
+
+        XPROPERTY_DEF
+        ( "GroundMist", ground_mist
+        , obj_member<"Density",   &ground_mist::m_Density, member_ui<float>::scroll_bar<0.0f, 10.0f>, member_help<"How thick the mist is at the ground (the entity's height). 1.5 hides the feet, 5 hides the ground">>
+        , obj_member<"Height",    &ground_mist::m_Height, member_ui<float>::scroll_bar<0.05f, 3.0f>, member_help<"How high the mist reaches: it falls to about a third every this many metres">>
+        , obj_member<"CloseTime", &ground_mist::m_CloseTime, member_ui<float>::scroll_bar<0.5f, 60.0f>, member_help<"How many seconds the mist takes to close again behind somebody">>
+        , obj_member<"Uneven",    &ground_mist::m_Uneven, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"Thicker and thinner patches: 0 an even layer, 1 clear gaps in it">>
+        )
+    };
+
     // A reflection probe at the entity's position (scene::reflection_probe): the renderer captures the scene around it - static and
     // moving objects alike - and surfaces in its box reflect it, box-projected, by roughness (the rough reflections; the traced ones
     // serve the sharp: Environment's ReflectionMaxRoughness). Captured nearest to the camera first, a few faces a frame, again when
@@ -1120,6 +1140,7 @@ namespace xlionrender
     XSCRIPT_REGISTER_COMPONENT(fog,         "Rendering", 66)
     XSCRIPT_REGISTER_COMPONENT(fog_volume,  "Rendering", 67)
     XSCRIPT_REGISTER_COMPONENT(smoke,       "Rendering", 68)
+    XSCRIPT_REGISTER_COMPONENT(ground_mist, "Rendering", 70)
     XSCRIPT_REGISTER_COMPONENT(mesh_material, "Deprecated", 57)     // (old files: the editor moves it into the Mesh, UpgradeOldMaterials; not offered to add)
 }
 

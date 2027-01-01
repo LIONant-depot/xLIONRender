@@ -256,6 +256,7 @@ namespace xlionrender
     };
 
     // The air (the Fog, FogVolume and Smoke components; instance::fillAir): world space. On when any of them is in the level
+    struct mist_body { std::uint64_t m_Key = 0; xmath::fvec3 m_A{ 0, 0, 0 }, m_B{ 0, 0, 0 }; float m_Radius = 0; };      // (a capsule that can push the mist: a bone; its key the same every frame)
     struct air_settings
     {
         constexpr static int max_boxes_v = 4;
@@ -269,12 +270,16 @@ namespace xlionrender
         xmath::fvec3    m_BallAt        { 0, 0, 0 };
         float           m_BallRadius = 0, m_BallDensity = 0, m_BallEdge = 0.15f, m_BallWhite = 0.8f, m_GlowRadius = 0;
         xmath::fvec3    m_Glow          { 0, 0, 0 };        // light added a metre in the core
+        bool            m_bMist         = false;            // the GroundMist (instance::updateMist): a flat fluid around the camera, the fog's extinction raised by it
+        float           m_MistDensity = 0, m_MistHeight = 0.4f, m_MistGround = 0, m_MistClose = 8, m_MistUneven = 0.5f;
+        int             m_nMists = 0;
         int             m_nFogs = 0, m_nBoxesSeen = 0, m_nBalls = 0;      // (how many components were met: a second Fog or Smoke, a fifth box, is reported)
     };
 
     struct scene
     {
         std::vector<draw>           m_Draws;
+        std::vector<mist_body>      m_MistBodies;           // what moves near the ground this frame (only while the level has a GroundMist)
         air_settings                m_Air;
         sun_light                   m_Sun;
         std::vector<local_light>    m_LocalLights;

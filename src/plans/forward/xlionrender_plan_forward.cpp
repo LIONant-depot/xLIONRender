@@ -3571,6 +3571,7 @@ namespace xlionrender
             air_settings m_S;            // (the level's, this frame)
             bool  m_bOn = false;
             float m_Steps[3]{ 96.0f, 32.0f, 0.15f }, m_View = 0, m_Jitter = 1, m_Far = 100, m_Surfaces = 1, m_Grid = 0;
+            float m_MistWalk[2]{ 8.0f, 25.0f };      // (XLION_MIST_WALK "steps metres": the mist walked per pixel near the eye; 0: from the fog's grid alone)
             int   m_Froxel[3]{ 128, 72, 4 };    // (step 2b: GX, GY, the read)
             int   m_FroxelCost = 8;            // (bit 3, the cheap sun from three levels finer: the leak test's choice, records/2026-12-30_air_step2b_partA.md; XLION_AIR_FROXEL_COST overrides)
         };
@@ -3586,6 +3587,7 @@ namespace xlionrender
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL") )   { A.m_Froxel[0] = A.m_Froxel[1] = A.m_Froxel[2] = 0; (void)xlionrender::Scan(p, "%d %d %d", &A.m_Froxel[0], &A.m_Froxel[1], &A.m_Froxel[2]); }
                 A.m_Froxel[0] = std::clamp(A.m_Froxel[0], 0, 512); A.m_Froxel[1] = A.m_Froxel[0] > 0 ? std::clamp(A.m_Froxel[1], 1, 512) : 0;
                 if( A.m_Froxel[0] > 0 && !xlionrender::Env("XLION_AIR_GRID") ) A.m_Grid = 64;      // (with the fog's grid the ball has its own grid of light: 2026-12-31)
+                if( const char* p = xlionrender::Env("XLION_MIST_WALK") ) (void)xlionrender::Scan(p, "%f %f", &A.m_MistWalk[0], &A.m_MistWalk[1]);
                 if( const char* p = xlionrender::Env("XLION_AIR_FROXEL_COST") ) A.m_FroxelCost = std::atoi(p);
                 return A;
             }();
@@ -3619,6 +3621,144 @@ namespace xlionrender
 
     bool instance::airOn() noexcept { return AirSetup().m_bOn; }
 
+    // The GroundMist's fluid (shaders/xlionrender_mist_comp.glsl), before the lighting
+    // block is filled (it holds the square's place). Fixed steps, 60 a second, whatever the picture rate; the picture mixes the last two. Each step pushes
+    // with what every body moved since the step before. Measurement (environment): XLION_MIST_TEST "speed radius": a capsule that walks a circle around the
+    // world's middle, no character needed; XLION_MIST_DUMP <path>: while <path>.req is there the shown mist is written to <path>.raw (half floats, rgba) and
+    // <path>.txt (cells, a cell's size, the corner's x and z, the test capsule's x and z); MISTMS with XLION_GPU_TIMES
+    void instance::updateMist( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye ) noexcept
+    {
+        const auto& S = Scene.m_Air;
+        if( !S.m_bMist || m_bMistFailed ) { m_MistAt = {}; return; }
+        constexpr int   N = mist_cells_v;
+        constexpr float H = mist_cell_m, Step = 1.0f / 60.0f;
+        const auto Say = []( const char* p ) { std::printf("MIST: %s\n", p); std::fflush(stdout); };
+        if( !m_bMistReady )
+        {
+            const auto Make = [&]( xgpu::texture& T, const char* pName )
+            { return m_Device.Create(T, { .m_Format = xgpu::texture::format::R16G16B16A16_SFLOAT, .m_Width = N, .m_Height = N, .m_isGamma = false, .m_bStorage = true, .m_pName = pName }) == nullptr; };
+            const bool bOk = Make(m_MistState[0], "Render target: mist state 0") && Make(m_MistState[1], "Render target: mist state 1") && Make(m_MistTemp, "Render target: mist before projection")
+                && Make(m_MistPressure[0], "Render target: mist pressure 0") && Make(m_MistPressure[1], "Render target: mist pressure 1") && Make(m_MistShown, "Render target: mist shown")
+                && !m_Device.Create(m_MistLines, { .m_Type = xgpu::buffer::type::STORAGE, .m_Usage = xgpu::buffer::setup::usage::CPU_WRITE_GPU_READ, .m_EntryByteSize = sizeof(mist_line), .m_EntryCount = ring_frames_v * mist_steps_v * mist_lines_v, .m_pName = "Mist: what pushes it" })
+                && !m_Device.Create(m_MistCompute, { .m_pShader = &m_MistShader, .m_nBuffers = 1, .m_nTextures = 2, .m_nImages = 1, .m_PushConstantsSize = 64, .m_pName = "instance: m_MistCompute" })
+                && !m_Device.Create(m_MistTimes, { .m_Count = 2 });
+            if( !bOk ) { m_bMistFailed = true; Say("its textures could not be made - the level's GroundMist is not drawn"); return; }
+            m_bMistReady = true; m_MistAt = {};
+        }
+        struct { std::int32_t m_Shift[2]; float m_Origin[2]; std::int32_t m_Mode, m_First, m_Count, m_N; float m_Dt, m_Cell, m_Refill, m_Drag, m_Alpha, m_Uneven, m_Pad[2]; } Push{};
+        static_assert(sizeof(Push) == 64);
+        const auto Run = [&]( int Mode, const xgpu::texture& A, const xgpu::texture& B, const xgpu::texture& Out )
+        {
+            Push.m_Mode = Mode;
+            xgpu::buffer* Buffers[] = { &m_MistLines }; const xgpu::texture* In[] = { &A, &B }; const xgpu::texture* To[] = { &Out };
+            Window.Dispatch(m_MistCompute, std::span<xgpu::buffer* const>(Buffers, 1), std::span<const xgpu::texture* const>(In, 2), std::span<const xgpu::texture* const>(To, 1), &Push, sizeof(Push), N / 8, N / 8);
+        };
+        Push.m_N = N; Push.m_Dt = Step; Push.m_Cell = H; Push.m_Uneven = S.m_MistUneven;
+        Push.m_Refill = 1.0f - std::exp(-Step * 2.3026f / S.m_MistClose); Push.m_Drag = std::exp(-0.6f * Step);
+
+        const auto Now = std::chrono::steady_clock::now();
+        const bool bFresh = m_MistAt == std::chrono::steady_clock::time_point{};
+        m_MistOwed += bFresh ? Step : std::chrono::duration<float>(Now - m_MistAt).count();
+        m_MistAt = Now;
+        int nSteps = int(m_MistOwed / Step);
+        if( nSteps > mist_steps_v ) { nSteps = mist_steps_v; m_MistOwed = float(nSteps) * Step; }      // (a pause is dropped, not caught up)
+        m_MistOwed -= float(nSteps) * Step;
+
+        static const auto s_Test = [] { std::array<float, 2> T{ 0, 0.2f }; if( const char* p = xlionrender::Env("XLION_MIST_TEST") ) (void)xlionrender::Scan(p, "%f %f", &T[0], &T[1]); return T; }();
+        static float s_TestAngle = 0; xmath::fvec3 TestAt(0, 0, 0);
+        std::vector<mist_body> Extra;
+        if( s_Test[0] > 0 )
+        {
+            s_TestAngle += float(nSteps) * Step * s_Test[0] / 3.0f;
+            TestAt = xmath::fvec3(3.0f * std::cos(s_TestAngle), S.m_MistGround, 3.0f * std::sin(s_TestAngle));
+            Extra.push_back({ ~0ull, TestAt, TestAt + xmath::fvec3(0, 1, 0), s_Test[1] });
+        }
+        static const bool s_bTimes = xlionrender::Env("XLION_GPU_TIMES") != nullptr;
+        if( s_bTimes )
+        {
+            static double s_Ms = 0; static int s_n = 0, s_Steps = 0; std::vector<std::uint64_t> Ns;
+            if( m_MistTimes.getResults(Ns) && Ns.size() >= 2 && Ns[1] > Ns[0] ) { s_Ms += double(Ns[1] - Ns[0]) * 1e-6; s_Steps += nSteps; if( ++s_n == 120 ) { std::printf("MISTMS %.4f ms a picture, %.2f steps a picture, %d bodies\n", s_Ms / s_n, double(s_Steps) / s_n, int(Scene.m_MistBodies.size())); std::fflush(stdout); s_Ms = 0; s_n = s_Steps = 0; } }
+            Window.WriteTimestamp(m_MistTimes, 0);
+        }
+        if( nSteps > 0 )
+        {
+            // What pushes: each body's ends, split over the steps, so a slow picture pushes along the whole way
+            const int Slot = int(m_Device.getFrameIndex() % ring_frames_v) * mist_steps_v * mist_lines_v;
+            // (sorted by tile of the square: a cell asks only its own tile's; a line across tiles is in each)
+            constexpr int   nTiles = mist_tiles_v * mist_tiles_v;
+            constexpr float TileM = float(N / mist_tiles_v) * H;
+            std::vector<mist_line> Lines; static std::array<std::vector<mist_line>, std::size_t(mist_steps_v * nTiles)> s_Tiles;
+            for( auto& T : s_Tiles ) T.clear();
+            const int CX = int(std::floor(Eye.m_X / H)) - N / 2, CZ = int(std::floor(Eye.m_Z / H)) - N / 2;      // (the square around the eye, in whole cells)
+            std::unordered_map<std::uint64_t, std::pair<xmath::fvec3, xmath::fvec3>> Was;
+            const float Inv = 1.0f / (float(nSteps) * Step), Reach = 0.5f * float(N) * H;
+            Lines.resize(std::size_t(mist_steps_v * mist_lines_v));
+            const auto Add = [&]( const mist_body& B )
+            {
+                Was[B.m_Key] = { B.m_A, B.m_B };
+                const auto It = m_MistWas.find(B.m_Key);
+                if( It == m_MistWas.end() || bFresh ) return;
+                const auto DA = B.m_A - It->second.first, DB = B.m_B - It->second.second, V = (DA + DB) * (0.5f * Inv);
+                const float Speed2 = V.m_X * V.m_X + V.m_Z * V.m_Z;
+                if( Speed2 < 0.0025f || Speed2 > 900.0f ) return;      // (standing still; or put somewhere else)
+                const float Cap = std::min(1.0f, 8.0f / std::sqrt(Speed2));
+                if( std::abs(B.m_A.m_X - Eye.m_X) > Reach || std::abs(B.m_A.m_Z - Eye.m_Z) > Reach ) return;
+                const float In = std::exp(-std::max(std::min(B.m_A.m_Y, B.m_B.m_Y) - S.m_MistGround, 0.0f) / S.m_MistHeight);
+                for( int k = 0; k < nSteps; ++k )
+                {
+                    const float f = float(k + 1) / float(nSteps) - 1.0f;
+                    const auto A = B.m_A + DA * f, C = B.m_B + DB * f;
+                    const float R = std::max(B.m_Radius, H), G = R + H;
+                    const auto  Tile = [&]( float W, int Corner ) { return std::clamp(int(std::floor((W - float(Corner) * H) / TileM)), 0, mist_tiles_v - 1); };
+                    for( int z = Tile(std::min(A.m_Z, C.m_Z) - G, CZ); z <= Tile(std::max(A.m_Z, C.m_Z) + G, CZ); ++z )
+                        for( int x = Tile(std::min(A.m_X, C.m_X) - G, CX); x <= Tile(std::max(A.m_X, C.m_X) + G, CX); ++x )
+                            s_Tiles[std::size_t(k * nTiles + z * mist_tiles_v + x)].push_back({ xmath::fvec4(A.m_X, A.m_Z, C.m_X, C.m_Z), xmath::fvec4(V.m_X * Cap, V.m_Z * Cap, R, In) });
+                }
+            };
+            for( const auto& B : Extra ) Add(B);
+            for( const auto& B : Scene.m_MistBodies ) Add(B);
+            m_MistWas = std::move(Was);
+            for( int k = 0; k < nSteps; ++k )
+                for( int t = 0, n = nTiles; t < nTiles; ++t )
+                {
+                    const auto& T = s_Tiles[std::size_t(k * nTiles + t)];
+                    const int   c = std::min(int(T.size()), mist_lines_v - n);      // (a crowd past the buffer: the last tiles' bodies push nothing)
+                    auto* const p = Lines.data() + k * mist_lines_v;
+                    p[t].m_Seg = xmath::fvec4(float(n), float(c), 0, 0); std::copy_n(T.data(), c, p + n); n += c;
+                }
+            (void)m_MistLines.MemoryMapFrameRegion(Slot, mist_steps_v * mist_lines_v, [&]( void* p ) { std::memcpy(p, Lines.data(), Lines.size() * sizeof(mist_line)); });
+            for( int k = 0; k < nSteps; ++k )
+            {
+                // (the square moved by whole cells; a fresh start: as if it had moved past itself, all of it at rest)
+                m_MistShift[0] = bFresh && !k ? 4 * N : CX - m_MistCell[0]; m_MistShift[1] = bFresh && !k ? 4 * N : CZ - m_MistCell[1];
+                m_MistCell[0] = CX; m_MistCell[1] = CZ; m_MistOrigin[0] = float(CX) * H; m_MistOrigin[1] = float(CZ) * H;
+                Push.m_Shift[0] = m_MistShift[0]; Push.m_Shift[1] = m_MistShift[1]; Push.m_Origin[0] = m_MistOrigin[0]; Push.m_Origin[1] = m_MistOrigin[1];
+                Push.m_First = Slot + k * mist_lines_v; Push.m_Count = 0; Push.m_Alpha = 0.5f + float((m_MistTick = (m_MistTick + 7919) & 0xFFFFF)) / float(0x200000);      // (the chance rounding's seed)
+                const int Old = m_MistNow; m_MistNow ^= 1;
+                Run(0, m_MistState[Old], m_MistState[Old], m_MistTemp);
+                Run(1, m_MistTemp, m_MistTemp, m_MistPressure[0]);
+                static_assert(mist_rounds_v % 2 == 0);
+                for( int r = 0; r < mist_rounds_v; ++r ) Run(2, m_MistPressure[r & 1], m_MistPressure[r & 1], m_MistPressure[(r & 1) ^ 1]);
+                Run(3, m_MistTemp, m_MistPressure[0], m_MistState[m_MistNow]);
+            }
+        }
+        Push.m_Shift[0] = m_MistShift[0]; Push.m_Shift[1] = m_MistShift[1]; Push.m_Alpha = std::clamp(m_MistOwed / Step, 0.0f, 1.0f);
+        Run(4, m_MistState[m_MistNow], m_MistState[m_MistNow ^ 1], m_MistShown);
+        if( s_bTimes ) Window.WriteTimestamp(m_MistTimes, 1);
+
+        static const char* s_pDump = xlionrender::Env("XLION_MIST_DUMP");
+        if( s_pDump && std::filesystem::exists(std::string(s_pDump) + ".req") )
+        {
+            std::vector<std::byte> Raw; int W = 0, Hh = 0;
+            if( m_Device.ReadTexture(m_MistState[m_MistNow ^ 1], Raw, W, Hh, 0, 0, N, N) == nullptr )      // (the step before: its work is done)
+            {
+                if( std::FILE* f = std::fopen((std::string(s_pDump) + ".raw").c_str(), "wb") ) { std::fwrite(Raw.data(), 1, Raw.size(), f); std::fclose(f); }
+                if( std::FILE* f = std::fopen((std::string(s_pDump) + ".txt").c_str(), "w") ) { std::fprintf(f, "%d %g %g %g %g %g\n", N, H, m_MistOrigin[0], m_MistOrigin[1], TestAt.m_X, TestAt.m_Z); std::fclose(f); }
+            }
+            std::error_code Ec; std::filesystem::remove(std::string(s_pDump) + ".req", Ec);
+        }
+    }
+
     void instance::fillAir( details::ubo_lighting& Light, const render_view& View, const xmath::fmat4& W2C ) noexcept
     {
         Light.m_Air = {};
@@ -3626,8 +3766,9 @@ namespace xlionrender
         if( !A.m_bOn ) return;
         const auto& S = A.m_S;
         Light.m_Air[0] = { 1.0f, S.m_FogDensity, std::max(S.m_FogHeight, 1e-3f), S.m_FogWhite };
-        Light.m_Air[1] = { float(S.m_nBoxes), 0.0f, 0.0f, 0.0f };
-        Light.m_Air[2] = { 0.0f, 0.0f, 0.0f, S.m_FogFloor };
+        const bool bMist = S.m_bMist && m_bMistReady && View.m_bAirMist;
+        Light.m_Air[1] = { float(S.m_nBoxes), bMist ? S.m_MistDensity : 0.0f, S.m_MistHeight, S.m_MistGround };
+        Light.m_Air[2] = { m_MistOrigin[0], m_MistOrigin[1], 1.0f / (float(mist_cells_v) * mist_cell_m), S.m_FogFloor };
         for( int i = 0; i < S.m_nBoxes; ++i )
         {
             Light.m_Air[12 + 2 * i] = xmath::fvec4(S.m_BoxLo[i], S.m_BoxDensity[i]);
@@ -3646,7 +3787,7 @@ namespace xlionrender
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
             Light.m_Air[9]  = { float(A.m_Froxel[0]), float(A.m_Froxel[1]), float(froxel_slices_v), float(A.m_Froxel[2]) };
-            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), 0.0f, 0.0f };
+            Light.m_Air[10] = { Light.m_Air[8].m_X * float(View.m_Height) / float(A.m_Froxel[1]), float(A.m_FroxelCost), bMist ? A.m_MistWalk[0] : 0.0f, A.m_MistWalk[1] };      // (zw the GroundMist's walk: its steps, how far)
             if( m_pAirGlassView == &View )
                 Light.m_Air[11] = { 1.0f, 1.0f / float(std::max(View.m_Width, 1)), 1.0f / float(std::max(View.m_Height, 1)), 0.0f };      // (glass reads the grid, slot 13)
         }
@@ -3658,7 +3799,7 @@ namespace xlionrender
     void instance::airPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
     {
         if( !m_AirPipeline.m_Private ) return;
-        if( View.m_Air.m_Private && (View.m_Air.getTextureDimensions()[0] != View.m_Width || View.m_Air.getTextureDimensions()[1] != View.m_Height) )
+        if( View.m_Air.m_Private && (View.m_Air.getTextureDimensions()[0] != View.m_Width || View.m_Air.getTextureDimensions()[1] != View.m_Height || View.m_bAirMist != m_bMistReady) )
         {
             m_Device.Destroy(std::move(View.m_AirInstance)); m_Device.Destroy(std::move(View.m_AirPass)); m_Device.Destroy(std::move(View.m_Air));
             m_Device.Destroy(std::move(View.m_AirGridPass)); m_Device.Destroy(std::move(View.m_AirGridNew)); m_Device.Destroy(std::move(View.m_AirGrid));
@@ -3690,7 +3831,8 @@ namespace xlionrender
                 auto GAtt = std::array{ xgpu::renderpass::attachment{ View.m_AirBallNew } };
                 if( m_Device.Create(View.m_AirBallPass, { .m_Attachments = GAtt, .m_bClearOnRender = false }) ) return;
             }
-            auto Textures = std::array<xgpu::texture*, 6>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr, View.m_AirBall.m_Private ? &View.m_AirBall : nullptr };
+            auto Textures = std::array<xgpu::texture*, 7>{ nullptr, &View.m_Depth, &View.m_HDR, View.m_AirGrid.m_Private ? &View.m_AirGrid : nullptr, View.m_AirFar.m_Private ? &View.m_AirFar : nullptr, View.m_AirBall.m_Private ? &View.m_AirBall : nullptr, m_bMistReady ? &m_MistShown : nullptr };
+            View.m_bAirMist = m_bMistReady;
             auto Bindings = LitBindings(Textures, true);
             if( m_Device.Create(View.m_AirInstance, { .m_PipeLine = m_AirPipeline, .m_SamplersBindings = Bindings }) ) return;
         }
@@ -6406,7 +6548,7 @@ namespace xlionrender
         // (the first frame's capture used to read them undefined: a Vulkan validation error)
         if( !m_bProbeAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ProbeAtlasClearPass); m_bProbeAtlasReady = true; }
         if( !m_bShadowAtlasReady ) { auto Cmd = Window.StartRenderPass(m_ShadowClearPass); m_bShadowAtlasReady = true; }
-        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); setAir(Scene); }
+        { XPROFILE_SCOPE("Render: environment"); XPROFILE_GPU_SCOPE(Window, "Render: environment"); updateEnvironment(Window, Scene); setAir(Scene); updateMist(Window, Scene, Eye); }
         if( pTS ) Window.WriteTimestamp(*pTS, 1);
         { XPROFILE_SCOPE("Render: instances"); XPROFILE_GPU_SCOPE(Window, "Render: instances"); updateInstances(Window, Scene, Eye); }
         if( pTS ) Window.WriteTimestamp(*pTS, 2);
