@@ -303,6 +303,11 @@ namespace xlionrender
         // The main view's opaque rigid clusters with a material are culled on the GPU and drawn indirectly (documentation/gpu_cluster_culling.md;
         // false or XLION_NO_GPU_CULL=1: the CPU path). The last Render's candidates (its clusters handed to the cull) and runs (indirect draws)
         bool                                       m_bGPUCull     = true;
+        // A lit material whose pipeline is not made yet is drawn in plain grey (a blended one not at all) while worker threads make it
+        // (xgpu::device::isPipelineReady); off: its first draw waits for it, seconds for one the driver never met. For a view a person looks at, not for a
+        // picture that is kept (a thumbnail)
+        bool                                       m_bStandIns    = false;
+        int                         getPipelinesWaiting( void ) noexcept { return m_Device.getPipelinesWaiting(); }      // still being made (0: nothing is grey for want of its shader)
         // with occlusion, in two passes (the clusters seen last frame, then the rest against the Hi-Z of their depth; false or
         // XLION_NO_GPU_OCCLUSION=1: the frustum only)
         bool                                       m_bGPUOcclusion = true;
@@ -460,6 +465,10 @@ namespace xlionrender
         void                        prefilterInto   ( xgpu::window& Window, xgpu::renderpass& Pass, float OriginX, float OriginY ) noexcept;
         std::vector<xgpu::pipeline::sampler>                    LitSamplers ( void ) const                     noexcept;
         std::vector<xgpu::pipeline_instance::sampler_binding>   LitBindings ( std::span<xgpu::texture* const> Textures, bool bShadowAtlas = true ) noexcept;     // false: white in slot 0 (a pass that renders into the atlas)
+        xgpu::pipeline_instance*    ReadyOrStandIn  ( xgpu::pipeline_instance* pInstance, xgpu::renderpass& Pass, geom_kind Kind, bool bRecords, bool bBlended ) noexcept;      // m_bStandIns: the instance, the stand-in, or null (not drawn)
+        material_slot               m_StandIn;                              // the stand-in's pipelines, a vertex path each (not one of m_Materials)
+        bool                        m_bStandInDrawn = false;                // ReadyOrStandIn gave something else than asked
+        bool                        m_bProbeStandIn = false;                // one of the faces the probe being captured has: it is captured again (updateProbes)
         xgpu::pipeline_instance*    getMaterialInstance( material_slot& Material, geom_kind Kind, bool bShadow = false ) noexcept;     // bShadow: its shadow caster (a masked material's cutout)
         static void                 ApplyState         ( xgpu::pipeline::setup& Setup, const material_state& S ) noexcept;
         xgpu::pipeline_instance*    getCaptureInstance ( material_slot& Material )                              noexcept;
@@ -481,12 +490,13 @@ namespace xlionrender
         xgpu::shader                m_AOShader;                     // the ambient occlusion (renderScenePass, before the GI gather: xlionrender_ao_comp.glsl)
         xgpu::compute               m_AOCompute;
         // The material tile pass (XLION_TILE; SetMaterialTile): a graph's tile variant and its full-screen pipeline, made from a material of the graph
-        struct tile_graph { xgpu::shader m_Frag; xgpu::pipeline m_Pipeline; };
+        struct tile_graph { xgpu::shader m_Frag; xgpu::pipeline m_Pipeline; xgpu::pipeline m_StandIn; };      // (m_StandIn: grey, while the driver makes the other: m_bStandIns)
         std::vector<tile_graph>     m_TileGraphs;
         xgpu::buffer                m_TileCount, m_TileCountStats;      // (XLION_TILE_ABLATE bit 8: the light funnel's counters, a ring for the TILECOUNT line)
         double                      m_TileCountSum[13] = {};
         int                         m_TileCountN = 0;
         xgpu::shader                m_TileVert;
+        xgpu::shader                m_TileStandInFrag;
         // A5.2: the tile pass's draws tested EQUAL against a classification of each pixel's graph (XLION_TILE_CLASSIFY=0: off)
         static bool TileClassify( void ) noexcept { static const bool s_b = [] { const char* p = xlionrender::Env("XLION_TILE_CLASSIFY"); return !(p && p[0] == '0'); }(); return s_b; }
         const tile_graph*           m_pBuildTile = nullptr;         // (buildMaterialPipeline: that pipeline)
@@ -675,6 +685,8 @@ namespace xlionrender
         xgpu::vertex_descriptor     m_FullscreenVD;
         xgpu::pipeline              m_ForwardPipeline;
         xgpu::pipeline_instance     m_ForwardInstance;
+        xgpu::pipeline              m_ForwardStandInPipeline;       // (grey, while the one above is being made)
+        xgpu::pipeline_instance     m_ForwardStandInInstance;
         xgpu::vertex_descriptor     m_StaticGeomVD;                     // the core streams + the optional ones (dynamic strides): BindClusterStreams
         xgpu::pipeline              m_StaticGeomPipeline;
         xgpu::pipeline_instance     m_StaticGeomInstance;
