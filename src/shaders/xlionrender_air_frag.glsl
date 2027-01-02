@@ -96,6 +96,7 @@ void main()
         const int Cost = int(UBOLight.Air[10].y);
         if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
         g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0; g_AirNetOnly = (Cost & 16) != 0;
+        g_AirGlow = UBOLight.Air[8].y; g_AirGlowDir = Dir;
         OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(vec3(Dir.x * t, UBOLight.Air[1].y > 0.0 ? max(Dir.y * t, UBOLight.Air[1].w + 0.1 - UBOLight.CameraPos.y) : Dir.y * t, Dir.z * t), max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
         return;
     }

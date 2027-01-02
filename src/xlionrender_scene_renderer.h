@@ -1028,7 +1028,7 @@ namespace xlionrender
         {
             auto& A = m_Scene.m_Air; A.m_bOn = true;
             if (A.m_nFogs++) return;
-            A.m_FogDensity = std::max(F.m_Density, 0.0f); A.m_FogHeight = std::max(F.m_HeightFade, 1e-3f); A.m_FogWhite = std::clamp(F.m_Whiteness, 0.0f, 1.0f);
+            A.m_FogDensity = std::max(F.m_Density, 0.0f); A.m_FogHeight = std::max(F.m_HeightFade, 1e-3f); A.m_FogWhite = std::clamp(F.m_Whiteness, 0.0f, 1.0f); A.m_FogGlow = std::clamp(F.m_Glow, 0.0f, 0.9f);
             A.m_FogFloor = Pos.m_Y; A.m_Far = std::max(F.m_Distance, 1.0f); A.m_bSurfaces = F.m_bShadowsOnSurfaces;
         }
         void AddFogVolume(const fog_volume& V, const xmath::fvec3& Pos) noexcept

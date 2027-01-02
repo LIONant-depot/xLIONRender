@@ -3791,7 +3791,7 @@ namespace xlionrender
         // the pixel's angle: between the rays through the middle and one pixel above it
         const auto C2W = W2C.Inverse();
         const auto Ray = [&]( float y ) { const xmath::fvec4 P = C2W * xmath::fvec4(0.0f, y, 0.5f, 1.0f); return xmath::fvec3(P.m_X, P.m_Y, P.m_Z).NormalizeCopy(); };
-        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), S.m_FogGlow, 0.0f, 0.0f };
         Light.m_Air[11] = { 0.0f, 0.0f, 0.0f, 0.0f };
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {

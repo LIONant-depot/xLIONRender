@@ -856,6 +856,7 @@ namespace xlionrender
         float           m_Density       = 0.06f;            // extinction a metre at the floor: you see about 3 / Density metres (0.06: 50 m)
         float           m_HeightFade    = 2.5f;             // the fog thins by e (to about a third) every this many metres above its floor
         float           m_Whiteness     = 0.9f;             // the share of the light it meets that the fog scatters (albedo): 1 white fog, low a dark smoky haze
+        float           m_Glow          = 0.0f;             // how much the fog sends light straight on (Henyey and Greenstein's g): 0 evenly, 0.9 a tight glow around the light
         float           m_Distance      = 100.0f;           // how far from the camera the fog is computed; the sky is that far away
         bool            m_bShadowsOnSurfaces = true;        // the fog and smoke between a light and a surface dim that light
 
@@ -864,6 +865,7 @@ namespace xlionrender
         , obj_member<"Density",    &fog::m_Density, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"How thick the fog is at its floor (the entity's height). You see about 3 / Density metres through it: 0.06 is 50 m, 0.3 is 10 m">>
         , obj_member<"HeightFade", &fog::m_HeightFade, member_ui<float>::scroll_bar<0.1f, 50.0f>, member_help<"How fast the fog thins above its floor: it falls to about a third every this many metres. Small: a low ground fog; large: fog everywhere">>
         , obj_member<"Whiteness",  &fog::m_Whiteness, member_ui<float>::scroll_bar<0.0f, 1.0f>, member_help<"How much of the light it meets the fog sends on: 1 a white, bright fog; low a dark haze that mostly hides">>
+        , obj_member<"Glow",       &fog::m_Glow, member_ui<float>::scroll_bar<0.0f, 0.9f>, member_help<"How much the fog glows when you look toward the sun or a lamp through it. 0: the same from every side; 0.5 a soft glow; 0.8 a tight one, and the fog is fainter with the light behind you">>
         , obj_member<"Distance",   &fog::m_Distance, member_ui<float>::scroll_bar<10.0f, 1000.0f>, member_help<"How far from the camera the fog is computed, in metres. The sky counts as this far away">>
         , obj_member<"ShadowsOnSurfaces", &fog::m_bShadowsOnSurfaces, member_help<"The fog and smoke between a light and a surface dim that light (a smoke cloud's shadow on the floor)">>
         )
