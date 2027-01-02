@@ -1237,7 +1237,10 @@ namespace xlionrender
                     if (pSource || !m_RenderGraph) { m_pAppliedPost = pSource; m_AppliedRenderGraph = m_RenderGraph; }
                 }
             }
+            // (no bounced light until its programs are made: seconds on a PC that never met them)
+            const bool bGI = std::exchange(m_Scene.m_GI.m_bEnable, m_Scene.m_GI.m_bEnable && m_Renderer.isGIReady(m_Scene));
             m_Renderer.Render(Window, m_Scene, m_View, Camera, [&](xgpu::cmd_buffer& CmdBuffer) { if (pOverlay) pOverlay(CmdBuffer, pUser); });
+            m_Scene.m_GI.m_bEnable = bGI;
         }
 
         std::uint64_t PickPixel(int X, int Y, float* pDistance = nullptr) noexcept { return m_Renderer.PickPixel(m_View, X, Y, pDistance); }

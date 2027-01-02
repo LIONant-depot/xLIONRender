@@ -63,10 +63,13 @@ void main()
             Run += Hist[i];
         }
         const float Target = clamp(Push.m_C / pow(2.0, Sum / max(SumW, 1e-4)), Push.m_D, Push.m_E);
-        const float Prev   = imageLoad(Dst, p).r;
+        // (g: what r's half float left off. Without it a step smaller than its last bit was lost: at 200 frames a second the eye stopped up to a tenth short)
+        const vec2  Kept   = imageLoad(Dst, p).rg;
+        const float Prev   = Kept.r + Kept.g;
         // (brighter 3, darker 1, by the light: Unreal's and Bevy's defaults: out of the dark slowly isn't the eye's way; m_B scales them)
         const float Rate = (Target < Prev ? 2.0 : 0.667) * Push.m_B;
-        imageStore(Dst, p, vec4(Prev <= 0.0 ? Target : mix(Target, Prev, exp(-Push.m_A * Rate))));
+        const float Now  = Prev <= 0.0 ? Target : mix(Target, Prev, exp(-Push.m_A * Rate)), R = unpackHalf2x16(packHalf2x16(vec2(Now, 0.0))).x;
+        imageStore(Dst, p, vec4(R, Now - R, 0.0, 1.0));
         return;
     }
     const vec2 uv = (vec2(p) + 0.5) / vec2(Push.m_W, Push.m_H);

@@ -216,6 +216,31 @@ namespace xlionrender
     }
 
 
+    void instance::MakeGITrace( const scene& Scene ) noexcept
+    {
+        if( Scene.m_GI.m_bGPUTrace && !m_pGITrace && !m_bGITraceFailed )
+        {
+            m_pGITrace = std::make_unique<gi::gpu_trace>();
+            // GroupNonUniformClustered only when the device reports VK_SUBGROUP_FEATURE_CLUSTERED_BIT (every platform)
+            const std::span<const std::uint32_t> GISurfelPass = m_Device.hasSubgroupClustered()
+                ? std::span<const std::uint32_t>{ s_GISurfelPassComp }
+                : std::span<const std::uint32_t>{ s_GISurfelPassCompNoClustered };
+            const int Chars = m_pGITrace->m_CharactersIn = gi::CharactersInLight()[0];
+            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : std::span<const std::uint32_t>{ s_GIVoxComp };
+            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp, gi::gpu_trace::Vox16() ? std::span<const std::uint32_t>{ s_GIVox16Comp } : std::span<const std::uint32_t>{} }) )
+                { m_pGITrace.reset(); m_bGITraceFailed = true; }
+        }
+    }
+
+    bool instance::isGIReady( const scene& Scene ) noexcept
+    {
+        m_bGIWaiting = false;
+        if( !m_bStandIns || !Scene.m_GI.m_bEnable || !Scene.m_GI.m_bGPUTrace ) return true;
+        MakeGITrace(Scene);
+        m_bGIWaiting = m_pGITrace && !m_pGITrace->isReady(m_Device);
+        return !m_bGIWaiting;
+    }
+
     // Surfel GI (features/gi/xlionrender_surfel_gi.h): the draws of meshes with surfels and a persistent id become world instances
     // (added, moved, removed when no longer drawn), the scene's lights its lights, one Update on the ray budget; then every drawn
     // instance's active-level light into this frame's region of the GI light ring (m_DrawGI: where, which level)
@@ -229,18 +254,7 @@ namespace xlionrender
         if( !m_pGIWorld ) m_pGIWorld = std::make_unique<gi::world>();
         auto& W = *m_pGIWorld;
         ++m_GIRender;
-        if( Scene.m_GI.m_bGPUTrace && !m_pGITrace && !m_bGITraceFailed )
-        {
-            m_pGITrace = std::make_unique<gi::gpu_trace>();
-            // GroupNonUniformClustered only when the device reports VK_SUBGROUP_FEATURE_CLUSTERED_BIT (every platform)
-            const std::span<const std::uint32_t> GISurfelPass = m_Device.hasSubgroupClustered()
-                ? std::span<const std::uint32_t>{ s_GISurfelPassComp }
-                : std::span<const std::uint32_t>{ s_GISurfelPassCompNoClustered };
-            const int Chars = m_pGITrace->m_CharactersIn = gi::CharactersInLight()[0];
-            const std::span<const std::uint32_t> RefComp = Chars >= 1 ? std::span<const std::uint32_t>{ s_GIRefCharsComp } : std::span<const std::uint32_t>{ s_GIRefComp }, VoxComp = Chars >= 2 ? std::span<const std::uint32_t>{ s_GIVoxCharsComp } : std::span<const std::uint32_t>{ s_GIVoxComp };
-            if( !m_pGITrace->Init(m_Device, { GISurfelPass, s_GIScatterComp, s_GICommitComp, s_GIOpsComp, s_GIFilterComp, s_GIExpandComp, s_GIMeansComp, s_GICubeComp, s_GIMigrateComp, s_GIReadBackComp, s_GILinksComp, s_GISolveComp, s_GIGhostsComp, s_GIProbesComp, s_GIClipComp, RefComp, VoxComp, gi::gpu_trace::Vox16() ? std::span<const std::uint32_t>{ s_GIVox16Comp } : std::span<const std::uint32_t>{} }) )
-                { m_pGITrace.reset(); m_bGITraceFailed = true; }
-        }
+        MakeGITrace(Scene);
         // The light lives on the GPU (m_bGPUOwned). Turned off, the GPU's light comes back into the world first (a read back: one frame
         // more on the GPU), then the CPU takes over
         if( m_pGITrace && !Scene.m_GI.m_bGPUTrace && !m_bGIToCPU && W.m_Setup.m_bGPUOwned ) m_bGIToCPU = true;
@@ -1575,6 +1589,7 @@ namespace xlionrender
                 Window.WriteTimestamp(s_TS, 0);
             }
             if( m_ProbeNextFace == 0 ) m_bProbeStandIn = false;
+            m_bProbeStandIn |= m_bGIWaiting;         // (no bounced light in its faces yet)
             m_bStandInDrawn = false;
             for( ; Budget > 0 && m_ProbeNextFace < 6; --Budget, ++m_ProbeNextFace )
                 renderScenePass(Window, Scene, m_CaptureViews[m_ProbeNextFace]
@@ -1650,7 +1665,8 @@ namespace xlionrender
         // The casters and what changed since the last render: new and gone casters, moved or re-materialed ones, and skinned
         // ones (old and new bounds). Draws with an instance id compare against their slot's last state (no hashing, bounds kept
         // while unchanged); draws without one go through a hash of their state.
-        struct draw_caster { const draw* m_pDraw; const mesh_slot* m_pMesh; xmath::fbbox m_World; std::uint32_t m_Slot; std::uint32_t m_BoxedBase; bool m_bMover; bool m_bGPU; bool m_bCut = false; };     // m_BoxedBase: in m_ClusterSkip (~0: none); m_bGPU: the pairs can draw it (rigid); m_bCut: it has masked submeshes, the CPU path draws those (found when a page renders)
+        const auto CutReady = [&]( xgpu::pipeline_instance& Cut ) { const bool b = !m_bStandIns || m_Device.isPipelineReady(Cut, m_ShadowPass); m_bShadowStandIn |= !b; return b; };
+        struct draw_caster { const draw* m_pDraw; const mesh_slot* m_pMesh; xmath::fbbox m_World; std::uint32_t m_Slot; std::uint32_t m_BoxedBase; bool m_bMover; bool m_bGPU; bool m_bCut = false; bool m_bWhole = false; };     // m_bWhole: a cutout of its being made, drawn whole meanwhile; m_BoxedBase: in m_ClusterSkip (~0: none); m_bGPU: the pairs can draw it (rigid); m_bCut: it has masked submeshes, the CPU path draws those (found when a page renders)
         std::vector<draw_caster>                         Draws;
         std::vector<xmath::fbbox>                        Changed;
         std::vector<xmath::fbbox>                        SunStatic, SunMovers;  // the sun's pages: changes of the static casters (a static caster changed or
@@ -1756,6 +1772,7 @@ namespace xlionrender
         static const bool s_bNoPairs = xlionrender::Env("XLION_SH_NO_PAIRS") != nullptr;      // (measurement: every page's casters by the CPU path)
         static const bool s_bNoShadowCache = xlionrender::Env("XLION_SH_NO_CACHE") != nullptr;      // (measurement: every shadow page rendered again each frame)
         if( s_bNoShadowCache ) m_bShadowCache = false;
+        const bool bCache = m_bShadowCache && !std::exchange(m_bShadowStandIn, false);      // (a masked caster was drawn whole last frame, its cutout being made: every page again)
         bool bPairs = m_pShadowPairs && m_bShadowGPUPairs && !s_bNoPairs;
         if( m_pShadowPairs )
         {
@@ -1850,7 +1867,7 @@ namespace xlionrender
             m_VSM.m_bMoversCoarse = m_bShadowMoversCoarse && !s_bMoverSameLevel;
             std::vector<xmath::fbbox> VSMMovers;      // (the mover maps: the skinned movers have no sun mover pages)
             if( m_bMoverMaps ) { for( const auto& D : Draws ) if( D.m_bMover && !(D.m_pMesh->m_bCluster && D.m_pMesh->m_Geom.m_Kind == geom_kind::SKIN) ) VSMMovers.push_back(D.m_World); }
-            m_VSM.Update(Sun.m_Direction, Level0Texel, Eye, m_bShadowSplitMovers ? SunStatic : Changed, m_bShadowCache, m_VSMRequests, m_Device.getFrameIndex(), m_bMoverMaps ? VSMMovers : SunMovers);
+            m_VSM.Update(Sun.m_Direction, Level0Texel, Eye, m_bShadowSplitMovers ? SunStatic : Changed, bCache, m_VSMRequests, m_Device.getFrameIndex(), m_bMoverMaps ? VSMMovers : SunMovers);
             m_VSMReport.m_Pages = m_VSM.m_Stats;
             ShCpu.Lap();
             if( s_bShCpu )      // (measurement: vsm::Update by part, the largest of 120 frames - SHADOWCPU's line)
@@ -1884,8 +1901,8 @@ namespace xlionrender
             // (movers apart, as the sun's: a page keeps the static casters, dirtied by their changes only; the movers draw into mover pages each frame)
             std::vector<xmath::fbbox> LampMovers;      // (the mover maps: the skinned movers have no lamp mover pages either)
             if( m_bMoverMaps && Scene.m_Sun.m_bCastShadows ) { for( const auto& D : Draws ) if( D.m_bMover && !(D.m_pMesh->m_bCluster && D.m_pMesh->m_Geom.m_Kind == geom_kind::SKIN) ) LampMovers.push_back(D.m_World); }
-            if( m_bShadowSplitMovers ) m_LocalPages.Update(Scene.m_LocalLights, SunStatic, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex(), m_bMoverMaps && Scene.m_Sun.m_bCastShadows ? LampMovers : SunMovers, &Eye);
-            else                       m_LocalPages.Update(Scene.m_LocalLights, Changed, m_bShadowCache, m_LocalRequests, m_Device.getFrameIndex(), {}, &Eye);
+            if( m_bShadowSplitMovers ) m_LocalPages.Update(Scene.m_LocalLights, SunStatic, bCache, m_LocalRequests, m_Device.getFrameIndex(), m_bMoverMaps && Scene.m_Sun.m_bCastShadows ? LampMovers : SunMovers, &Eye);
+            else                       m_LocalPages.Update(Scene.m_LocalLights, Changed, bCache, m_LocalRequests, m_Device.getFrameIndex(), {}, &Eye);
             m_LocalReport.m_Pages = m_LocalPages.m_Stats;
             static const bool s_bLocalLog = xlionrender::Env("XLION_LOCAL_LOG") != nullptr; static int s_LocalN = 0;      // (measurement: the local pages a frame, every 120 frames)
             if( s_bLocalLog && ++s_LocalN % 120 == 0 ) { const auto& St = m_LocalPages.m_Stats; std::printf("LOCALPAGES rendered %d pinned %d mover %d (rejected %d) dirtied %d requested %d resident %d stale %d movers %zu static changes %zu\n", St.m_Rendered, St.m_RenderedPinned, St.m_RenderedMover, St.m_RejectedMover, St.m_Dirtied, St.m_Requested, St.m_Resident, St.m_Stale, SunMovers.size(), SunStatic.size()); std::fflush(stdout); }
@@ -2024,7 +2041,9 @@ namespace xlionrender
                         material_slot* pCut = nullptr;
                         if( pMat && MaterialVisibilityOf(pMat->m_State).m_Opacity == material_visibility::opacity::MASKED )
                         {
-                            if( getPairsCutInstance(*pMat) == nullptr ) { Draws[i].m_bCut = true; continue; }
+                            auto* const pPairs = getPairsCutInstance(*pMat);
+                            if( pPairs && !CutReady(*pPairs) ) Draws[i].m_bWhole = true;
+                            if( pPairs == nullptr || Draws[i].m_bWhole ) { Draws[i].m_bCut = true; continue; }
                             pCut = pMat;
                         }
                         const std::uint32_t Run = RunFor(pCut);
@@ -2143,7 +2162,8 @@ namespace xlionrender
                     if( bPairs && Draws[i].m_bGPU && (Vis.m_Opacity != material_visibility::opacity::MASKED || !Draws[i].m_bCut) ) continue;     // (the pairs drew it: a masked one too, unless its cutout had no pipeline - m_bCut)
                     static const bool s_bNoMaskedCasters = xlionrender::Env("XLION_SH_NO_MASKED") != nullptr;     // (measurement: the masked casters' share)
                     if( s_bNoMaskedCasters && Vis.m_Opacity == material_visibility::opacity::MASKED && !bOpaqueCut ) continue;
-                    auto* pCut = Vis.m_Opacity == material_visibility::opacity::MASKED && !bOpaqueCut ? getMaterialInstance(*pMat, G.m_Kind, true) : nullptr;
+                    auto* pCut = Vis.m_Opacity == material_visibility::opacity::MASKED && !bOpaqueCut && !Draws[i].m_bWhole ? getMaterialInstance(*pMat, G.m_Kind, true) : nullptr;
+                    if( pCut && !CutReady(*pCut) ) pCut = nullptr;
                     auto* pInstance = pCut ? pCut : &m_ShadowInstance[bSkin ? 2 : 1];
                     if( pInstance->m_Private.get() != pBound || &G != pBoundGeom )
                     {
@@ -2990,7 +3010,8 @@ namespace xlionrender
         static const bool s_bGradeRays = xlionrender::Env("XLION_REFL_GRADE_RAYS") != nullptr;      // (rays graded too, at XLION_REFL_GRADE's roughness: half size, one frame, no reconstruction: its noise counts against them)
         static const int  s_GradeRough = [] { const char* p = xlionrender::Env("XLION_REFL_GRADE"); return p ? int(std::atof(p) * 1000.0 + 0.5) : 0; }();
         static const bool s_bGrading = xlionrender::Env("XLION_REFL_GRADE") != nullptr && !s_bGradeRays;      // (what's graded is the read at a roughness; the mirror view's rays are mirror rays, painted over it)
-        const bool bTraced = !s_bGrading && !Scene.m_bDebugReflectionPathTraced && (m_ReflTraceBench > 0 || Scene.m_ReflectionMaxRoughness > 0) && !BvhR.m_bEmpty && BvhR.m_pData;
+        const bool bTraced = !s_bGrading && !Scene.m_bDebugReflectionPathTraced && (m_ReflTraceBench > 0 || Scene.m_ReflectionMaxRoughness > 0) && !BvhR.m_bEmpty && BvhR.m_pData
+                          && (!m_bStandIns || m_Device.isComputeReady(m_ReflTrace));
         const bool bScreen = ReflectionScreen(Scene) && m_ReflTraceBench == 0 && !Scene.m_bDebugReflection && xlionrender::Env("XLION_REFL_PT") == nullptr && View.StageOn("refl_ssr");      // (its colors are last frame's image: in the debug view, reflections of reflections)
         const int  Slot    = int(m_Device.getFrameIndex() % ring_frames_v);
         static const bool s_bReflPT = xlionrender::Env("XLION_REFL_PT") != nullptr;      // (A12: the reflections' ground truth, real materials)
@@ -4203,7 +4224,8 @@ namespace xlionrender
             const bool bVoxLightView = Scene.m_GI.m_Debug == gi_debug::LIGHT && gi::gpu_trace::VoxConfig()[0] > 0.0f;
             if( pLight ) pLight->m_ShadowLevels[1].m_X = bVoxLightView ? 2.0f : 0.0f;
             const bool bScreen = bGPre && (s_HalfResEnv >= 0 ? s_HalfResEnv != 0 : Scene.m_GI.m_bHalfRes) && (Scene.m_GI.m_Debug == gi_debug::NONE || bVoxLightView)
-                              && (Scene.m_GI.m_bPerPixel || !Scene.m_GI.m_bEnable) && createGIScreenTargets(View) == nullptr;
+                              && (Scene.m_GI.m_bPerPixel || !Scene.m_GI.m_bEnable) && createGIScreenTargets(View) == nullptr
+                              && (!m_bStandIns || (int(m_Device.isPipelineReady(View.m_GIClassifyInstance, View.m_GIScreenPass)) & int(m_Device.isPipelineReady(View.m_GIGatherInstance, View.m_GIScreenPass))));      // (&: both asked at once)
             static const bool s_bTile = [] { const char* p = xlionrender::Env("XLION_TILE"); return p && p[0] != '2' && p[0] != '0'; }();        // (2: the attributes written, no tile pass: the prepass's cost)
             const bool bTile = s_bTile && bGPre && bScreen && View.m_TilePass.m_Private;
             const auto TileMat = [&]( const material_slot* pMat )       // (opaque or masked, one or two sided: the prepass has them all)
@@ -6066,6 +6088,8 @@ namespace xlionrender
     // with it) read back: each surfel's color the mean of its block, into the solver
     void instance::processGICapture( xgpu::window& Window ) noexcept
     {
+        // (the captures waited for their programs, and the light was gathered from grey surfaces meanwhile: gathered again, or it stays in the average)
+        if( m_GICaptures.empty() && m_pGITrace && std::exchange(m_bCapturesWaited, false) ) m_pGITrace->RestartVox();
         if( m_GICaptures.empty() || !m_pGIWorld ) return;
         auto&       J     = m_GICaptures.front();
         const auto  Frame = m_Device.getFrameIndex();
@@ -6109,6 +6133,16 @@ namespace xlionrender
         if( !J.m_bRecorded )
         {
             if( n == 0 || n > gi_capture_max_v ) { m_GICaptures.pop_front(); return; }
+            if( m_bStandIns )       // (its materials' captures being made: later, and the others' asked for, so they are made side by side)
+            {
+                const auto Ready = [&]( const gi_capture_job& C )
+                {
+                    bool b = m_Device.isPipelineReady(m_GIConstCaptureInstance, m_GICapturePass);
+                    for( const auto& H : C.m_Materials ) if( auto* pMat = findMaterial(H) ) if( auto* pI = getCaptureInstance(*pMat) ) b &= m_Device.isPipelineReady(*pI, m_GICapturePass);
+                    return b;
+                };
+                if( !Ready(J) ) { m_bCapturesWaited = true; for( const auto& C : m_GICaptures ) (void)Ready(C); return; }
+            }
             J.m_Order.resize(n);
             for( int i = 0; i < n; ++i ) J.m_Order[i] = i;
             std::stable_sort(J.m_Order.begin(), J.m_Order.end(), [&](int a, int b) { return Mats[a].m_iMaterial < Mats[b].m_iMaterial; });

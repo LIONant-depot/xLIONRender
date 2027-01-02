@@ -308,6 +308,8 @@ namespace xlionrender
         // picture that is kept (a thumbnail)
         bool                                       m_bStandIns    = false;
         int                         getPipelinesWaiting( void ) noexcept { return m_Device.getPipelinesWaiting(); }      // still being made (0: nothing is grey for want of its shader)
+        // m_bStandIns: false while the bounced light's programs are still being made; render with scene::m_GI.m_bEnable off until then
+        bool                        isGIReady( const scene& Scene ) noexcept;
         // with occlusion, in two passes (the clusters seen last frame, then the rest against the Hi-Z of their depth; false or
         // XLION_NO_GPU_OCCLUSION=1: the frustum only)
         bool                                       m_bGPUOcclusion = true;
@@ -468,6 +470,8 @@ namespace xlionrender
         xgpu::pipeline_instance*    ReadyOrStandIn  ( xgpu::pipeline_instance* pInstance, xgpu::renderpass& Pass, geom_kind Kind, bool bRecords, bool bBlended ) noexcept;      // m_bStandIns: the instance, the stand-in, or null (not drawn)
         material_slot               m_StandIn;                              // the stand-in's pipelines, a vertex path each (not one of m_Materials)
         bool                        m_bStandInDrawn = false;                // ReadyOrStandIn gave something else than asked
+        bool                        m_bGIWaiting = false;                   // isGIReady said no
+        bool                        m_bShadowStandIn = false;               // a masked caster drawn whole in the last shadow pages: all of them again (renderShadows)
         bool                        m_bProbeStandIn = false;                // one of the faces the probe being captured has: it is captured again (updateProbes)
         xgpu::pipeline_instance*    getMaterialInstance( material_slot& Material, geom_kind Kind, bool bShadow = false ) noexcept;     // bShadow: its shadow caster (a masked material's cutout)
         static void                 ApplyState         ( xgpu::pipeline::setup& Setup, const material_state& S ) noexcept;
@@ -672,6 +676,7 @@ namespace xlionrender
         static constexpr int        gi_capture_passes_v = 4;       // albedo, emission, F0's color, roughness + metallic (the last two: reflections' secondary hits)
         static constexpr int        gi_capture_w_v = 1024, gi_capture_h_v = 1024, gi_capture_max_v = (gi_capture_w_v / 2) * (gi_capture_h_v / (2 * gi_capture_passes_v));   // 65536 surfels
         std::deque<gi_capture_job>  m_GICaptures;
+        bool                        m_bCapturesWaited = false;  // a capture's program was being made (processGICapture)
         int                         m_GICapturesQuiet = 0;      // frames since the captures were last pending (updateGI: XLION_GI_HOLD_CAPTURES)
         xgpu::texture               m_GICaptureTex;
         xgpu::buffer                m_GICaptureReadB;               // its texels copied in the capture's frame (Window.CopyTextureToBuffer), read ring frames later
@@ -833,6 +838,7 @@ namespace xlionrender
         int                         m_GIAllocTop = 0;                   // the places in a slot of the rings (gi_track::m_Offset): the top, the free blocks
         std::vector<std::pair<int, int>> m_GIFree;
         gi::world::stats            m_GIStats;
+        void                        MakeGITrace     ( const scene& Scene ) noexcept;      // m_pGITrace, when the scene wants it and there is none
         void                        updateGI        ( xgpu::window& Window, const scene& Scene, const xmath::fvec3& Eye, float ProjScale ) noexcept;
 
         // Shadow casters by persistent slot: what they were the last time they were seen, so an unchanged caster costs a compare,

@@ -38,7 +38,7 @@ namespace xlionrender::gi
             const auto Make = [&](const char* pName, xgpu::shader& Sh, xgpu::compute& C, std::span<const std::uint32_t> W, int nBuffers, int Push, int nTextures = 0)
             {
                 const auto Raw = xgpu::shader::setup::raw_data{ std::span{ reinterpret_cast<const std::int32_t*>(W.data()), W.size() } };
-                return !Device.Create(Sh, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = Raw }) && !Device.Create(C, { .m_pShader = &Sh, .m_nBuffers = nBuffers, .m_nTextures = nTextures, .m_PushConstantsSize = std::size_t(Push), .m_pName = pName });
+                return !Device.Create(Sh, { .m_Type = xgpu::shader::type::bit::COMPUTE, .m_Sharer = Raw }) && !Device.Create(C, { .m_pShader = &Sh, .m_nBuffers = nBuffers, .m_nTextures = nTextures, .m_PushConstantsSize = std::size_t(Push), .m_bBackground = true, .m_pName = pName });
             };
             // (the links' sun shadow map until the renderer gives one: a texel, never read - SunInfo.x 0)
             const std::uint8_t Texel[4] = { 255, 255, 255, 255 };
@@ -58,6 +58,15 @@ namespace xlionrender::gi
                 && (S.m_Vox.empty() || (m_bVox = Make("gi: vox", m_Shader[16], m_VoxC, S.m_Vox, 9, 32, 1)) || true)
                 && (S.m_Vox16.empty() || (m_bVox16 = Make("gi: vox 16", m_Shader[17], m_Vox16C, S.m_Vox16, 9, 32, 1)) || true);
         }
+
+        // Every program made (by the device's worker threads, side by side); a dispatch before that waits
+        bool isReady(xgpu::device& Device) noexcept
+        {
+            if (!m_bReady) m_bReady = std::ranges::all_of(std::array{ &m_Pass, &m_Scatter, &m_Commit, &m_OpsC, &m_Filter, &m_Expand, &m_Means, &m_Cube, &m_Migrate, &m_ReadBackC, &m_LinksC, &m_SolveC, &m_GhostsC, &m_ProbesC, &m_ClipC, &m_RefC, &m_VoxC, &m_Vox16C }
+                , [&](xgpu::compute* p) { return !p->m_Private || Device.isComputeReady(*p); });
+            return m_bReady;
+        }
+        bool m_bReady = false;
 
         // Before world::Update: what the GPU wrote two frames ago or earlier (that frame is done: xGPU keeps one in flight, its EndFrame
         // waited for the one before) into the world - the means, the oldest slice's stats; never a wait for the frame in flight. A read
@@ -969,6 +978,8 @@ namespace xlionrender::gi
             if (bStep) ++s_n;
             return std::chrono::steady_clock::time_point{ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(3600.0 + double(s_n.load()) * s_Step)) };
         }
+        // The voxels' light gathered from nothing again (the store cleared by the next steps)
+        void RestartVox(void) noexcept { m_VoxCleared = 0; m_VoxRaysSince = 0.0; m_VoxLightsMoved = VoxClock(); m_DriftCalmSince = {}; }
         bool VoxStep(xgpu::window& Window, std::size_t nPixels, std::uint64_t Frame, int PerFrame, int KeepMax, float Cell, const v3& Eye, const v3& Look, std::uint32_t LightsKey, const xgpu::texture& SceneHDR, int HalfW, bool bLit) noexcept
         {
             const std::array<const xgpu::texture*, 1> VoxTex{ &SceneHDR };
