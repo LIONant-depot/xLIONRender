@@ -653,7 +653,7 @@ namespace xlionrender
                     Fs.m_At = L2W;
                 }
                 auto& Fr = m_Far[Ent.m_Value]; const float Dt = m_Poser.m_GameDt; Fr.m_Wait += Dt; Fr.m_Steps += m_Poser.m_GameSteps; Fr.m_Pixels = PixelsAt(T.m_Position);
-                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !(xlionrender::MountNear() && m_MountAt.contains(Ent.m_Value)) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
+                const float Step = FarOn() && !A.m_bPlayer && !A.m_bTrav && A.m_RungSpacing <= 0 && !A.m_bPair && A.m_Fight == animation::fight::NONE && !m_Uses.contains(Ent.m_Value) && !m_Rides.contains(Ent.m_Value) && !(xlionrender::MountNear() && m_MountAt.contains(Ent.m_Value)) && !Played(Ent, pParent) ? FarStep(Fr.m_Pixels) : 0.0f; Fr.m_Step += std::clamp(Step - Fr.m_Step, -0.25f * Dt, 0.25f * Dt); Fr.m_Ago = std::max(0.0f, Fr.m_Step - m_FarDt);
                 if (const auto Pi = m_Poser.m_Posed.find(Ent.m_Value); Fr.m_Step > 0 && Dt > 0 && Fr.m_Wait + Dt <= Fr.m_Step && !Gives(Ent.m_Value) && Pi != m_Poser.m_Posed.end() && Pi->second.m_pSkel == pSkel && !Pi->second.m_Worlds.empty() && !Fr.m_Past.empty() && Fr.m_Past.back().m_Worlds.size() == Pi->second.m_Worlds.size())
                 { ++m_nHeld; m_Jobs.push_back({ &A, pSkel, pPkg, L2W, Ent.m_Value, 0, T.m_Scale.m_X, m_Poser.m_GameStepDt, bClip, &Fr, 0, 0, true }); return; }
                 m_Poser.Feel(Ent.m_Value, pFeel);
