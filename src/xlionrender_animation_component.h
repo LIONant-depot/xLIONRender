@@ -78,6 +78,7 @@ namespace xlionrender
         bool                m_bPlaying  = true;
         bool                m_bMirror   = false;    // played left/right mirrored (the skeleton's mirror table: no second clip)
         float               m_BlendTime = 0.15f;    // seconds a change of clip eases in (inertialization); 0: a cut
+        float               m_RungSpacing = 0;      // (2027-01-02, the ladder) metres between a ladder's rungs: a climbing clip's rise is stretched to two rungs a pass; 0: as authored
         bool                m_bRootMotion = false;  // the entity moves by the clip's root motion (clips compiled with RootMotion); off by default: existing levels (the Walking package is XYZ) keep walking in place
         xmath::fvec3        m_Move      {0, 0, 0};  // K2: the velocity the game asks (the entity's frame, world units per second; horizontal); zero: the clip's own walk
         float               m_WarpStride = 1;       // (this frame's warping, set by the Animation system for the renderer; not saved)
@@ -354,6 +355,7 @@ namespace xlionrender
         , obj_member<"Time",    &animation::m_Time,    member_help<"Seconds into the clip: the pose drawn. The Animation system moves it on while the game runs">>
         , obj_member<"Speed",   &animation::m_Speed,   member_help<"How fast time moves in the clip: 1 as authored, 0 frozen, negative backwards">>
         , obj_member<"Loop",    &animation::m_bLoop,   member_help<"At the end the clip starts again; off: it stops at its last frame (Playing turns off)">>
+        , obj_member<"RungSpacing", &animation::m_RungSpacing, member_help<"A ladder's rung spacing in metres: a climbing clip (one whose root motion rises) rises two rungs each time it plays through, whatever it was made for. 0: as the clip was made">>
         , obj_member<"States",  &animation::m_States,  member_help<"A Locomotion whose states pick what plays: its decision table runs every frame on the inputs the game (or a visual script) writes into the Locomotion component (Inputs, by name), the same decisions as in the Locomotion editor's preview. Empty: Clip / ClipName as before">>
         , obj_member<"StatesNow", &animation::m_StatesNow, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"While the game runs: the state its States are in, for how long, whether its exit is open, and the last switch and why">>
         , obj_member<"Playing", &animation::m_bPlaying, member_help<"Whether time moves while the game runs">>

@@ -3143,6 +3143,11 @@ namespace xlionrender
                 auto Step = xanimation::RootStep(*pPkg, A.m_Clip, Before, A.m_bLoop ? A.m_Time : std::clamp(A.m_Time, 0.0f, Length));
                 if (bSpace) { const auto Sb = xanimation::RootStep(*pPkg, A.m_SpaceB, TimeB(Before), TimeB(A.m_Time)); Step.m_Move = Step.m_Move + (Sb.m_Move - Step.m_Move) * A.m_SpaceW; Step.m_Turn += (Sb.m_Turn - Step.m_Turn) * A.m_SpaceW; }
                 auto D = Step.m_Move; float Turn = Step.m_Turn;        // (the move in the character's frame now, the turn: a turning clip turns the entity)
+                if (A.m_RungSpacing > 0 && Length > 0)      // (the ladder, 2027-01-02: the clip's rise a pass made two rungs - our mannequin climbs the Unreal
+                {                                           // loop 57 cm a pass, not the 60 of its two 30 cm rungs, and its hands landed 3 cm lower each pass)
+                    const float R = xanimation::RootStep(*pPkg, A.m_Clip, 0, Length).m_Move.m_Y * pT->m_Scale.m_Y;
+                    if (R > 0.05f) D.m_Y *= 2 * A.m_RungSpacing / R;
+                }
                 if (pSD)
                 {
                     const auto N = xanimation::ClipMirrorNormal(*pSD, *pPkg, A.m_Clip);      // (the plane turned with the clip's facing, as the pose)
