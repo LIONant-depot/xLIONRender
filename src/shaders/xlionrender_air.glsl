@@ -14,7 +14,7 @@
 //   [5] xyz the core's glow (light added a metre), w the most steps a stretch of fog takes
 //   [6] x steps through the ball, y the debug view (1: L and T in the picture), z 1 the steps jittered, w the grid's N for the ball's light (0: at every step)
 //   [7] x this frame (the jitter), y how far a ray that hits nothing goes, z 1 surfaces take the air's shadow, w the longest step in fog (m)
-//   [8] x the pixel's angle (its footprint a metre away), y the fog's glow (0 to 0.9), zw free
+//   [8] x the pixel's angle (its footprint a metre away), y the fog's glow (0 to 0.9), z how much of the light around it the fog sends on too (0 to 1), w free
 //   [9] step 2b, the fog's grid (froxels; 0: off): x its columns GX, y its rows GY, z its slices N, w the read (bit 0: the fast filtered read,
 //       bit 1: a test - the ball's chord is walked even when it holds nothing)        [10] x a cell's angle
 //   [11] x 1: glass reads the grid (slot 13 of the lit pipelines, the main view's copy), yz 1 / the view's size

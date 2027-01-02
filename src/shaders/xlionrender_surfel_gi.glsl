@@ -313,14 +313,22 @@ vec4 SurfelGIProbeGrid(in const uint G0, in const vec3 P, in const vec3 N, out f
         if ((GIMesh[b + 15u] & 1u) == 0u || ivec3(int(GIMesh[b + 12u]), int(GIMesh[b + 13u]), int(GIMesh[b + 14u])) != C) continue;
         const vec3  T = mix(vec3(1.0) - Fr, Fr, vec3(O));
         const vec3  Dp = vec3(C) * Sp - Pw;
+#ifdef XLION_PROBE_MEAN      // (the fog: lit from all sides alike)
+        const float Face = 1.0;
+#else
         const float Face = dot(Dp, Dp) > 1e-8 ? 0.5 * (dot(normalize(Dp), N) + 1.0) : 1.0;
+#endif
         const float Open = 1.0 - float((GIMesh[b + 15u] >> 8u) & 255u) / 255.0;
         const float w = T.x * T.y * T.z * (Face * Face + 0.05) * (Open * Open + 1e-3);
         const vec3 c0 = vec3(uintBitsToFloat(GIMesh[b]),      uintBitsToFloat(GIMesh[b + 1u]),  uintBitsToFloat(GIMesh[b + 2u]));
+#ifdef XLION_PROBE_MEAN
+        Sum += (3.14159265 * 0.282095 * w) * c0; W += w;
+#else
         const vec3 c1 = vec3(uintBitsToFloat(GIMesh[b + 3u]), uintBitsToFloat(GIMesh[b + 4u]),  uintBitsToFloat(GIMesh[b + 5u]));
         const vec3 c2 = vec3(uintBitsToFloat(GIMesh[b + 6u]), uintBitsToFloat(GIMesh[b + 7u]),  uintBitsToFloat(GIMesh[b + 8u]));
         const vec3 c3 = vec3(uintBitsToFloat(GIMesh[b + 9u]), uintBitsToFloat(GIMesh[b + 10u]), uintBitsToFloat(GIMesh[b + 11u]));
         Sum += ProbeIrradiance(c0, c1, c2, c3, N) * w; W += w;
+#endif
     }
     return W > 1e-6 ? vec4(Sum / W, 1.0) : vec4(0.0);
 }

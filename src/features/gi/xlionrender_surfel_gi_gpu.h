@@ -358,6 +358,8 @@ namespace xlionrender::gi
             const std::size_t n = std::size_t(Dim[0]) * Dim[1] * Dim[2], CascadeWords = probe_header_v + probe_words_v * n;
             if (!FitLocal(m_ProbeB, int(sizeof(std::uint32_t)), CascadeWords * nCascades)) return false;
             const float E[3] = { Eye.m_X, Eye.m_Y, Eye.m_Z };
+            if ((Eye - m_ProbeEye).Length() > 8.0f) m_nProbesEver = 0;      // (a jump: the grids are somewhere else now)
+            m_ProbeEye = Eye;
             const int Cascade = int(Frame % std::uint64_t(nCascades));
             const float Spacing = Spacing0 * float(1 << Cascade);
             std::vector<std::uint32_t> Hs(probe_header_v * nCascades, 0u);
@@ -405,12 +407,13 @@ namespace xlionrender::gi
             auto& LB = m_ProbeListB2[Frame % 2];
             if (!Fit(LB, int(sizeof(std::uint32_t)), List.size(), "GI: LB") || LB.MemoryMapFrameRegion(0, int(List.size()), [&](void* p) { std::memcpy(p, List.data(), List.size() * 4); })) return false;
             static const bool s_bFixedRays = xlionrender::Env("XLION_GI_PROBE_FIXED_RAYS") != nullptr;     // (experiment X1b: each probe's rays the same every frame - the temporal noise off)
-            const struct { int m_nProbes, m_TlasRoot, m_PrimOffset, m_First, m_Frame, m_Count, m_Pad0, m_Pad1; } Push{ int(n), m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, 0, s_bFixedRays ? 0 : int(Frame), int(List.size()), int(CascadeWords * Cascade), bHitsReadProbes ? 1 : 0 };
+            const struct { int m_nProbes, m_TlasRoot, m_PrimOffset, m_First, m_Frame, m_Count, m_Pad0, m_Pad1; } Push{ int(n), m_Scene.m_TlasRoot, m_Scene.m_PrimOffset, 0, s_bFixedRays || bHitsReadProbes ? 0 : int(Frame), int(List.size()), int(CascadeWords * Cascade), bHitsReadProbes ? 1 : 0 };
             xgpu::buffer* B[] = { &m_Nodes, &m_Tri4, &m_Inst, &m_Tlas, &m_DataB, &m_ProbeB, &LB };
             Window.Dispatch(m_ProbesC, B, &Push, sizeof(Push), int(List.size()));
-            m_nProbesUpdated = List.size();
+            m_nProbesUpdated = List.size(); m_nProbesEver += List.size();
             return true;
         }
+        std::size_t   ProbesEver(void) const noexcept { return m_nProbesEver; }        // (since the eye last jumped: whether the grids were filled: the fog's are, fast)
         std::size_t   ProbesUpdated(void) const noexcept { return m_nProbesUpdated; }     // (tests: the probes the last UpdateProbes dispatched)
         xgpu::buffer* ProbeBuffer(void) noexcept { return m_bProbes && m_ProbeB.m_Private ? &m_ProbeB : nullptr; }
         // (tests) The probe buffer copied out (a frame after its update), then read (a frame after this one)
@@ -1231,6 +1234,8 @@ namespace xlionrender::gi
         // ~300 MB): no surfel slices, links or shown light, and the meshes' read structures not packed (the BVH, the meshes, the materials and
         // the emitters stay: the voxel rays' and the reflections' hits). Its GI mode stays available: XLION_GI_NO_SURFELS=0
         static bool SurfelsOff(void) noexcept { static const bool s_b = [] { const char* p = xlionrender::Env("XLION_GI_NO_SURFELS"); return p != nullptr && p[0] != '0'; }(); return s_b; }
+        // The probe grid off for the surfaces (XLION_GI_NO_PROBES, not "0": the editor's default, they read the voxel GI); the fog's SkyLight still asks for it
+        static bool ProbesOff(void) noexcept { static const bool s_b = [] { const char* p = xlionrender::Env("XLION_GI_NO_PROBES"); return p != nullptr && p[0] != '0'; }(); return s_b; }
         static const std::array<float, 3>& VoxConfig(void) noexcept { static const std::array<float, 3> s_A = [] { std::array<float, 3> A{ 0.0f, 1.0f, 1024.0f }; if (const char* p = xlionrender::Env("XLION_GI_VOX")) (void)xlionrender::Scan(p, "%f %f %f", &A[0], &A[1], &A[2]); return A; }(); return s_A; }
         std::array<float, 3> VoxAnchor(void) const noexcept { return m_VoxAnchor; }
         xgpu::buffer*        VoxBuffer(void) noexcept { return m_ClipB[0].m_Private ? &m_ClipB[0] : nullptr; }
@@ -1723,6 +1728,8 @@ namespace xlionrender::gi
         xgpu::compute                       m_ProbesC;          // the probe grid (UpdateProbes)
         xgpu::buffer                        m_ProbeB, m_ProbeHdrB2[2], m_ProbeReadB, m_ProbeListB2[2];     // (the list: this frame's slots)
         std::size_t                         m_nProbesUpdated = 0;
+        std::size_t                         m_nProbesEver = 0;              // since the eye last jumped
+        v3                                  m_ProbeEye{ 0, 0, 0 };
         std::array<std::size_t, 4>          m_ProbeCursors{};
         bool                                m_bProbes = false;
         xgpu::buffer                        m_GhostB;

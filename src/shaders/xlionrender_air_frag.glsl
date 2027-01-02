@@ -17,6 +17,8 @@ layout(binding = 3) uniform sampler2D AirGrid;      // (the fog's grid, step 2b)
 layout(binding = 5) uniform sampler2D AirBallGrid;  // (the ball's grid of light, step 2: xlionrender_air.glsl AirGridRead)
 #include "mb_varying_definition_full.glsl"
 VaryingFull In;
+#define XLION_PROBE_MEAN      // (SurfelGIProbes: the light from all sides, no normal)
+#include "xlionrender_surfel_gi.glsl"
 #include "mb_standard_pbr.frag"
 
 layout(binding = 1) uniform sampler2D AirDepth;
@@ -64,6 +66,21 @@ bool AirFromHalf(in const ivec2 p, in const float z, out vec4 A)
     return Best <= 0.05 * (1.0 - z);
 }
 
+// The light around a point of the fog, the mean over all directions (radiance): the bounced light's probes where the level has them (AirPush.Size.z 1 in
+// the froxel mode: their buffer is bound as GIMesh), else what its surfaces take for the sky's (EnvLighting)
+vec3 AirSky(in const vec3 P)
+{
+    if (AirPush.Size.z > 0.5)
+    {
+        const vec4 E = SurfelGIProbes(P, vec3(0.0));
+        if (E.w > 0.5) return E.rgb * (1.0 / PI);
+    }
+    if (UBOLight.EnvParams.x <= 0.5) return UBOLight.AmbientLightColor.rgb * (1.0 / PI);
+    vec3 Sum = vec3(0.0);
+    for (int a = 0; a < 6; ++a) { vec3 D = vec3(0.0); D[a >> 1] = (a & 1) != 0 ? -1.0 : 1.0; Sum += EnvSample(D, 1.0); }
+    return Sum * (UBOLight.EnvParams.y / 6.0);
+}
+
 void main()
 {
     const bool  bHalf = AirPush.Size.z < -1.5;
@@ -97,7 +114,9 @@ void main()
         if ((Cost & 4) != 0) { OutAir = kf > 0.0 ? vec4(vec3(sf), kf) : vec4(0.0); return; }
         g_AirNoSunShadow = (Cost & 1) != 0; g_AirNoLampShadow = (Cost & 2) != 0; g_AirCheapSun = (Cost & 8) != 0; g_AirNetOnly = (Cost & 16) != 0;
         g_AirGlow = UBOLight.Air[8].y; g_AirGlowDir = Dir;
-        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(vec3(Dir.x * t, UBOLight.Air[1].y > 0.0 ? max(Dir.y * t, UBOLight.Air[1].w + 0.1 - UBOLight.CameraPos.y) : Dir.y * t, Dir.z * t), max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
+        const vec3  P = vec3(Dir.x * t, UBOLight.Air[1].y > 0.0 ? max(Dir.y * t, UBOLight.Air[1].w + 0.1 - UBOLight.CameraPos.y) : Dir.y * t, Dir.z * t);
+        OutAir = kf > 0.0 ? vec4((sf * (1.0 / (4.0 * PI))) * AirLight(P, max(t * UBOLight.Air[10].x, 0.5 * (t1 - t0))), kf) : vec4(0.0);
+        if (kf > 0.0 && UBOLight.Air[8].z > 0.0) OutAir.rgb += (sf * UBOLight.Air[8].z) * AirSky(P);
         return;
     }
     if (AirPush.Size.z > 0.5)

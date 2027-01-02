@@ -23,22 +23,6 @@ shared uint s_Back;
 ivec3 PMod(ivec3 a, ivec3 m) { return a - m * ivec3(floor(vec3(a) / vec3(m))); }     // (GLSL's % of a negative is undefined)
 uint PHash(uint x) { x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16; return x; }
 
-// The irradiance of L1 radiance toward N, each channel (Hazel, Geomerics 2011, "Reconstructing diffuse lighting from SH data"): the linear read,
-// max(0, L0 + L1 . N), goes to 0 on the side away from a strong light - a shaded wall facing away from a sunlit one read black. Never negative, the same mean
-float ProbeIrradiance1(in const float c0, in const vec3 c1, in const vec3 N)
-{
-    const float R0 = 3.14159265 * 0.282095 * c0;
-    if (R0 <= 0.0) return 0.0;
-    const vec3  L = 2.0943951 * 0.488603 * c1;
-    const float Ll = length(L);
-    if (Ll <= 1e-8 * R0) return R0;
-    const float R = min(0.5 * Ll / R0, 0.999), q = 0.5 * (1.0 + dot(L / Ll, N)), p = 1.0 + 2.0 * R, a = (1.0 - R) / (1.0 + R);
-    return R0 * (a + (1.0 - a) * (p + 1.0) * pow(max(q, 0.0), p));
-}
-vec3 ProbeIrradiance(in const vec3 c0, in const vec3 c1, in const vec3 c2, in const vec3 c3, in const vec3 N)
-{
-    return vec3(ProbeIrradiance1(c0.x, vec3(c1.x, c2.x, c3.x), N), ProbeIrradiance1(c0.y, vec3(c1.y, c2.y, c3.y), N), ProbeIrradiance1(c0.z, vec3(c1.z, c2.z, c3.z), N));
-}
 // What a hit reads of the grids (m_HitsReadProbes): the finest with a lit probe around it (SurfelGIProbes' read, without its fades)
 vec3 ProbesAt(in const vec3 P, in const vec3 N)
 {
@@ -65,7 +49,8 @@ vec3 ProbesAt(in const vec3 P, in const vec3 N)
             const vec3 c1 = vec3(uintBitsToFloat(GP[b + 3u]), uintBitsToFloat(GP[b + 4u]),  uintBitsToFloat(GP[b + 5u]));
             const vec3 c2 = vec3(uintBitsToFloat(GP[b + 6u]), uintBitsToFloat(GP[b + 7u]),  uintBitsToFloat(GP[b + 8u]));
             const vec3 c3 = vec3(uintBitsToFloat(GP[b + 9u]), uintBitsToFloat(GP[b + 10u]), uintBitsToFloat(GP[b + 11u]));
-            Sum += ProbeIrradiance(c0, c1, c2, c3, N) * w; W += w;
+            // (the plain L1 read, not ProbeIrradiance: that one gives a floor under an even sky 1.17 of its light, and here each bounce would multiply it)
+            Sum += max(vec3(0.0), (3.14159265 * gi_sh0_v) * c0 + (2.0943951 * gi_sh1_v) * (c1 * N.x + c2 * N.y + c3 * N.z)) * w; W += w;
         }
         if (W > 1e-6) return Sum / W;
         G0 = GP[G0 + 11u];
@@ -125,7 +110,7 @@ void main()
     if (lid != 0u) return;
     const uint B = G0 + gi_probe_header_v + p * gi_probe_words_v;
     const bool bSame = (GP[B + 15u] & 1u) != 0u && ivec3(int(GP[B + 12u]), int(GP[B + 13u]), int(GP[B + 14u])) == Cell;
-    const float a = bSame ? 0.2 : 1.0;                 // (a probe of another cell starts over)
+    const float a = bSame ? (Push.m_HitsReadProbes != 0 ? 0.5 : 0.2) : 1.0;      // (a probe of another cell starts over; the grids that light themselves, the fog's: the same rays every time, no noise to average, and each bounce is one more round)
     for (int k = 0; k < 4; ++k)
     {
         const vec3 Old = vec3(uintBitsToFloat(GP[B + 3u * uint(k)]), uintBitsToFloat(GP[B + 3u * uint(k) + 1u]), uintBitsToFloat(GP[B + 3u * uint(k) + 2u]));

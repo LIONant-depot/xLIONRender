@@ -611,19 +611,19 @@ namespace xlionrender
                 if( GIFrame % 600 == 0 ) { const auto C = W.FilterCounts(); std::printf("GIFILTER %zu surfels, %zu neighbor links (%.1f a surfel): a pass reads ~%.0f MB\n", C[0], C[1], double(C[1]) / double(std::max<std::size_t>(C[0], 1)), double(C[1]) * (36 + 12) / 1048576.0 + double(C[0]) * 72 / 1048576.0); std::fflush(stdout); }
             }
             // The probe grid (skinned meshes' GI): 32 x 16 x 32 probes a meter apart around the eye, 1024 updated a frame
-            static const bool s_bNoProbes = [] { const char* p = xlionrender::Env("XLION_GI_NO_PROBES"); return p != nullptr && p[0] != '0'; }();     // (the editor's default 1 with the voxel GI; 0: the grid on - the skinned meshes' GI)
+            const bool bNoProbes = gi::gpu_trace::ProbesOff() && !(Scene.m_Air.m_bOn && Scene.m_Air.m_FogSky > 0.0f);     // (XLION_GI_NO_PROBES, the editor's default 1 with the voxel GI; the fog lit by what is around it reads the grid all the same)
             if( m_bGISliceTS ) Window.WriteTimestamp(m_GISliceTS, 4);
             static int s_ProbeRuns = 0, s_ProbeSkips = 0;      // (XLION_GPU_TIMES, measurement: whether the grid updates - it waits while the GI relights)
-            if( xlionrender::Env("XLION_GPU_TIMES") && GIFrame % 600 == 0 ) std::printf("GIPROBES %p the last 600 frames: updated %d, skipped while relighting %d (on %d, GI %d, probes setting %d, no-probes switch %d)\n", (const void*)this, s_ProbeRuns, s_ProbeSkips, int(Scene.m_GI.m_bProbes && !s_bNoProbes), int(Scene.m_GI.m_bEnable), int(Scene.m_GI.m_bProbes), int(s_bNoProbes)), std::fflush(stdout), s_ProbeRuns = s_ProbeSkips = 0;
-            if( Scene.m_GI.m_bProbes && !s_bNoProbes && !gi::gpu_trace::SurfelsOff() && m_pGITrace->isRelighting() ) ++s_ProbeSkips;
-            if( Scene.m_GI.m_bProbes && !s_bNoProbes && (gi::gpu_trace::SurfelsOff() || !m_pGITrace->isRelighting()) )
+            if( xlionrender::Env("XLION_GPU_TIMES") && GIFrame % 600 == 0 ) std::printf("GIPROBES %p the last 600 frames: updated %d, skipped while relighting %d (on %d, GI %d, probes setting %d, no-probes switch %d)\n", (const void*)this, s_ProbeRuns, s_ProbeSkips, int(Scene.m_GI.m_bProbes && !bNoProbes), int(Scene.m_GI.m_bEnable), int(Scene.m_GI.m_bProbes), int(bNoProbes)), std::fflush(stdout), s_ProbeRuns = s_ProbeSkips = 0;
+            if( Scene.m_GI.m_bProbes && !bNoProbes && !gi::gpu_trace::SurfelsOff() && m_pGITrace->isRelighting() ) ++s_ProbeSkips;
+            if( Scene.m_GI.m_bProbes && !bNoProbes && (gi::gpu_trace::SurfelsOff() || !m_pGITrace->isRelighting()) )
             {
                 ++s_ProbeRuns;
                 XPROFILE_SCOPE("GI: probes");
                 // the grid's readers: the drawn meshes without surfels of their own (skinned, moving) - their probes every frame, the rest
                 // 64 a frame (a full pass ~4 s)
                 std::vector<gi::v3> Focus;
-                for( const auto& D : Scene.m_Draws )
+                if( !gi::gpu_trace::ProbesOff() ) for( const auto& D : Scene.m_Draws )
                 {
                     if( D.m_Instance != 0 && hasGI(D.m_Instance) ) continue;
                     const auto* pM = findMesh(D.m_Mesh);
@@ -638,7 +638,7 @@ namespace xlionrender
                     Focus.push_back(Lo); Focus.push_back(Hi);
                 }
                 static const std::array<float, 4> s_ProbeRead = [] { std::array<float, 4> A{ 0.0f, 64.0f, 1.0f, 0.0f }; if( const char* p = xlionrender::Env("XLION_GI_READ_PROBES") ) (void)xlionrender::Scan(p, "%f %f %f %f", &A[0], &A[1], &A[2], &A[3]); return A; }();
-                (void)m_pGITrace->UpdateProbes(Window, Eye, s_ProbeRead[0] > 0.0f ? s_ProbeRead[0] : Scene.m_GI.m_ProbeSpacing, { 32, 16, 32 }, Focus, 192, int(s_ProbeRead[1]), GIFrame, int(s_ProbeRead[2]), s_ProbeRead[3] != 0.0f);
+                (void)m_pGITrace->UpdateProbes(Window, Eye, s_ProbeRead[0] > 0.0f ? s_ProbeRead[0] : Scene.m_GI.m_ProbeSpacing, { 32, 16, 32 }, Focus, 192, gi::gpu_trace::ProbesOff() && m_pGITrace->ProbesEver() < 4 * 3 * 32 * 16 * 32 ? 1024 : int(s_ProbeRead[1]), GIFrame, gi::gpu_trace::ProbesOff() ? 3 : int(s_ProbeRead[2]), gi::gpu_trace::ProbesOff() || s_ProbeRead[3] != 0.0f);      // (for the fog alone: 1, 2 and 4 m apart, to 64 m out; the hits read the grids, there are no surfels)
             }
             if( auto* pT = GITimes(this, m_Device) ) Window.WriteTimestamp(pT->m_T, 1);
             if( m_bGISliceTS ) Window.WriteTimestamp(m_GISliceTS, 1);
@@ -3812,7 +3812,7 @@ namespace xlionrender
         // the pixel's angle: between the rays through the middle and one pixel above it
         const auto C2W = W2C.Inverse();
         const auto Ray = [&]( float y ) { const xmath::fvec4 P = C2W * xmath::fvec4(0.0f, y, 0.5f, 1.0f); return xmath::fvec3(P.m_X, P.m_Y, P.m_Z).NormalizeCopy(); };
-        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), S.m_FogGlow, 0.0f, 0.0f };
+        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), S.m_FogGlow, S.m_FogSky, 0.0f };
         Light.m_Air[11] = { 0.0f, 0.0f, 0.0f, 0.0f };
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
@@ -3826,7 +3826,7 @@ namespace xlionrender
     // The air's pass: View.m_Air from the lit picture and the depth (the materials' layout, as the sun's mask), copied back into the lit picture.
     // XLION_AIR_DUMP=<path without ending>: while <path>.req exists, the picture of the frame before is written to <path>.raw (half floats,
     // rgba, rows from the top) and <path>.txt (width height, its clip -> camera-centred world by rows, its eye), and <path>.req is removed
-    void instance::airPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain ) noexcept
+    void instance::airPass( xgpu::window& Window, render_view& View, const xmath::fmat4& W2C, const xmath::fvec3& Eye, bool bMain, xgpu::buffer* pProbes ) noexcept
     {
         if( !m_AirPipeline.m_Private ) return;
         if( View.m_Air.m_Private && (View.m_Air.getTextureDimensions()[0] != View.m_Width || View.m_Air.getTextureDimensions()[1] != View.m_Height || View.m_bAirMist != m_bMistReady) )
@@ -3915,7 +3915,8 @@ namespace xlionrender
                 std::fflush(stdout); s_Sum = s_Fill = s_Add = s_Far = 0.0; s_n = 0;
             }
         }
-        std::array<xgpu::buffer*, 2> Buffers{ &m_LightRing, &m_CellRing };
+        // (the third is the fog's grid's: the bounced light's probes; without them anything valid, and its push constants say none)
+        std::array<xgpu::buffer*, 3> Buffers{ &m_LightRing, &m_CellRing, pProbes ? pProbes : &m_LightRing };
         if( NGrid > 0 )
         {
             {
@@ -3950,7 +3951,7 @@ namespace xlionrender
                 if( bTimes ) GCmd.WriteTimestamp(m_AirTimes, 2);
                 GCmd.setViewport(0.0f, 0.0f, float(8 * GX), float(8 * GY));
                 GCmd.setScissor(0, 0, 8 * GX, 8 * GY);
-                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * GX), float(8 * GY), 0.0f, 1.0f) };
+                struct { xmath::fmat4 m_C2W; xmath::fvec4 m_Size; } Push{ W2C.Inverse(), xmath::fvec4(float(8 * GX), float(8 * GY), pProbes ? 1.0f : 0.0f, 1.0f) };
                 GCmd.setPipelineInstance(View.m_AirInstance, Buffers);
                 GCmd.setDynamicUBO(m_LightUBO, 1);
                 GCmd.setBuffer(m_FullscreenVB);
@@ -4506,7 +4507,7 @@ namespace xlionrender
                         if( !pMesh->m_bCluster || Slot == instance_slots::none_v ) continue;
                         if( pMesh->m_Geom.m_Kind == geom_kind::SKIN )         // (a skinned one: the probe grid - its GI read is the gather's too)
                         {
-                            const xgpu::buffer* pProbes = Scene.m_GI.m_bEnable && Scene.m_GI.m_bProbes && m_pGITrace ? m_pGITrace->ProbeBuffer() : nullptr;
+                            const xgpu::buffer* pProbes = Scene.m_GI.m_bEnable && Scene.m_GI.m_bProbes && !gi::gpu_trace::ProbesOff() && m_pGITrace ? m_pGITrace->ProbeBuffer() : nullptr;
                             // (B8, XLION_SKIN_VOX: with the voxel GI - the editor's default, the probe grid off - a skinned surface had no entry, so the gather
                             // skipped its pixels: no indirect light on the characters. The voxel read is the gather's for every pixel with an entry (the
                             // entry's source unread), so the skin gets one: the scene's own store at its points)
@@ -4625,7 +4626,7 @@ namespace xlionrender
 
             // a skinned mesh's GI: the probe grid (no surfels of its own; the dummy: none). ponytail: the main view's only (its header carries
             // the main eye: the reflection views' positions are their own eye's)
-            xgpu::buffer* const Probes = bMain && Scene.m_GI.m_bEnable && Scene.m_GI.m_bProbes && m_pGITrace && m_pGITrace->ProbeBuffer() ? m_pGITrace->ProbeBuffer() : nullptr;
+            xgpu::buffer* const Probes = bMain && Scene.m_GI.m_bEnable && Scene.m_GI.m_bProbes && !gi::gpu_trace::ProbesOff() && m_pGITrace && m_pGITrace->ProbeBuffer() ? m_pGITrace->ProbeBuffer() : nullptr;
 
             // A rigid cluster draw's GI (the scene pass's draws, CPU or GPU culled): per draw and material, a cluster's GI buffer (binding 5)
             // and its push constants (or record)
@@ -5928,7 +5929,7 @@ namespace xlionrender
                 {
                     CmdPass.reset();
                     if( bSkin ) skinPass(Window, View, W2C, bMain);
-                    if( bAir )  airPass(Window, View, W2C, Eye, bMain);      // (after the skin's, which reads the marks in the alpha; before the blended draws, which walk to their own depth)
+                    if( bAir )  airPass(Window, View, W2C, Eye, bMain, Scene.m_GI.m_bEnable && Scene.m_GI.m_bProbes && m_pGITrace ? m_pGITrace->ProbeBuffer() : nullptr);      // (after the skin's, which reads the marks in the alpha; before the blended draws, which walk to their own depth)
                     CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); pLitPass = &View.m_ScenePassLoad; if( !Blended.empty() ) DeclareBlended(View.m_Graph);
                 }
             }

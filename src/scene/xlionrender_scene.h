@@ -261,7 +261,7 @@ namespace xlionrender
     {
         constexpr static int max_boxes_v = 4;
         bool            m_bOn           = false;
-        float           m_FogDensity    = 0, m_FogHeight = 2.5f, m_FogWhite = 0.9f, m_FogGlow = 0, m_FogFloor = 0, m_Far = 100;
+        float           m_FogDensity    = 0, m_FogHeight = 2.5f, m_FogWhite = 0.9f, m_FogGlow = 0, m_FogSky = 0, m_FogFloor = 0, m_Far = 100;
         bool            m_bSurfaces     = true;
         int             m_nBoxes        = 0;
         xmath::fvec3    m_BoxLo[max_boxes_v]{}, m_BoxHi[max_boxes_v]{};
