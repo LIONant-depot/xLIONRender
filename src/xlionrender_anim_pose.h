@@ -796,10 +796,19 @@ namespace xlionrender
             const auto Pos = L2W.ExtractPosition(); const auto Rot = L2W.ExtractRotation().NormalizeSafeCopy(); const float Sc = std::max(1e-6f, L2W.ExtractScale().m_X);
             const auto Par = S.view().m_Parent; thread_local xanimation::details::rigid_worlds W;
             const float Dt = m_GameDt > 0 ? std::min(m_GameDt, 0.1f) : 1.0f / 60.0f;
-            for (int h = 0; h < Tr.m_ArmsRig.m_nArms && h < 2; ++h)
+            // (the feet too: the left foot slid 2.4 cm on its rung, some holds never came to rest - feet.hold_slip, 2027-01-02. Thigh, calf, foot by their roles)
+            std::array<int, 2> Foot{ -1, -1 }; int nFeet = 0;
+            { const auto Ro = Skel.getRoles(); const auto Is = [&](int q, xanimation::bone_slot sl) { return q >= 0 && q < int(Ro.size()) && Ro[std::size_t(q)] == std::uint8_t(sl); };
+              for (int q = 0; q < int(Ro.size()) && nFeet < 2; ++q) if (Is(q, xanimation::bone_slot::FOOT) && Is(Par[std::size_t(q)], xanimation::bone_slot::CALF) && Is(Par[std::size_t(Par[std::size_t(q)])], xanimation::bone_slot::THIGH)) Foot[std::size_t(nFeet++)] = q; }
+            const int nArms = std::min(2, Tr.m_ArmsRig.m_nArms);
+            for (int h = 0; h < nArms + nFeet; ++h)
             {
-                const auto& Arm = Tr.m_ArmsRig.m_Arms[std::size_t(h)]; xanimation::details::Worlds(S.view(), m_AnimPose, W);
-                const std::size_t a = std::size_t(Arm.m_Upper), b = std::size_t(Arm.m_Lower), c = std::size_t(Arm.m_Hand);
+                const bool bFoot = h >= nArms; xanimation::details::Worlds(S.view(), m_AnimPose, W);
+                const int fc = bFoot ? Foot[std::size_t(h - nArms)] : -1;
+                const std::size_t c = bFoot ? std::size_t(fc) : std::size_t(Tr.m_ArmsRig.m_Arms[std::size_t(h)].m_Hand), b = bFoot ? std::size_t(Par[c]) : std::size_t(Tr.m_ArmsRig.m_Arms[std::size_t(h)].m_Lower), a = bFoot ? std::size_t(Par[b]) : std::size_t(Tr.m_ArmsRig.m_Arms[std::size_t(h)].m_Upper);
+                xmath::fvec3 Bend{ 0, 0, 0 };
+                if (bFoot) { for (const auto& Lg : S.m_Warp.m_Legs) if (Lg.m_Foot == fc) Bend = Lg.m_Bend; }
+                else Bend = Tr.m_ArmsRig.m_Arms[std::size_t(h)].m_Bend;
                 const auto Hw = Pos + Rot * (W.m_P[c] * Sc); auto& R = Tr.m_Rung[std::size_t(h)];
                 const float V = R.m_bHave ? (Hw - R.m_Prev).Length() / Dt : 1e9f; R.m_Prev = Hw; R.m_bHave = true;
                 if (!R.m_bOn && V < 0.8f) { R.m_bOn = true; R.m_At = Hw; }
@@ -809,8 +818,8 @@ namespace xlionrender
                 if (R.m_W <= 1e-3f) continue;
                 const float w = R.m_W * R.m_W * (3 - 2 * R.m_W);
                 const auto Goal = Rot.ConjugateCopy() * (R.m_At - Pos) * (1.0f / Sc);
-                const bool bHinge = Arm.m_Bend.LengthSq() > 0;
-                const auto Q = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + (Goal - W.m_P[c]) * w, bHinge ? W.m_R[a] * Arm.m_Bend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.985f, true, bHinge);
+                const bool bHinge = Bend.LengthSq() > 0;
+                const auto Q = xanimation::SolveTwoBone(W.m_P[a], W.m_P[b], W.m_P[c], W.m_R[a], W.m_R[b], W.m_P[c] + (Goal - W.m_P[c]) * w, bHinge ? W.m_R[a] * Bend : W.m_P[b] - (W.m_P[a] + W.m_P[c]) * 0.5f, 0.985f, true, bHinge);
                 const auto Wp = Par[a] >= 0 ? W.m_R[std::size_t(Par[a])] : xmath::fquat::fromIdentity();
                 m_AnimPose.m_Rotation[a] = (Wp.ConjugateCopy() * Q.m_A).NormalizeSafeCopy(); m_AnimPose.m_Rotation[b] = (Q.m_A.ConjugateCopy() * Q.m_B).NormalizeSafeCopy(); m_AnimPose.m_Rotation[c] = (Q.m_B.ConjugateCopy() * W.m_R[c]).NormalizeSafeCopy();
             }
@@ -1361,7 +1370,7 @@ namespace xlionrender
             float                                   m_LeanMax = 0; int m_LeanN = 0; std::vector<float> m_LeanSeen;
             std::uint32_t                           m_FlinchSerial = 0; float m_FlinchAge = 1e9f;      // KN3
             struct rung_hold { xmath::fvec3 m_Prev{ 0, 0, 0 }, m_At{ 0, 0, 0 }; float m_W = 0; bool m_bOn = false, m_bHave = false; };
-            std::array<rung_hold, 2>                m_Rung{};       // (RungHands: each hand's hold on a ladder's rung)
+            std::array<rung_hold, 4>                m_Rung{};       // (RungHands: each hand's and foot's hold on a ladder's rung)
             std::array<xanimation::held_hand, 2>    m_Held{};       // (a traversal's hands: how far each was off its clip's as it let go)
             xmath::fvec3                            m_BlowOff{ 0, 0, 0 }; std::uint32_t m_BlowSwitch = 0;      // (a blow's limb: how far it is pushed to its goal now)
             xanimation::balance_arms_state          m_Arms; xanimation::reflex_rig m_ArmsRig; const xskeleton::skeleton* m_pArmsSkel = nullptr; float m_ArmsPeakW = 0, m_ArmsPeakDeg = 0, m_ArmsPeakAdd = 0;      // v2 stage 2

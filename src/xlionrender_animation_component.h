@@ -79,6 +79,10 @@ namespace xlionrender
         bool                m_bMirror   = false;    // played left/right mirrored (the skeleton's mirror table: no second clip)
         float               m_BlendTime = 0.15f;    // seconds a change of clip eases in (inertialization); 0: a cut
         float               m_RungSpacing = 0;      // (2027-01-02, the ladder) metres between a ladder's rungs: a climbing clip's rise is stretched to two rungs a pass; 0: as authored
+        int                 m_LadderLoop = -1;      // (the ladder) the climbing loop's clip: Clip is the way on, played once, then this loop until the top
+        int                 m_LadderEnd  = -1;      // (the ladder) the clip that steps off at the top (-1: none, the loop goes on)
+        float               m_LadderTop  = 0;       // (the ladder) the height (world) of the floor at the ladder's top: the step off lands on it
+        float               m_LadderEndRise = 0;    // (runtime, not saved: the step off's rise stretched so it lands on Ladder Top; 0: the loop's stretch)
         bool                m_bRootMotion = false;  // the entity moves by the clip's root motion (clips compiled with RootMotion); off by default: existing levels (the Walking package is XYZ) keep walking in place
         xmath::fvec3        m_Move      {0, 0, 0};  // K2: the velocity the game asks (the entity's frame, world units per second; horizontal); zero: the clip's own walk
         float               m_WarpStride = 1;       // (this frame's warping, set by the Animation system for the renderer; not saved)
@@ -356,6 +360,9 @@ namespace xlionrender
         , obj_member<"Speed",   &animation::m_Speed,   member_help<"How fast time moves in the clip: 1 as authored, 0 frozen, negative backwards">>
         , obj_member<"Loop",    &animation::m_bLoop,   member_help<"At the end the clip starts again; off: it stops at its last frame (Playing turns off)">>
         , obj_member<"RungSpacing", &animation::m_RungSpacing, member_help<"A ladder's rung spacing in metres: a climbing clip (one whose root motion rises) rises two rungs each time it plays through, whatever it was made for. 0: as the clip was made">>
+        , obj_member<"LadderLoop", &animation::m_LadderLoop, member_help<"On a ladder (Rung Spacing set): the climbing loop's clip. Clip is the way onto the ladder, played once; then this loop climbs until the top. -1: Clip alone">>
+        , obj_member<"LadderEnd", &animation::m_LadderEnd, member_help<"On a ladder: the clip that steps off at the top, played once when the next pass of the loop would climb past Ladder Top. -1: the loop goes on">>
+        , obj_member<"LadderTop", &animation::m_LadderTop, member_help<"On a ladder: the height (world, metres) of the floor at the ladder's top, where the step off lands">>
         , obj_member<"States",  &animation::m_States,  member_help<"A Locomotion whose states pick what plays: its decision table runs every frame on the inputs the game (or a visual script) writes into the Locomotion component (Inputs, by name), the same decisions as in the Locomotion editor's preview. Empty: Clip / ClipName as before">>
         , obj_member<"StatesNow", &animation::m_StatesNow, member_flags<flags::SHOW_READONLY, flags::DONT_SAVE>, member_help<"While the game runs: the state its States are in, for how long, whether its exit is open, and the last switch and why">>
         , obj_member<"Playing", &animation::m_bPlaying, member_help<"Whether time moves while the game runs">>

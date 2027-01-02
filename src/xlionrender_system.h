@@ -2293,6 +2293,17 @@ namespace xlionrender
             A.m_Move = bStopped || bLookHold ? xmath::fvec3(0, 0, 0) : A.m_LeadVel; A.m_MoveAhead = bStopped ? xmath::fvec3(0, 0, 0) : bFaces ? Fw * Sa : Ask;         // (the warp and the search: the body as it goes now, and where it is asked to go)
         }
 
+        // (the ladder: how much a climbing clip's rise is stretched - the loop's own rise a pass made two rungs; the way on and the step off by the
+        // same factor, so the three stay one climb. Without a loop named, the clip's own rise)
+        static float RungStretch(const xanim_package::anim_package& Pkg, const animation& A, float ScaleY) noexcept
+        {
+            if (A.m_Clip == A.m_LadderEnd && A.m_LadderEndRise > 0) return A.m_LadderEndRise;      // (the step off lands on the floor at the top, not where two rungs a pass left it)
+            const int L = A.m_LadderLoop >= 0 && A.m_LadderLoop < Pkg.m_nClips ? A.m_LadderLoop : A.m_Clip; const auto& C = Pkg.getClips()[L];
+            if (C.m_nFrames <= 0 || C.m_FPS <= 0) return 1;
+            const float R = xanimation::RootStep(Pkg, L, 0, float(C.m_nFrames) / float(C.m_FPS)).m_Move.m_Y * ScaleY;
+            return R > 0.05f ? 2 * A.m_RungSpacing / R : 1;
+        }
+
         void Switch(const xecs::component::entity& Ent, animation& A, animation::switch_reason Why, int Clip, float Time, float PoseErr) noexcept
         {
             // (not the matcher's own jumps: tried, G9/G10 vs G7/G8 - its entries are chosen near (p50 20 cm) and longer blends there slid the
@@ -3145,8 +3156,7 @@ namespace xlionrender
                 auto D = Step.m_Move; float Turn = Step.m_Turn;        // (the move in the character's frame now, the turn: a turning clip turns the entity)
                 if (A.m_RungSpacing > 0 && Length > 0)      // (the ladder, 2027-01-02: the clip's rise a pass made two rungs - our mannequin climbs the Unreal
                 {                                           // loop 57 cm a pass, not the 60 of its two 30 cm rungs, and its hands landed 3 cm lower each pass)
-                    const float R = xanimation::RootStep(*pPkg, A.m_Clip, 0, Length).m_Move.m_Y * pT->m_Scale.m_Y;
-                    if (R > 0.05f) D.m_Y *= 2 * A.m_RungSpacing / R;
+                    D.m_Y *= RungStretch(*pPkg, A, pT->m_Scale.m_Y);
                 }
                 if (pSD)
                 {
@@ -3479,6 +3489,24 @@ namespace xlionrender
                     if (A.m_bTip) { A.m_bMirror = A.m_bTipMirrorWas; A.m_bTip = false; A.m_TipScale = 1; A.m_TipRate = 1; A.m_bTipStart = false; A.m_bTipTravel = false; if (A.m_bMatching) A.m_MatchSince = 1e9f; }     // (a turn into a start: the matcher picks the start from where it ends)
                 }
                 return;
+            }
+            // (the ladder, 2027-01-02: on, up, off - the way on played once, then the loop pass by pass, then the step off when one more pass would
+            // climb past the top. The Unreal clips join exactly, pose for pose, so each goes on from where the last ended, at the time it ran over)
+            if (A.m_RungSpacing > 0 && A.m_LadderLoop >= 0 && A.m_LadderLoop < pPkg->m_nClips && A.m_Time >= LengthNow && pT)
+            {
+                if (A.m_Clip != A.m_LadderLoop && A.m_Clip != A.m_LadderEnd) { Switch(Ent, A, animation::switch_reason::REQUEST, A.m_LadderLoop, A.m_Time - LengthNow, -1); A.m_bLoop = true; return; }
+                if (A.m_Clip == A.m_LadderLoop && A.m_LadderEnd >= 0 && A.m_LadderEnd < pPkg->m_nClips)
+                {
+                    const auto& Ce = pPkg->getClips()[A.m_LadderEnd]; const float Le = Ce.m_FPS > 0 ? float(Ce.m_nFrames) / float(Ce.m_FPS) : 0;
+                    const float F = RungStretch(*pPkg, A, pT->m_Scale.m_Y), Off = xanimation::RootStep(*pPkg, A.m_LadderEnd, 0, Le).m_Move.m_Y * pT->m_Scale.m_Y * F;
+                    if (pT->m_Position.m_Y + Off + A.m_RungSpacing > A.m_LadderTop)      // (one more pass, two rungs, would land it more than a rung past the top)
+                    {
+                        static const bool bLog = [] { const char* e = xlionrender::Env("XLION_ANIM_EVENTS"); return e && *e == '1'; }();
+                        if (bLog) std::printf("[Ladder] entity 0x%llX steps off at %.3f m: at the loop's stretch it would land at %.3f, the top is %.3f: stretched to it\n", (unsigned long long)Ent.m_Value, pT->m_Position.m_Y, pT->m_Position.m_Y + Off, A.m_LadderTop);
+                        const float Raw = Off / std::max(1e-6f, F); A.m_LadderEndRise = Raw > 0.05f ? (A.m_LadderTop - pT->m_Position.m_Y) / Raw : 0;      // (first try, 2027-01-02: the passes' two rungs put the landing 25 to 32 cm off the top)
+                        Switch(Ent, A, animation::switch_reason::REQUEST, A.m_LadderEnd, A.m_Time - LengthNow, -1); A.m_bLoop = false; return;
+                    }
+                }
             }
             if (A.m_bLoop)
             {
