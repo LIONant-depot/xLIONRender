@@ -14,7 +14,7 @@
 //   [5] xyz the core's glow (light added a metre), w the most steps a stretch of fog takes
 //   [6] x steps through the ball, y the debug view (1: L and T in the picture), z 1 the steps jittered, w the grid's N for the ball's light (0: at every step)
 //   [7] x this frame (the jitter), y how far a ray that hits nothing goes, z 1 surfaces take the air's shadow, w the longest step in fog (m)
-//   [8] x the pixel's angle (its footprint a metre away), yzw: step 2
+//   [8] x the pixel's angle (its footprint a metre away), y the fog's glow (0 to 0.9), zw free
 //   [9] step 2b, the fog's grid (froxels; 0: off): x its columns GX, y its rows GY, z its slices N, w the read (bit 0: the fast filtered read,
 //       bit 1: a test - the ball's chord is walked even when it holds nothing)        [10] x a cell's angle
 //   [11] x 1: glass reads the grid (slot 13 of the lit pipelines, the main view's copy), yz 1 / the view's size
@@ -130,6 +130,11 @@ float AirTowards(in const vec3 World, in const vec3 Dir, in const float Dist)
 float AirTowardsSurface(in const vec3 World, in const vec3 Dir, in const float Dist) { return UBOLight.Air[7].z > 0.5 ? AirTowards(World, Dir, Dist) : 1.0; }
 
 bool g_AirNoSunShadow = false, g_AirNoLampShadow = false, g_AirCheapSun = false, g_AirNetOnly = false;      // (step 2b's cost split only: XLION_AIR_FROXEL_COST)
+// The fog's glow (Air[8].y; Henyey and Greenstein): how much of a light from direction L the fog sends along the ray Dir back to the eye, against sending it
+// evenly (1). Only the fog's grid is filled with it (g_AirGlow, g_AirGlowDir); the ball's light and a walk without the grid stay even
+float g_AirGlow = 0.0; vec3 g_AirGlowDir = vec3(0.0);
+float AirGlow(in const vec3 L) { const float g = g_AirGlow, d = 1.0 + g * g - 2.0 * g * dot(L, g_AirGlowDir); return g > 0.0 ? (1.0 - g * g) / (d * sqrt(d)) : 1.0; }
+
 // The sun's light falling on a point in the air (world), shadowed by what is solid (the pages, the people's maps) and by the air
 vec3 AirSun(in const vec3 W, in const float Foot)
 {
@@ -156,7 +161,7 @@ vec3 AirSun(in const vec3 W, in const float Foot)
         else S = ShadowVSM(W, L);
     }
     if (S <= 0.0) return vec3(0.0);
-    return UBOLight.LightColor.rgb * BlackbodyTint(UBOLight.LightParams.y) * UBOLight.LightParams.z * S * AirTowards(W, L, 200.0);
+    return UBOLight.LightColor.rgb * BlackbodyTint(UBOLight.LightParams.y) * UBOLight.LightParams.z * S * AirTowards(W, L, 200.0) * AirGlow(L);
 }
 
 // The lamps' light falling on a point in the air (camera-centred P): every lamp of its cell, each with its pages, its maps of the people
@@ -191,7 +196,7 @@ vec3 AirLamps(in const vec3 P, in const float Foot)
         float Sh = g_AirNoLampShadow ? 1.0 : LocalShadow(Ld, P - Ld.PosRadius.xyz, L);
         if (Sh > 0.0 && !g_AirNoLampShadow) Sh = min(Sh, LocalLampMaps(Ld, P - Ld.PosRadius.xyz));
         if (Sh <= 0.0) continue;
-        Sum += Ld.Color.rgb * (Att * Sh * AirTowards(P + UBOLight.CameraPos.xyz, L, Dist));
+        Sum += Ld.Color.rgb * (Att * Sh * AirTowards(P + UBOLight.CameraPos.xyz, L, Dist) * AirGlow(L));
     }
     return Sum;
 }

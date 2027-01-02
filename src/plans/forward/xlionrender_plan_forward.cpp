@@ -1574,11 +1574,20 @@ namespace xlionrender
                 }
                 Window.WriteTimestamp(s_TS, 0);
             }
+            if( m_ProbeNextFace == 0 ) m_bProbeStandIn = false;
+            m_bStandInDrawn = false;
             for( ; Budget > 0 && m_ProbeNextFace < 6; --Budget, ++m_ProbeNextFace )
                 renderScenePass(Window, Scene, m_CaptureViews[m_ProbeNextFace]
                                , shadows::FaceW2C(xmath::fvec3{ 0, 0, 0 }, shadows::CubeFaceAxis(m_ProbeNextFace), 1.0f, 0.05f, 2000.0f), Pr.m_Position, false);
+            m_bProbeStandIn |= m_bStandInDrawn;
             if( s_bCost && s_bTS ) Window.WriteTimestamp(s_TS, 1);
             if( m_ProbeNextFace < 6 ) { if( s_bCost && s_bTS ) Window.WriteTimestamp(s_TS, 2); return; }
+            if( m_bProbeStandIn )        // (stand-ins in its faces: not kept - a later capture would reflect the grey -, captured again)
+            {
+                m_ProbeStates[m_ProbeCapturing].m_bDirty = true;
+                m_ProbeCapturing = -1;
+                return;
+            }
 
             {
                 auto Cmd = Window.StartRenderPass(m_EnvSourcePass[0]);
@@ -3782,7 +3791,7 @@ namespace xlionrender
         // the pixel's angle: between the rays through the middle and one pixel above it
         const auto C2W = W2C.Inverse();
         const auto Ray = [&]( float y ) { const xmath::fvec4 P = C2W * xmath::fvec4(0.0f, y, 0.5f, 1.0f); return xmath::fvec3(P.m_X, P.m_Y, P.m_Z).NormalizeCopy(); };
-        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), 0.0f, 0.0f, 0.0f };
+        Light.m_Air[8] = { std::acos(std::clamp(Ray(0.0f).Dot(Ray(2.0f / float(std::max(View.m_Height, 1)))), -1.0f, 1.0f)), S.m_FogGlow, 0.0f, 0.0f };
         Light.m_Air[11] = { 0.0f, 0.0f, 0.0f, 0.0f };
         if( A.m_Froxel[0] > 0 && View.m_AirGrid.m_Private )      // (step 2b: the fog's grid, read once it is made - airPass)
         {
@@ -5119,7 +5128,8 @@ namespace xlionrender
             // Mode 6 (the reuse) runs it only while the view holds still - the sun's parameters (the key) and the eye as last frame's: the
             // first such frame computes it all, the next ones keep what still holds; a moving frame shades inline (the pass costs more than
             // it saves when nothing can be kept) and leaves no mask to keep
-            const bool bSunMaskOk = bGPre && m_SunMaskMode > 0 && pLight && pLight->m_VSMParams.m_X != 0.0f && View.m_SunMaskInstance.m_Private;
+            const bool bSunMaskOk = bGPre && m_SunMaskMode > 0 && pLight && pLight->m_VSMParams.m_X != 0.0f && View.m_SunMaskInstance.m_Private
+                && (!m_bStandIns || m_Device.isPipelineReady(View.m_SunMaskInstance, View.m_SunMaskPass));      // (being made: the materials read the shadows themselves)
             std::vector<float> SunKey;
             if( bSunMaskOk && m_SunMaskMode >= 6 )
             {
@@ -5233,6 +5243,7 @@ namespace xlionrender
 
             std::optional<xgpu::cmd_buffer> CmdPass;     // (GPU culling's occlusion ends the pass for its Hi-Z and loads it again: the same Cmd)
             CmdPass.emplace(Window.StartRenderPass(bGPre ? View.m_GPrePass : View.m_ScenePass));
+            auto* pLitPass = bGPre ? &View.m_ScenePassLoad : &View.m_ScenePass;      // (the pass the lit draws are in: ReadyOrStandIn)
             auto& Cmd = *CmdPass;
             {
                 auto& G = View.m_Graph;
@@ -5400,7 +5411,7 @@ namespace xlionrender
                     const xgpu::buffer::copy Zc{ 0, 0, 4 };
                     Window.CopyBuffer(View.m_GIScreenZeros, m_TileCount, std::span{ &Zc, 1 });
                 }
-                View.m_TileInstances.resize(m_TileGraphs.size());
+                View.m_TileInstances.resize(m_TileGraphs.size()); View.m_TileStandIns.resize(m_TileGraphs.size());
                 const auto TileBody = [&]( const bool bTileStage )
                 {
                 std::optional<xgpu::cmd_buffer> C;
@@ -5418,20 +5429,24 @@ namespace xlionrender
                     static const int s_TileSkip = [] { const char* p = xlionrender::Env("XLION_TILE_SKIP_GRAPH"); return p ? std::atoi(p) : -1; }();      // (measurement, A5 step 0: a graph's draw left out - its pixels unshaded)
                     if( int(g) == s_TileSkip ) continue;
                     auto& G = m_TileGraphs[g];
-                    if( !G.m_Pipeline.m_Private )
+                    const auto MakeInstance = [&]( xgpu::pipeline& Pipeline, const tile_graph& Built, xgpu::pipeline_instance& I )      // (false: an error)
                     {
-                        m_pBuildTile = &G;
-                        const auto* pErr = buildMaterialPipeline(G.m_Pipeline, *pFirst, geom_kind::RIGID, false);
-                        m_pBuildTile = nullptr;
-                        if( pErr ) { G.m_Pipeline = {}; continue; }
-                    }
-                    auto& Inst = View.m_TileInstances[g];
-                    if( !Inst.m_Private )
-                    {
+                        if( !Pipeline.m_Private )
+                        {
+                            m_pBuildTile = &Built;
+                            const auto* pErr = buildMaterialPipeline(Pipeline, *pFirst, geom_kind::RIGID, false);
+                            m_pBuildTile = nullptr;
+                            if( pErr ) { Pipeline = {}; return false; }
+                        }
+                        if( I.m_Private ) return true;
                         auto Textures = std::array<xgpu::texture*, 7>{ nullptr, &View.m_Depth, &View.m_GPreNormal, &View.m_GPreId, &View.m_TileAttr0, &View.m_TileAttr1, &View.m_TileColor };
                         auto Bindings = LitBindings(Textures, true);
-                        if( m_Device.Create(Inst, { .m_PipeLine = G.m_Pipeline, .m_SamplersBindings = Bindings }) ) continue;
-                    }
+                        return m_Device.Create(I, { .m_PipeLine = Pipeline, .m_SamplersBindings = Bindings }) == nullptr;
+                    };
+                    if( !MakeInstance(G.m_Pipeline, G, View.m_TileInstances[g]) ) continue;
+                    const bool bReady = !m_bStandIns || m_Device.isPipelineReady(View.m_TileInstances[g], View.m_TilePass);
+                    if( !bReady ) { m_bStandInDrawn = true; if( !MakeInstance(G.m_StandIn, tile_graph{ m_TileStandInFrag, {}, {} }, View.m_TileStandIns[g]) ) continue; }
+                    auto& Inst = bReady ? View.m_TileInstances[g] : View.m_TileStandIns[g];
                     if( bTileStage ) { R.m_Items.m_Items[std::size_t(R.m_Items.Find("tile.graphs"))].push_back({ &Inst, &pFirst->m_Table, std::uint32_t(g) | (s_TileAblate << 16) }); continue; }
                     if( !C )
                     {
@@ -5565,6 +5580,12 @@ namespace xlionrender
                     if( bSkin ) return;         // ponytail: no constant-material fallback on the skin path; the editors give every slot a material
                     pInstance = &m_StaticGeomInstance;      // the constant material, read from the instance record
                 }
+                if( m_bStandIns && pInstance->m_Private.get() != pBound )
+                {
+                    auto* const pReady = ReadyOrStandIn(pInstance, *pLitPass, G.m_Kind, false, pMat && pMat->m_State.isBlended());
+                    if( pReady == nullptr ) return;
+                    if( pReady != pInstance ) { pInstance = pReady; pMat = nullptr; }      // (no texture table, no parameters of its own)
+                }
                 const std::uint32_t MaterialBase = pMat ? pMat->m_ParamBase : 0u;
                 const bool bSkinScreen = bSkin && bScreen && (Opaque(pMat) || SkinCut(pMat));      // (in the G-buffer: the screen buffer brings its GI - the gather's probe read - and its AO)
                 xgpu::buffer* const SkinGI = bSkinScreen ? &View.m_GIScreenBuffer : bSkin && Probes ? Probes : &m_GIDummy;
@@ -5669,6 +5690,7 @@ namespace xlionrender
                             auto* pMat = Sub.m_iMaterial < D.m_Materials.size() ? findMaterial(D.m_Materials[Sub.m_iMaterial]) : nullptr;
                             // (Tomas: all masked materials work the same way - see SkinCut)
                             xgpu::pipeline_instance* pSkinCut = SkinCut(pMat) ? getCutoutInstance(*pMat, geom_kind::SKIN) : nullptr;
+                            if( pSkinCut && m_bStandIns && !m_Device.isPipelineReady(*pSkinCut, bGPre ? View.m_GPrePass : View.m_ScenePass) ) pSkinCut = nullptr;
                             if( pSkinCut == nullptr && !Opaque(pMat) ) continue;
                             if( pSkinCut && !bCutLight ) { auto& E = m_LightUBO.allocEntry<details::ubo_lighting>(); E = *pLight; E.m_LightParams.m_W = 1.0f - std::min(pLight->m_LightParams.m_W, 0.0f); bCutLight = true; }
                             std::array<xgpu::buffer*, 12> Buffers{ G.m_pClusterData, G.m_pBones, &m_InstanceBuffer, &m_LightRing, &m_CellRing, &m_GIDummy, &m_GILightRing, &m_GIMomentRing, G.m_pBoneMap ? G.m_pBoneMap : &m_GIDummy, &m_MaterialParams, &m_EntityParams, TailBuffer() };
@@ -5702,6 +5724,7 @@ namespace xlionrender
                             if( MaterialVisibilityOf(St).m_Opacity == material_visibility::opacity::MASKED )
                             {
                                 if( !s_bMaskedPrepass || pLight == nullptr || (pCut = getCutoutInstance(*pMat)) == nullptr ) continue;
+                                if( m_bStandIns && !m_Device.isPipelineReady(*pCut, bGPre ? View.m_GPrePass : View.m_ScenePass) ) pCut = nullptr;      // (being made: solid until then, as its stand-in)
                             }
                             else if( St.m_Blend != material_state::blend::OFF || (St.m_bDoubleSided && !(bGPre && Mode == 1)) ) continue;
                             b2S = St.m_bDoubleSided;
@@ -5763,6 +5786,7 @@ namespace xlionrender
                 DeclareBlended(View.m_Graph);
                 if( !s_bNoPrepass ) PrepassCulled(1);
                 pBound = nullptr;
+                pLitPass = &View.m_ScenePassLoad;
             }
 
             // Translucent and additive submeshes: after the opaque ones and the sky, by priority, then back to front
@@ -5794,7 +5818,7 @@ namespace xlionrender
                 {
                     pBound = nullptr;
                     std::array<xgpu::buffer*, 3> LightBuffers{ &m_LightRing, &m_CellRing, TailBuffer() };
-                    BindStandard(m_ForwardInstance, LightBuffers);
+                    BindStandard(*ReadyOrStandIn(&m_ForwardInstance, *pLitPass, geom_kind::RIGID, false, false), LightBuffers);
                     Cmd.setPushConstants(details::push_forward{ L2w, W2C });
                     Cmd.setBuffer(const_cast<xgpu::buffer&>(pMesh->m_VertexBuffer));
                     Cmd.setBuffer(const_cast<xgpu::buffer&>(pMesh->m_IndexBuffer));
@@ -5831,19 +5855,22 @@ namespace xlionrender
                 {
                     const auto& R = m_CullRuns[r];
                     const auto& G = *R.m_pGeom;
-                    if( R.m_pInstance->m_Private.get() != pRunBound || &G != pRunGeom || R.m_pGI != pRunGI )
+                    auto* const pInstance = ReadyOrStandIn(R.m_pInstance, *pLitPass, geom_kind::RIGID, true, false);
+                    if( pInstance == nullptr ) continue;
+                    const bool bTable = R.m_pMat->m_bTable && pInstance == R.m_pInstance;
+                    if( pInstance->m_Private.get() != pRunBound || &G != pRunGeom || R.m_pGI != pRunGI )
                     {
                         std::array<xgpu::buffer*, 11> Buffers{ G.m_pClusterData, &m_InstanceBuffer, &m_LightRing, &m_CellRing, R.m_pGI, &m_GILightRing, &m_GIMomentRing, &m_MaterialParams, &m_EntityParams, &m_pCull->m_Records, TailBuffer() };
-                        Cmd.setPipelineInstance(*R.m_pInstance, std::span{ Buffers });
-                        if( R.m_pMat->m_bTable ) Cmd.setTextureTable(R.m_pMat->m_Table);
+                        Cmd.setPipelineInstance(*pInstance, std::span{ Buffers });
+                        if( bTable ) Cmd.setTextureTable(R.m_pMat->m_Table);
                         Cmd.setDynamicUBO(m_LightUBO, 1);
                         Cmd.setDynamicUBO(m_StaticGeomUBO, 0);
                         BindClusterStreams(Cmd, G);
-                        pRunBound = R.m_pInstance->m_Private.get(); pRunGeom = &G; pRunGI = R.m_pGI;
+                        pRunBound = pInstance->m_Private.get(); pRunGeom = &G; pRunGI = R.m_pGI;
                         ++g_nSceneBinds;
                         ++m_nSceneBinds;
                     }
-                    else if( R.m_pMat->m_bTable ) Cmd.setTextureTable(R.m_pMat->m_Table);
+                    else if( bTable ) Cmd.setTextureTable(R.m_pMat->m_Table);
                     Cmd.setPushConstants(details::push_static_geom{ 0u, 0u, 0u, 0xFFFFFFFFu, R.m_pMat->m_ParamBase });     // (the fragment's material base)
                     DrawCulled(r, 0);
                     if( bPass2 ) DrawCulled(r, 1);
@@ -5880,7 +5907,7 @@ namespace xlionrender
                     CmdPass.reset();
                     if( bSkin ) skinPass(Window, View, W2C, bMain);
                     if( bAir )  airPass(Window, View, W2C, Eye, bMain);      // (after the skin's, which reads the marks in the alpha; before the blended draws, which walk to their own depth)
-                    CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); if( !Blended.empty() ) DeclareBlended(View.m_Graph);
+                    CmdPass.emplace(Window.StartRenderPass(View.m_ScenePassLoad)); pLitPass = &View.m_ScenePassLoad; if( !Blended.empty() ) DeclareBlended(View.m_Graph);
                 }
             }
             // The blended ones, over everything (ponytail: sorted per submesh by its draw's box center; per-pixel order would need OIT)

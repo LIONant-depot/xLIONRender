@@ -53,6 +53,7 @@ namespace xlionrender
         xgpu::texture           m_TileAttr0, m_TileAttr1, m_TileColor;   // R32G32_UINT, R32_UINT: the polar codec (xlionrender_tile_attr.glsl); R8G8B8A8_UNORM: the vertex color
         xgpu::renderpass        m_TilePass;
         std::vector<xgpu::pipeline_instance> m_TileInstances;   // a graph each
+        std::vector<xgpu::pipeline_instance> m_TileStandIns;    // (grey, while that one is being made)
         // Temporal antialiasing (scene::post_settings::m_bTAA; xlionrender_taa_comp.glsl), made the first time it is on: this frame into one, the other last frame's; tone map from either
         std::array<xgpu::texture, 2> m_TAA;
         std::array<xgpu::pipeline_instance, 2> m_ToneMapTAA;

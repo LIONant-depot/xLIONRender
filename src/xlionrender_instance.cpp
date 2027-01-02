@@ -129,6 +129,12 @@ namespace xlionrender
         constexpr std::uint32_t s_EnvDFGFrag[] = {
             #include "xlionrender_env_dfg_frag.h"
         };
+        constexpr std::uint32_t s_StandInTileFrag[] = {
+            #include "xlionrender_standin_tile_frag.h"
+        };
+        constexpr std::uint32_t s_StandInFrag[] = {
+            #include "xlionrender_standin_frag.h"
+        };
         constexpr std::uint32_t s_GeomStandardFrag[] = {
             #include "xlionrender_geom_standard_frag.h"
         };
@@ -314,8 +320,10 @@ namespace xlionrender
         ReleaseBuffer(m_WhiteColorStream);
         ReleaseBuffer(m_NoUV1Stream);
         for( auto& M : m_Materials ) if( M.m_bAlive ) releaseInstances(M);
+        releaseInstances(m_StandIn);
         assert(m_SharedPipelines.empty());
         m_Device.Destroy(std::move(m_ForwardInstance));
+        m_Device.Destroy(std::move(m_ForwardStandInInstance));
         m_Device.Destroy(std::move(m_StaticGeomInstance));
         m_Device.Destroy(std::move(m_StaticGeomPipeline));
         m_Device.Destroy(std::move(m_DepthPrepassInstance));
@@ -355,6 +363,7 @@ namespace xlionrender
         m_Device.Destroy(std::move(m_ShadowPass));
         m_Device.Destroy(std::move(m_ShadowAtlas));
         m_Device.Destroy(std::move(m_ForwardPipeline));
+        m_Device.Destroy(std::move(m_ForwardStandInPipeline));
         m_Device.Destroy(std::move(m_ToneMapPipeline));
         m_Device.Destroy(std::move(m_BlitPipeline));
         m_Device.Destroy(std::move(m_WhiteTexture));
@@ -573,6 +582,13 @@ namespace xlionrender
 
             auto Bindings = LitBindings({});
             if( auto Err = Device.Create(m_ForwardInstance, { .m_PipeLine = m_ForwardPipeline, .m_SamplersBindings = Bindings }); Err ) return Err;
+
+            // its stand-in while the driver makes it (ReadyOrStandIn)
+            if( auto Err = Device.Create(m_StandIn.m_Fragment, { .m_Type = xgpu::shader::type::bit::FRAGMENT, .m_Sharer = SPIRV(s_StandInFrag) }); Err ) return Err;
+            auto StandInShaders = std::array<const xgpu::shader*, 2>{ &m_StandIn.m_Fragment, &Vert };
+            if( auto Err = Device.Create(m_ForwardStandInPipeline, { .m_VertexDescriptor = m_MeshVD, .m_Shaders = StandInShaders, .m_PushConstantsSize = sizeof(details::push_forward)
+                                                                   , .m_UniformBinds = UniformBinds, .m_Samplers = Samplers }); Err ) return Err;
+            if( auto Err = Device.Create(m_ForwardStandInInstance, { .m_PipeLine = m_ForwardStandInPipeline, .m_SamplersBindings = Bindings }); Err ) return Err;
 
             // its G-buffer variant (the screen tail's thin G-buffer: the normal and roughness as its color)
             xgpu::shader GBFrag;
@@ -795,6 +811,7 @@ namespace xlionrender
                     if( const char* pTile = xlionrender::Env("XLION_TILE"); pTile && pTile[0] != '0' )      // (the tile pass: the attributes too)
                     {
                         if( auto Err = Device.Create(GPreFrag, { .m_Type = xgpu::shader::type::bit::FRAGMENT, .m_Sharer = SPIRV(s_GPreTileFrag) }); Err ) return Err;
+                        if( auto Err = Device.Create(m_TileStandInFrag, { .m_Type = xgpu::shader::type::bit::FRAGMENT, .m_Sharer = SPIRV(s_StandInTileFrag) }); Err ) return Err;
                         if( auto Err = Device.Create(m_TileVert, { .m_Type = xgpu::shader::type::bit::VERTEX, .m_Sharer = TileClassify() ? SPIRV(s_TileVert) : SPIRV(s_FullscreenVert) }); Err ) return Err;
                     }
                     else if( auto Err = Device.Create(GPreFrag, { .m_Type = xgpu::shader::type::bit::FRAGMENT, .m_Sharer = SPIRV(s_GPrePassFrag) }); Err ) return Err;
@@ -1628,6 +1645,15 @@ namespace xlionrender
         return makeInstance(M, k, !bShadow, [&](xgpu::pipeline& Pipeline) { return buildMaterialPipeline(Pipeline, M, Kind, bShadow); });
     }
 
+    xgpu::pipeline_instance* instance::ReadyOrStandIn( xgpu::pipeline_instance* pInstance, xgpu::renderpass& Pass, geom_kind Kind, bool bRecords, bool bBlended ) noexcept
+    {
+        if( !m_bStandIns || pInstance == nullptr || m_Device.isPipelineReady(*pInstance, Pass) ) return pInstance;
+        m_bStandInDrawn = true;
+        if( pInstance == &m_ForwardInstance ) return &m_ForwardStandInInstance;
+        if( bBlended ) return nullptr;
+        return bRecords ? getRecordsInstance(m_StandIn) : getMaterialInstance(m_StandIn, Kind);
+    }
+
     xgpu::pipeline_instance* instance::getGBufferInstance( material_slot& M, geom_kind Kind ) noexcept
     {
         if( M.m_GBufferFragment.m_Private == nullptr || M.m_State.isBlended() ) return nullptr;
@@ -1844,7 +1870,7 @@ namespace xlionrender
         auto* pM = findMaterial(Id);
         if( pM == nullptr || pM->m_ParamBase == 0 || !m_TileVert.m_Private ) return nullptr;
         auto It = std::ranges::find_if(m_TileGraphs, [&](const tile_graph& G) { return G.m_Frag.m_Private == FragmentTile.m_Private; });
-        if( It == m_TileGraphs.end() ) { m_TileGraphs.push_back({ FragmentTile, {} }); It = std::prev(m_TileGraphs.end()); }
+        if( It == m_TileGraphs.end() ) { m_TileGraphs.push_back({ FragmentTile, {}, {} }); It = std::prev(m_TileGraphs.end()); }
         pM->m_TileGraph = int(It - m_TileGraphs.begin());
         const float Graph = std::bit_cast<float>(std::uint32_t(pM->m_TileGraph));
         m_ParamPending.emplace_back(int(pM->m_ParamBase) - 1, std::vector<float>{ Graph, 0.0f, 0.0f, 0.0f });
@@ -2254,8 +2280,11 @@ namespace xlionrender
         destroyOutlineTargets(View);
         destroyGIScreenTargets(View);
         destroyTailTargets(View);
-        for( auto& I : View.m_TileInstances ) if( I.m_Private ) m_Device.Destroy(std::move(I));
-        View.m_TileInstances.clear();
+        for( auto* p : { &View.m_TileInstances, &View.m_TileStandIns } )
+        {
+            for( auto& I : *p ) if( I.m_Private ) m_Device.Destroy(std::move(I));
+            p->clear();
+        }
         if( View.m_TilePass.m_Private ) m_Device.Destroy(std::move(View.m_TilePass));
         if( View.m_TileGraphDepth.m_Private ) m_Device.Destroy(std::move(View.m_TileGraphDepth));
         if( View.m_TileClassifyInstance.m_Private ) m_Device.Destroy(std::move(View.m_TileClassifyInstance));
